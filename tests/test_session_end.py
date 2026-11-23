@@ -179,6 +179,29 @@ def test_snapshot_nudge_fires_on_a_long_chat_and_not_before():
     assert run_hook(home, proj, payload) == {}, "one snapshot nudge per chat"
 
 
+def test_snapshot_nudge_requires_human_prompts_or_80k_tokens():
+    """Bug fix: tool execution iterations (turns) must not be counted as user prompts.
+    A single prompt running 10 tool calls has turns=11 but prompts=1 and tokens < 80k -> no nudge.
+    3 prompts with > 80k tokens -> nudge fires."""
+    home, proj, tpath = project()
+    payload = {"hook_event_name": "sessionEnd", "conversation_id": SID, "transcript_path": tpath}
+    with open(tpath, "w") as fh:
+        fh.write(json.dumps({"role": "user", "message": {"content": [{"type": "text", "text": "start"}]}}) + "\n")
+        for i in range(10):
+            fh.write(json.dumps({"role": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Shell", "input": {"command": "echo %d" % i}}]}}) + "\n")
+    assert run_hook(home, proj, payload) == {}, "1 prompt with 10 tool calls must not fire snapshot nudge"
+
+    home2, proj2, tpath2 = project()
+    payload2 = {"hook_event_name": "sessionEnd", "conversation_id": SID, "transcript_path": tpath2}
+    with open(tpath2, "w") as fh:
+        for _ in range(3):
+            fh.write(json.dumps({"role": "user", "message": {"content": [{"type": "text", "text": "x" * 120000}]}}) + "\n")
+            fh.write(json.dumps({"role": "assistant", "message": {"content": [{"type": "text", "text": "y"}]}}) + "\n")
+    out = run_hook(home2, proj2, payload2)
+    assert out.get("followup_message") == "/agent-spec-snapshot", out
+
+
 def _stub(proj, name, body):
     """A stand-in .agent-spec/bin script that records it ran by writing `<name>.ran`."""
     path = os.path.join(proj, ".agent-spec", "bin", name)

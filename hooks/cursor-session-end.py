@@ -28,6 +28,7 @@ CONTEXT_CHECK_S = 300
 CONVERSATION_ID = re.compile(r"^[\w.:-]{1,160}$")  # same rule as traces.load_review
 GRAPH_DIRTY = ".graph-dirty"  # written by cursor-event.py (HA-002)
 ROTATE_TIMEOUT_S = 3  # sessionEnd's own budget is 5 s and the receipt runs after this
+SNAPSHOT_TOKEN_THRESHOLD = 80000  # S-004 context threshold (80k tokens)
 
 
 def load_receipt_module():
@@ -286,7 +287,9 @@ def main():
             if isinstance(tokens, dict) else (tokens or 0)
         # The marker is written only when the nudge fires: writing it on the first small turn
         # used the one-shot up before the chat ever grew.
-        if not os.path.exists(marker) and receipt and (total > 40000 or receipt.get("turns", 0) >= 6) \
+        prompts = receipt.get("prompts") if (receipt and "prompts" in receipt) else (receipt.get("turns", 0) if receipt else 0)
+        is_long_chat = prompts >= 6 or (prompts >= 3 and total > SNAPSHOT_TOKEN_THRESHOLD)
+        if not os.path.exists(marker) and receipt and is_long_chat \
                 and automation_enabled(project, "snapshot-followup"):
             try:
                 with open(marker, "w") as fh:
@@ -294,7 +297,7 @@ def main():
                 # HA-001: the command itself, so the skill runs instead of being asked for.
                 response["followup_message"] = "/agent-spec-snapshot"
                 log_automation(project, "snapshot-followup", "sent",
-                               "%d turns, %d tokens" % (receipt.get("turns", 0), total), session=session)
+                               "%d prompts (%d turns), %d tokens" % (prompts, receipt.get("turns", 0), total), session=session)
             except OSError:
                 pass
 

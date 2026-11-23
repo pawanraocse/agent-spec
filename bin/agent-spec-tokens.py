@@ -248,6 +248,7 @@ def read_usage(path):
     """Per-turn usage, tool calls, and tool results from one transcript."""
     totals = Counter()
     turns = 0
+    prompts = 0
     first_usage = None
     last_usage = {}
     per_turn_context = []
@@ -286,6 +287,7 @@ def read_usage(path):
                     per_turn_context.append(running_context)
 
             elif entry.get("role") == "user":
+                prompts += 1
                 text = message_content(entry)
                 if text:
                     totals["input_tokens"] += len(text) // 4
@@ -319,6 +321,7 @@ def read_usage(path):
     return {
         "path": path,
         "turns": turns,
+        "prompts": prompts,
         "estimated": estimated,
         "last_usage": last_usage,
         "first_usage": first_usage,

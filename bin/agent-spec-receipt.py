@@ -184,6 +184,7 @@ def build_receipt(project, session=None, transcript=None):
         "ts": datetime.datetime.now().replace(microsecond=0).isoformat(),
         "project": os.path.basename(os.path.abspath(project)),
         "turns": usage["turns"],
+        "prompts": usage.get("prompts", 0),
         "tokens": {
             "input": totals.get("input_tokens", 0),
             "output": totals.get("output_tokens", 0),
