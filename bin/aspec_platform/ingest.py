@@ -715,7 +715,26 @@ def ingest_memory(conn, project) -> dict:
                       json.dumps({"facts_injected": receipt["facts_injected"], "ts": receipt.get("ts")})))
         stats["receipts"] += 1
     stats["injections"] = _ingest_injections(conn, spec, rows)
+    stats["links"] = _ingest_links(conn, spec)
     return stats
+
+
+def _ingest_links(conn, spec) -> int:
+    """LL-018: mirror memory/links.json into memory_links. An absent or unreadable file leaves
+    the table empty rather than stale."""
+    data = common.read_json(os.path.join(spec, "memory", "links.json"))
+    rows = set()
+    for item in (data or {}).get("items", []) if isinstance(data, dict) else []:
+        if not isinstance(item, dict) or item.get("kind") not in ("fact", "section"):
+            continue
+        for edge in item.get("edges") or []:
+            if isinstance(edge, list) and len(edge) == 2 and all(isinstance(x, str) for x in edge):
+                rows.add((item["kind"], str(item.get("id") or ""), edge[0], edge[1],
+                          str(item.get("where") or ""), str(item.get("title") or "")[:200]))
+    conn.execute("DELETE FROM memory_links")
+    conn.executemany("INSERT OR IGNORE INTO memory_links (item_kind, item_id, edge, target, where_path, title) "
+                     "VALUES (?,?,?,?,?,?)", sorted(rows))
+    return len(rows)
 
 
 def injection_rows(spec):

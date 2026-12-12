@@ -79,9 +79,62 @@ class MemoryApiTest(ApiCase):
         fact = self.add()
         status, body = self.post({"action": "forget", "id": fact["fact_id"]})
         self.assertEqual(status, 200, body)
-        self.assertNotIn(fact["fact_id"], [f["fact_id"] for f in body["memory"]["facts"]])
+        listed = {f["fact_id"]: f["status"] for f in body["memory"]["facts"]}
+        self.assertEqual(listed.get(fact["fact_id"]), "forgotten")  # listed as history (LL-013)
         self.assertTrue(os.path.isfile(os.path.join(self.spec, "memory", "forgotten", fact["fact_id"] + ".md")))
         self.assertEqual(self.post({"action": "forget", "id": fact["fact_id"]})[0], 400)
+
+    def test_restore_brings_a_forgotten_fact_back_and_extend_sets_expiry(self):
+        fact = self.add()
+        self.post({"action": "forget", "id": fact["fact_id"]})
+        status, body = self.post({"action": "restore", "id": fact["fact_id"]})
+        self.assertEqual(status, 200, body)
+        back = next(f for f in body["memory"]["facts"] if f["fact_id"] == fact["fact_id"])
+        self.assertEqual(back["status"], "active")
+        self.assertEqual(self.post({"action": "restore", "id": fact["fact_id"]})[0], 400)  # not retired now
+        status, body = self.post({"action": "extend", "id": fact["fact_id"], "days": 30})
+        self.assertEqual(status, 200, body)
+        self.assertTrue(next(f for f in body["memory"]["facts"] if f["fact_id"] == fact["fact_id"])["expires"])
+        status, body = self.post({"action": "extend", "id": fact["fact_id"], "days": 0})
+        self.assertIsNone(next(f for f in body["memory"]["facts"] if f["fact_id"] == fact["fact_id"])["expires"])
+
+    def test_restore_of_an_older_version_supersedes_the_newer(self):
+        old = self.add()
+        status, body = self.post({"action": "edit", "id": old["fact_id"], "type": "constraint",
+                                  "subject": "routes contract", "text": TEXT + " Announce it in the changelog."})
+        new = next(f for f in body["memory"]["facts"] if f["supersedes"] == old["fact_id"])
+        status, body = self.post({"action": "restore", "id": old["fact_id"]})
+        self.assertEqual(status, 200, body)
+        st = {f["fact_id"]: f["status"] for f in body["memory"]["facts"]}
+        self.assertEqual((st[old["fact_id"]], st[new["fact_id"]]), ("active", "superseded"))
+
+    def test_crux_line_breaks_survive_add_and_edit(self):
+        crux = "Never change a route path in place.\n\n**Why:** clients pin paths.\n**How to apply:** add, then deprecate."
+        fact = self.add(text=crux)
+        self.assertEqual(fact["body"], "Never change a route path in place.\n\n**Why:** clients pin paths.\n**How to apply:** add, then deprecate.")
+
+    def test_listing_carries_evidence_and_consolidation(self):
+        self.add()
+        data = self.get_json("/api/memory")
+        f = data["facts"][0]
+        for key in ("hits", "injections_weekly", "files", "expires", "path"):
+            self.assertIn(key, f)
+        self.assertEqual(len(f["injections_weekly"]), 12)
+        c = data["consolidation"]
+        self.assertIn("due", c)
+        self.assertEqual(set(c["pending"]), {"staged", "repeated", "rules", "facts"})
+
+    def test_today_lists_what_was_learned_this_week(self):
+        self.add(subject="friday migrations")
+        learned = self.get_json("/api/today")["learned"]
+        self.assertIn("friday migrations", [f["subject"] for f in learned["added"]])
+
+    def test_undo_refuses_a_bad_id_and_draft_without_a_model_says_so(self):
+        self.assertEqual(self.post({"action": "undo", "id": "../etc/passwd"})[0], 400)
+        self.assertEqual(self.post({"action": "undo", "id": "nope-123"})[0], 400)  # the CLI refuses it
+        status, body = self.post({"action": "draft", "text": "We never run migrations on Friday; it broke prod twice."})
+        self.assertEqual(status, 200, body)
+        self.assertIn("draft", body.get("action", ""))
 
     def test_prune_preview_deletes_nothing(self):
         fact = self.add(kind="gotcha")

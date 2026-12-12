@@ -95,5 +95,5 @@ Python does NOT own:
 
 ## References
 - AGENT-HUB-PLAN.md §13 (superseded)
-- HLD.md §4 (hub-runner.md specification)
+- ../../ARCHITECTURE.md §4 (hub-runner.md specification)
 - cursor.com/cli (headless agent execution)

@@ -1,3 +1,5 @@
+> **Archived 2026-12-12.** Superseded by [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); kept unchanged below as history.
+
 # Live testing on local models
 
 The unit suites prove the plumbing with fakes. This page covers the other half: the harness

@@ -1,6 +1,6 @@
 // CP-002 / DV-062: the initial bundle (everything index.html loads eagerly) must stay under
 // 400 KB gzip. Lazy chunks (orchestration graph, knowledge graph) load on demand and are
-// reported separately, per dashboard_overhaul.md §14.5.
+// reported separately, per docs/archive/dashboard_overhaul.md §14.5.
 import fs from "fs";
 import path from "path";
 import zlib from "zlib";

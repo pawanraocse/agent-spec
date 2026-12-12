@@ -109,7 +109,7 @@ itself against its own past output.
 }
 ```
 
-Then write a dashboard panel (Project › Panels; schema in `docs/DASHBOARD.md`):
+Then write a dashboard panel (Project › Panels; schema in `docs/ARCHITECTURE.md` §8.1):
 `.agent-spec/metrics/panels/agent-spec-session-review/last-review.json` =
 `{"type": "kpi", "title": "Last review grade", "value": "<grade>", "hint": "<n> finding(s) in conversation <first 8 chars of conversation_id>", "provenance": "ai_judged"}`.
 

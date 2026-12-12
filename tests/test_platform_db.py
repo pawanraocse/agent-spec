@@ -16,8 +16,8 @@ from aspec_platform import db  # noqa: E402
 
 REQUIRED_TABLES = {
     "requests", "steps", "subagent_runs", "events", "gate_events", "tasks", "memory_facts",
-    "fact_injections", "experiences", "graph_stats", "ingest_offsets", "fts_docs",
-    "quarantine_events", "meta",
+    "fact_injections", "experiences", "graph_stats", "ingest_offsets", "chunks", "chunks_fts",
+    "memory_links", "footprint_history", "quarantine_events", "meta",
 }
 
 
@@ -93,11 +93,15 @@ class DbTest(unittest.TestCase):
                          os.path.join(self.tmp, ".agent-spec", "platform", "platform.db"))
 
     def test_fts5_round_trip(self):
+        """Search runs on chunks/chunks_fts since v4; v6 drops the unused v1 fts_docs (LL-012)."""
         conn = db.connect(self.path)
         db.migrate(conn)
-        conn.execute("INSERT INTO fts_docs(kind, ref, title, body) VALUES ('file','a.py','a','graph blast radius')")
-        hit = conn.execute("SELECT ref FROM fts_docs WHERE fts_docs MATCH 'blast'").fetchall()
-        self.assertEqual([r[0] for r in hit], ["a.py"])
+        self.assertNotIn("fts_docs", self.tables(conn))
+        conn.execute("INSERT INTO chunks (kind, source, ref, title, body, terms) "
+                     "VALUES ('code', 'a.py', 'a.py:1-1', 'a', 'graph blast radius', 'graph blast radius')")
+        hit = conn.execute("SELECT c.ref FROM chunks_fts JOIN chunks c ON c.chunk_id = chunks_fts.rowid "
+                           "WHERE chunks_fts MATCH 'blast'").fetchall()
+        self.assertEqual([r[0] for r in hit], ["a.py:1-1"])
 
     def test_cli_init_creates_db(self):
         proj = tempfile.mkdtemp()

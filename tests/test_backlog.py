@@ -18,7 +18,7 @@ PLAN = os.path.join(REPO, "todo-plan.md")
 # The live plan was consolidated on 2026-11-16 and no longer carries the slice-era rows the
 # mutation tests pin; they run on a frozen excerpt of the old format instead.
 LEGACY = os.path.join(REPO, "tests", "fixtures", "todo-plan-legacy.md")
-GUIDE = os.path.join(REPO, "docs", "IMPLEMENTATION-GUIDE.md")
+GUIDE = os.path.join(REPO, "docs", "archive", "IMPLEMENTATION-GUIDE.md")
 
 
 def slurp(path):

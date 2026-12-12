@@ -20,7 +20,7 @@ more other repos is recorded as `imports_ambiguous`.
 Cross-repo `http` edges match a call's target to a repo by service identity (repo id, service
 names, `.agent-spec/mesh-aliases.json`), then its path to that repo's routes; a call with no
 identity matches by path alone and is only ever `http_ambiguous`. `message` edges join the
-same topic string across repos. Design: docs/IMPLEMENTATION-GUIDE.md, "LLD addendum — P3-001"
+same topic string across repos. Design: docs/archive/IMPLEMENTATION-GUIDE.md, "LLD addendum — P3-001"
 and "LLD addendum — P3-002 step 3".
 
 Allowed-code reason: exact computation (graph merge and name resolution). Stdlib only.

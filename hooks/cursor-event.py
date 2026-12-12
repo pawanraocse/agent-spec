@@ -95,7 +95,7 @@ def _read_extent(tool_input: dict, tool_output) -> dict:
     """Whether a Read returned the whole file, from what Cursor reports after the read.
 
     Cursor drops offset/limit from a Read's tool_input (recorded live 2026-11-13, see
-    docs/PHASE1-VERIFICATION.md §F), so the range is judged by the result instead:
+    docs/archive/PHASE1-VERIFICATION.md §F), so the range is judged by the result instead:
     tool_output carries content_length, a count of characters, which is compared with the
     file's length in characters (bytes would make any multi-byte UTF-8 file look partly
     read). A read returning at least 90% of the file counts as whole. Returns {} when either

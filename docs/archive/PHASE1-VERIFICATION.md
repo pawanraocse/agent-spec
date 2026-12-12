@@ -1,6 +1,8 @@
+> **Archived 2026-12-12.** Superseded by [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); kept unchanged below as history.
+
 # Phase 1 (v1.1.0) — verification series
 
-How to prove v1.1.0 is what [MASTER-PLAN](MASTER-PLAN.md) and [todo-plan](../todo-plan.md) say it is.
+How to prove v1.1.0 is what [MASTER-PLAN](../MASTER-PLAN.md) and [todo-plan](../../todo-plan.md) say it is.
 Three layers: **A** automated (one command), **B** manual per task (what a human must see),
 **C** exit-gate evidence. **D** lists what is *not* verified.
 

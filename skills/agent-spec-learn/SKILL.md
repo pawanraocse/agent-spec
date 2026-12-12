@@ -1,12 +1,12 @@
 ---
 name: "agent-spec-learn"
 description: >-
-  Learn from past work in three modes - distill corrections into facts, recall similar past experiences before a task, propose a skill from repeated ones. No code; publishing needs a human.
+  Learn from past work in four modes - distill corrections into facts, recall similar past experiences before a task, propose a skill from repeated ones, consolidate memory facts when the digest says it is due. No code; publishing needs a human.
 ---
 
 # agent-spec-learn
 
-`/agent-spec-learn distill | recall <task> | propose`. Data: `.agent-spec/experience.jsonl`
+`/agent-spec-learn distill | recall <task> | propose | consolidate`. Data: `.agent-spec/experience.jsonl`
 (one JSON line per session or workflow run, written by the session-end hook and
 `agent-spec-run.py finish`). Fields: `exp_id`, `kind`, `ts`, `task`, `status`, `tokens`,
 `gates`, `retries`, `corrections`, `facts_injected`, `workflow_id`, `run_id`.
@@ -55,9 +55,33 @@ Reuse log: `.agent-spec/experience-reuse.jsonl` (`{"ts", "exp_id", "task"}`), wr
 5. Stop. Publishing a proposal is a human decision made in the dashboard's Project › Proposals
    inbox (it validates and copies the draft). Never copy it yourself.
 
+## consolidate
+
+Normally automatic: the session-end hook runs it in the background every 10 sessions or 7 days,
+or when active facts pass the cap, using cursor-agent or the local Ollama. Run it here only when
+the digest says `memory consolidation due`, which means no model was reachable.
+
+1. `./.agent-spec/bin/agent-spec-memory.py consolidate --prompt` prints the instructions and the
+   candidates (duplicate pairs, subjects repeated in the body, topic clusters, staged corrections).
+2. Answer it yourself: Write only the `{"actions": [...]}` object to
+   `.agent-spec/memory/consolidation-actions.json`. Merge or rewrite only what you are sure of;
+   an empty list is a valid answer.
+3. `./.agent-spec/bin/agent-spec-memory.py consolidate --apply .agent-spec/memory/consolidation-actions.json`.
+   The script validates every action (it rejects a rewrite that drops a negation or a
+   backticked identifier), supersedes the old facts, and queues conflicts, retirements and new
+   facts as proposals. Report its one-line result; do not read the fact files back.
+4. Any applied change can be reverted: `consolidate --undo <new fact id>`.
+5. Facts observed in 3 or more sessions (`sessions=` in the prompt) that state a standing rule of
+   the project may go in a `rule` action. The script admits it only when the rule is no longer
+   than the digest lines it replaces; a person approves it in Proposals, which writes
+   `.cursor/rules/agent-spec-learned.mdc` and retires the facts
+   (`agent-spec-memory.py rule-remove <id>` reverses it). New workflow skills still come only
+   from the `propose` mode above.
+
 ## Hard stops
 
-- Never write a fact the developer did not confirm.
+- Never write a new fact the developer did not confirm. `consolidate` only merges or rewrites
+  existing facts (reversible); a new fact from it is a proposal.
 - Never copy transcript text into a fact or a proposal; paraphrase.
 - Never publish a skill without approval.
 - Never edit `experience.jsonl`; the ingestor and hooks own it.

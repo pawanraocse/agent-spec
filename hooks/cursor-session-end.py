@@ -134,6 +134,22 @@ def rotate_snapshot(project, session=None):
                    int((time.time() - started) * 1000), session)
 
 
+def memory_hygiene(project, session=None):
+    """LL-001/LL-004: archive retired facts and roll old snapshot files into months. Detached,
+    like the graph refresh, so the 5 s sessionEnd budget never waits on it; the script logs its
+    own row in automation.jsonl, and only when it changed something."""
+    script = os.path.join(project, ".agent-spec", "bin", "agent-spec-memory.py")
+    if not os.path.isfile(script) or not automation_enabled(project, "memory-hygiene"):
+        return
+    try:
+        argv = [sys.executable, script, "hygiene", "--log"] + (["--session", str(session)] if session else [])
+        subprocess.Popen(argv, cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        log_automation(project, "memory-hygiene", "failed", "could not start agent-spec-memory.py hygiene",
+                       session=session)
+
+
 def apply_retention(project, session=None):
     """H-041: archive old rows of oversized logs at chat end. Only files over their size cap
     are read, so a project under the cap pays one stat() per file."""
@@ -230,6 +246,7 @@ def main():
         refresh_graph(project, payload.get("conversation_id") or session)
     if event == "sessionEnd":
         rotate_snapshot(project, payload.get("conversation_id") or session)
+        memory_hygiene(project, payload.get("conversation_id") or session)
         apply_retention(project, payload.get("conversation_id") or session)
 
     # /agent-spec-hook-probe leaves this marker; afterAgentResponse and stop have fired by now,
@@ -276,7 +293,11 @@ def main():
         mod.write_receipt(project, receipt)
         mod.upsert_daily(project, receipt)
         if hasattr(mod, "upsert_experience"):
-            mod.upsert_experience(project, mod.build_experience(project, receipt, session, transcript))
+            line = mod.build_experience(project, receipt, session, transcript)
+            if line:  # None for a trivial session (LL-008)
+                mod.upsert_experience(project, line)
+        if hasattr(mod, "stage_friction"):
+            mod.stage_friction(project, receipt)
     if nudge:
         return {"followup_message": nudge}
     response = {}

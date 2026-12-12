@@ -43,7 +43,13 @@ export type TodayData = {
   pulse: Day[];
   recent: Recent[];
   skills: { skill: string; uses: number; last: string | null }[];
+  learned?: Learned | null;
   errors: string[];
+};
+type BriefFact = { fact_id: string | null; type?: string; subject?: string | null };
+type Learned = {
+  days: number; added: BriefFact[]; merged: (BriefFact & { op?: string; replaced?: string[] })[];
+  retired: (BriefFact & { status: string })[]; reinforced: (BriefFact & { hits: number })[];
 };
 
 const LEVEL: Record<Level, { label: string; tone: "danger" | "warning" | "primary"; bar: string; icon: typeof AlertOctagon }> = {
@@ -405,6 +411,34 @@ function Skills({ skills }: { skills: TodayData["skills"] }) {
   );
 }
 
+/** LL-016: what memory gained and lost this week, from the fact files and consolidation log. */
+function LearnedWeek({ l }: { l: Learned }) {
+  const rows: [string, string, BriefFact[], "success" | "primary" | "neutral" | "accent"][] = [
+    ["added", "remembered", l.added, "success"],
+    ["merged", "consolidated", l.merged, "primary"],
+    ["reinforced", "proved useful", l.reinforced, "accent"],
+    ["retired", "retired", l.retired, "neutral"],
+  ];
+  const total = rows.reduce((n, r) => n + r[2].length, 0);
+  return (
+    <Card>
+      <CardHeader title={<span className="flex items-center gap-2"><Sparkles size={14} className="text-primary" />Learned this week</span>}
+        subtitle={`Memory changes in the last ${l.days} days`} right={<Link to="/memory" className="whitespace-nowrap text-xs text-primary hover:underline">Memory →</Link>} />
+      <div className="space-y-2 p-4 text-xs">
+        {total === 0 ? <p className="text-muted-foreground">Nothing new this week. Facts arrive from /agent-spec-remember and the background consolidation.</p> : rows.map(([key, label, items, t]) => items.length ? (
+          <div key={key}>
+            <div className="flex items-center gap-2"><Badge tone={t}>{label}</Badge><span className="text-muted-foreground"><Num p="measured">{items.length}</Num></span></div>
+            <ul className="mt-1 space-y-0.5 pl-1">
+              {items.slice(0, 4).map((f, i) => <li key={(f.fact_id || "") + i} className="truncate" data-figure-exempt>{f.subject || f.fact_id}</li>)}
+              {items.length > 4 ? <li className="text-muted-foreground">+<Num p="measured">{items.length - 4}</Num> more</li> : null}
+            </ul>
+          </div>
+        ) : null)}
+      </div>
+    </Card>
+  );
+}
+
 /** Landing page: what needs you (each fix is a skill or an exact action), what the harness did, the pulse. */
 export function Today() {
   const q = useQuery({ queryKey: ["today"], queryFn: () => apiGet<TodayData>("/api/today"), refetchInterval: 20000 });
@@ -439,6 +473,7 @@ export function Today() {
         <div className="min-w-0 space-y-4">
           <Value v={d.value} />
           <Autopilot v={d.value} />
+          {d.learned ? <LearnedWeek l={d.learned} /> : null}
           <Skills skills={d.skills} />
         </div>
       </div>

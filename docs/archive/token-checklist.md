@@ -1,3 +1,5 @@
+> **Archived 2026-12-12.** Superseded by [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); kept unchanged below as history.
+
 # Token-saving checklist
 
 Everything we have collected — the two YouTube playbooks, the RTK/Caveman/TokenSave

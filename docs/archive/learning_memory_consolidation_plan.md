@@ -1,3 +1,5 @@
+> **Archived 2026-12-12.** Superseded by [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); kept unchanged below as history.
+
 # Implementation Plan: Learning, Self-Improvement, Memory & Snapshot Consolidation, and Context/DB Reduction
 
 ## Goal Description
@@ -18,7 +20,7 @@ This plan delivers:
 - **`../.agent-spec` & SQLite (`platform.db`) footprint reduction** — keeping user-owned `../AGENTS.md` and non-`agent-spec` skills untouched while stopping `agent-spec` from duplicating static boilerplate `.md` files into target projects, filtering noise out of `chunks_fts`, dropping dead SQLite tables, and enabling automated DB compaction.
 - **Selective, high-signal prompt injection & hook-staged self-improvement** — keeping the `sessionStart` digest crisp (constraints/gotchas first, no rule duplication), filtering trivial sessions from `experience.jsonl`, staging richer deterministic friction signals, and triggering `/agent-spec-learn consolidate` at periodic boundaries with human-in-the-loop approval in **Project › Proposals**.
 - **Learning classification router (fact → rule / skill / fact+TTL)** — the "gets smarter over time" loop: consolidated learnings are routed by kind, not just merged. A recurring high-confidence fact cluster becomes a proposed **rule** addition (`agent-spec-learned.mdc`); a multi-step procedural pattern becomes a **skill candidate** (`.agent-spec/skill-proposals/<slug>.md`); a one-off constraint stays a **fact with TTL**. Promotions are human-approved via Proposals, and the source facts are retired on promotion so nothing is injected twice.
-- **Dashboard consolidation view** — Memory page ([Knowledge.tsx](file:///Users/pawan.yadav/development/algosec-agent-spec/ui-src/src/pages/Knowledge.tsx)) gains a Consolidation card (last run, sessions since, pending candidates, expiring-soon facts) plus a footprint trend backed by a new `footprint_history` table (snapshot bytes, active facts, DB size, `doc` chunk count).
+- **Dashboard consolidation view** — Memory page ([Knowledge.tsx](../../ui-src/src/pages/Knowledge.tsx)) gains a Consolidation card (last run, sessions since, pending candidates, expiring-soon facts) plus a footprint trend backed by a new `footprint_history` table (snapshot bytes, active facts, DB size, `doc` chunk count).
 
 ```mermaid
 flowchart LR
@@ -65,7 +67,7 @@ flowchart LR
 > **One-time cleanup of the existing 42 active facts & 18.9 KB snapshot in this repo:** Executing this plan will run the new deterministic rotation/archive-index split on `../.agent-spec/SESSION-SNAPSHOT.md`, roll up older `.agent-spec/memory/snapshots/snapshots-through-*.md` files, and run a guided consolidation pass (via `/agent-spec-learn consolidate` / Proposals) on the 42 active facts (many of which are Oct/Nov Phase 1–2 status logs) so the live repository immediately benefits from the smaller digest and cleaner SQLite index.
 
 > [!WARNING]
-> **SQLite schema v5 migration (`schema_v5_consolidation.sql`):** Drops the unused legacy v1 `fts_docs` and `fts_state` tables (currently 0 rows). Because `platform.db` is derived data (DEC-04), existing databases migrate cleanly via `db.migrate()`, or can be rebuilt at any time with `agent-spec-platform.py ingest --rebuild`.
+> **SQLite schema v6 migration (`schema_v6_consolidation.sql`):** Drops the unused legacy v1 `fts_docs` and `fts_state` tables (currently 0 rows). Because `platform.db` is derived data (DEC-04), existing databases migrate cleanly via `db.migrate()`, or can be rebuilt at any time with `agent-spec-platform.py ingest --rebuild`.
 
 ---
 
@@ -75,7 +77,7 @@ flowchart LR
 
 Resolves why `SESSION-SNAPSHOT.md` stays at 18.9 KB (`82%` stale index) and prevents unbounded growth of `snapshots-through-*.md` files.
 
-#### [MODIFY] [agent-spec-memory.py](file:///Users/pawan.yadav/development/algosec-agent-spec/bin/agent-spec-memory.py)
+#### [MODIFY] [agent-spec-memory.py](../../bin/agent-spec-memory.py)
 - **`cmd_rotate()` + `ARCHIVE_INDEX` (`memory/snapshots/ARCHIVE-INDEX.md`):**
   - Keep at most `SNAPSHOT_INDEX_KEEP = 5` recent bullets in `SESSION-SNAPSHOT.md` under `## Archived sections`, plus a single pointer line to `.agent-spec/memory/snapshots/ARCHIVE-INDEX.md`.
   - Move all older `## Archived sections` lines into `ARCHIVE-INDEX.md` (append/dedup), and allow `cmd_rotate()` to run even when `len(sections) <= SNAPSHOT_KEEP` if the index itself pushes `SESSION-SNAPSHOT.md` over `SNAPSHOT_BYTES` (12,000 B).
@@ -98,7 +100,7 @@ else:
     body_text = text
 ```
 
-#### [MODIFY] [SKILL.md](file:///Users/pawan.yadav/development/algosec-agent-spec/skills/agent-spec-snapshot/SKILL.md)
+#### [MODIFY] [SKILL.md](../../skills/agent-spec-snapshot/SKILL.md)
 - Instruct the agent to avoid promoting raw `### Done` changelog bullets as permanent facts; promote only durable `constraint`/`gotcha`/`decision` bullets (or omit `--promote` when the work is ordinary feature history).
 
 ---
@@ -107,7 +109,7 @@ else:
 
 Shrinks active memory from 44 bloated facts to crisp, non-overlapping, category-linked facts.
 
-#### [MODIFY] [agent-spec-memory.py](file:///Users/pawan.yadav/development/algosec-agent-spec/bin/agent-spec-memory.py)
+#### [MODIFY] [agent-spec-memory.py](../../bin/agent-spec-memory.py)
 - **New subcommand `archive-retired` (called by `prune` / `sessionEnd`):**
   - Moves facts whose `fact_status(f)` is `expired`, `superseded`, or `deprecated` (older than a 7-day grace period for `superseded` audit visibility) from `../.agent-spec/memory/facts` into `.agent-spec/memory/archived/` (mirroring `forgotten/`), and rewrites `INDEX.md`.
   - Reduces file stats, `load_facts()` scan cost, and prevents retired facts from entering `platform.db` `chunks_fts`.
@@ -125,7 +127,7 @@ Shrinks active memory from 44 bloated facts to crisp, non-overlapping, category-
     3. Omit stale unhit `reference`/`decision` changelogs from `sessionStart` when `working_set()` has 0 hits — leave them for on-demand `agent-spec-memory.py search`.
   - Reduce `DIGEST_BYTES` from `1200` to `900` while raising **density** from 3 verbose facts to **6–8 crisp high-signal facts**.
 
-#### [MODIFY] [memory_view.py](file:///Users/pawan.yadav/development/algosec-agent-spec/bin/aspec_platform/memory_view.py)
+#### [MODIFY] [memory_view.py](../../bin/aspec_platform/memory_view.py)
 - Add `consolidate` preview/apply support (or `archive_expired` count in `overview()`) so the dashboard Memory page displays expired/retired counts cleanly alongside active facts.
 - Add an **expiring-soon bucket** (`expires` within 14 days) to `overview()` so nothing silently ages out — the Memory page and the consolidation card both surface it.
 
@@ -135,12 +137,12 @@ Shrinks active memory from 44 bloated facts to crisp, non-overlapping, category-
 
 Directly targets the bloat found in registered `../.agent-spec` folders and the 19.1 MB SQLite DB (`3,170` chunks, `1,482` `doc` chunks).
 
-#### [MODIFY] [install.sh](file:///Users/pawan.yadav/development/algosec-agent-spec/install.sh)
+#### [MODIFY] [install.sh](../../install.sh)
 - Stop copying ~30 static framework reference `.md` files (`../personas`, `pipeline/`, `rules/`, `coding-standards/`, `anti-hallucination/`, `templates/`) into every registered project's `.agent-spec/` by default when `~/.cursor/skills/.agent-spec-root` is available (add `--copy-framework-docs` opt-in if an offline/standalone repo explicitly wants local copies, and keep `CONSTITUTION.md`, `SESSION-SNAPSHOT.md`, `TECH-DEBT-REGISTER.md`, `memory/`, `graph/`, `bin/`, `sdlc/`).
 - Check `skills/agent-spec-{persona,review,testing,implement,self-review,lld}/SKILL.md` and `../CURSOR-WORKFLOW.md` so persona/coding-standard lookups resolve `<ws>/.agent-spec/...` first and fall back cleanly to `$(cat ~/.cursor/skills/.agent-spec-root)/...`. (Verified `doctor`, `ensure`, and `selftest` do not require those copied folders.)
 - **Migration for already-registered projects:** on the next `./install.sh --project-only`, remove previously copied boilerplate `.md` files **only when byte-identical to the source** (unmodified copies); locally edited copies are left in place and reported. Without this, existing projects keep the bloat the plan removes for new ones.
 
-#### [MODIFY] [retrieval.py](file:///Users/pawan.yadav/development/algosec-agent-spec/bin/aspec_platform/retrieval.py)
+#### [MODIFY] [retrieval.py](../../bin/aspec_platform/retrieval.py)
 - **Tighten `AGENT_SPEC_SKIP` & `classify()` to stop noise from flooding `chunks_fts`:**
   - Skip `../.agent-spec` derived/archive/boilerplate paths from RAG indexing:
     `("platform/", "metrics/", "bin/", "graph/", "cache/", "memory/snapshots/", "memory/forgotten/", "memory/archived/", "memory/proposed/", "memory/INDEX.md", "memory/CONTEXT-BUDGET.md", "memory/RAG-SPEC.md", "memory/README.md", "personas/", "rules/", "coding-standards/", "anti-hallucination/", "templates/", "pipeline/")`.
@@ -149,7 +151,7 @@ Directly targets the bloat found in registered `../.agent-spec` folders and the 
   - For `SESSION-SNAPSHOT.md`, index only the live sections (`_split_snapshot()[1]`) and strip the `## Archived sections` index block so stale session history never crowds out current code/decisions.
   - Exclude `evidence` and `docs/archive/` from default `doc` indexing (or gate behind `AGENT_SPEC_INDEX_ARCHIVE=1`) — immediately eliminating **~261 stale evidence/archive chunks** and **~275 `.agent-spec/` boilerplate chunks** (cutting `doc` chunks by > 50% in this repo and ~80%+ in registered app repos!).
 
-#### [NEW] [schema_v5_consolidation.sql](file:///Users/pawan.yadav/development/algosec-agent-spec/bin/aspec_platform/schema_v5_consolidation.sql)
+#### [NEW] [schema_v6_consolidation.sql](../../bin/aspec_platform/schema_v6_consolidation.sql)
 - Drop dead v1 FTS tables that currently sit unused in `platform.db`, and add `footprint_history` so the Memory Footprint trend chart has real measured series (neither `graph_stats` nor `automation.jsonl` currently stores snapshot bytes, active facts, DB bytes, or `doc` chunks):
   ```sql
   DROP TABLE IF EXISTS fts_docs;
@@ -165,10 +167,10 @@ Directly targets the bloat found in registered `../.agent-spec` folders and the 
   );
   ```
 
-#### [MODIFY] [db.py](file:///Users/pawan.yadav/development/algosec-agent-spec/bin/aspec_platform/db.py)
-- Append `"schema_v5_consolidation.sql"` to `MIGRATIONS` (bumping `SCHEMA_VERSION` from `4` to `5`).
+#### [MODIFY] [db.py](../../bin/aspec_platform/db.py)
+- Append `"schema_v6_consolidation.sql"` to `MIGRATIONS` (bumping `SCHEMA_VERSION` from `5` to `6`; v5 is LL-018 `schema_v5_memory_links.sql`).
 
-#### [MODIFY] [ingest.py](file:///Users/pawan.yadav/development/algosec-agent-spec/bin/aspec_platform/ingest.py) & [retention.py](file:///Users/pawan.yadav/development/algosec-agent-spec/bin/aspec_platform/retention.py)
+#### [MODIFY] [ingest.py](../../bin/aspec_platform/ingest.py) & [retention.py](../../bin/aspec_platform/retention.py)
 - **Filter `ingest_experiences()` & `ingest_memory()`:**
   - Skip trivial 1-turn/zero-tool session rows in `ingest_experiences()` (and prune rows marked `deprecated` or trivial from `experiences`).
   - Only store active or recently superseded facts; drop `fact_injections` rows for non-existent `request_id`s.
@@ -182,7 +184,7 @@ Directly targets the bloat found in registered `../.agent-spec` folders and the 
 
 Stops repeating rules across `../CURSOR.md` and `agent-spec-digest.py`, trims static token overhead, and ensures only relevant facts/learnings enter context.
 
-#### [MODIFY] [agent-spec-digest.py](file:///Users/pawan.yadav/development/algosec-agent-spec/bin/agent-spec-digest.py)
+#### [MODIFY] [agent-spec-digest.py](../../bin/agent-spec-digest.py)
 - **Remove redundant instructions already present in `../.cursor/rules/agent-spec.mdc`:**
   - Replace the two verbose trailing paragraphs (~400 B) with a single 1-line tool pointer:
     `Search: graphify-cli.py context|search|callers|query; memory: agent-spec-memory.py search <words>`.
@@ -192,7 +194,7 @@ Stops repeating rules across `../CURSOR.md` and `agent-spec-digest.py`, trims st
 - **Consolidated learning/hygiene line:**
   - `staged_learning_line()` surfaces either `N pending learning candidates` or `memory consolidation due (X active facts / Y stale snapshots)` as a single compact line, never stacking multiple prompts.
 
-#### [MODIFY] [CURSOR.md](file:///Users/pawan.yadav/development/algosec-agent-spec/CURSOR.md) & [CURSOR-WORKFLOW.md](file:///Users/pawan.yadav/development/algosec-agent-spec/CURSOR-WORKFLOW.md)
+#### [MODIFY] [CURSOR.md](../../CURSOR.md) & [CURSOR-WORKFLOW.md](../../CURSOR-WORKFLOW.md)
 - Audit and trim duplicate sentences between `../CURSOR.md` (`alwaysApply: true`), `CURSOR-WORKFLOW.md`, and `agent-spec-digest.py` so `CURSOR.md` stays ≤ 1,800 B (~450 tokens) without dropping any Hard Stops or tier routing rules.
 - Update the Session End instruction in `../CURSOR-WORKFLOW.md` to reference `/agent-spec-learn consolidate` when the digest flags consolidation due.
 
@@ -202,7 +204,7 @@ Stops repeating rules across `../CURSOR.md` and `agent-spec-digest.py`, trims st
 
 Connects deterministic signal collection in hooks to periodic AI consolidation and human approval in Proposals.
 
-#### [MODIFY] [agent-spec-receipt.py](file:///Users/pawan.yadav/development/algosec-agent-spec/bin/agent-spec-receipt.py)
+#### [MODIFY] [agent-spec-receipt.py](../../bin/agent-spec-receipt.py)
 - **Filter trivial chats out of `experience.jsonl`:**
   - In `build_experience()` / `cursor-session-end.py`: do not append 1-turn, 0-tool-call chats (`prompts <= 1 and tool_calls_total == 0`, e.g., `"ping"`, `"what is 2+2?"`) to `experience.jsonl`.
 - **Richer zero-LLM signal staging (`stage_candidates()`):**
@@ -212,7 +214,7 @@ Connects deterministic signal collection in hooks to periodic AI consolidation a
     - `missing_path` tool failures (`>= 2`) → candidate (`addresses: hallucination_risk` / `gotcha`)
   - Cap `staged-candidates.jsonl` at `15` pending rows (evicting oldest pending if full) so it never grows unbounded.
 
-#### [MODIFY] [cursor-session-end.py](file:///Users/pawan.yadav/development/algosec-agent-spec/hooks/cursor-session-end.py) & [automations.py](file:///Users/pawan.yadav/development/algosec-agent-spec/bin/aspec_platform/automations.py)
+#### [MODIFY] [cursor-session-end.py](../../hooks/cursor-session-end.py) & [automations.py](../../bin/aspec_platform/automations.py)
 - **Automated deterministic hygiene at `sessionEnd`:**
   - Run `agent-spec-memory.py prune --apply-expired` (archives expired/old superseded facts) and `agent-spec-memory.py consolidate-snapshots` (rolls up old `snapshots-through-*.md` files), logged as `memory-hygiene` and `snapshot-consolidate` in `automations.py` `REGISTRY`.
 - **Periodic AI consolidation trigger (`learn-consolidate`):**
@@ -221,7 +223,7 @@ Connects deterministic signal collection in hooks to periodic AI consolidation a
     - Surface a flag consumed by `sessionStart` digest (and optionally a one-shot `stop` nudge if `automation_enabled(project, "learn-consolidate")`, with `learn-consolidate` opt-in/debounced so it never loops or interrupts short chats).
     - Show the flag **once** (`flag_shown` latch) until the user runs consolidation or dismisses it — no repeated nagging every session. Dismissal path: `agent-spec-memory.py consolidate --dismiss` (resets `sessions_since` and `flag_shown`) or a Dismiss button on the dashboard Consolidation card calling the same code.
 
-#### [MODIFY] [SKILL.md](file:///Users/pawan.yadav/development/algosec-agent-spec/skills/agent-spec-learn/SKILL.md)
+#### [MODIFY] [SKILL.md](../../skills/agent-spec-learn/SKILL.md)
 - Add **`consolidate`** mode (`/agent-spec-learn consolidate`):
   1. Run `agent-spec-memory.py consolidate --json` to get `DUP-KEY`/`DUP-BODY`/`CONFLICT` pairs, unlinked facts (`addresses:` missing), over-cap clusters, and old snapshot summaries.
   2. Review `staged-candidates.jsonl` + recent `metrics/reviews/*.json` + unlinked facts.
@@ -230,12 +232,12 @@ Connects deterministic signal collection in hooks to periodic AI consolidation a
      - **Skill candidate** — a repeated multi-step procedure (≥ 3 ordered steps, seen ≥ 2 sessions) → draft `.agent-spec/skill-proposals/<slug>.md` using the existing `kind: "skill"` contract (`proposals.py` validates with `agent-spec-run.py` and installs to `skills/agent-spec-wf-<slug>/SKILL.md` on approve, keeping `../tests/test_proposals.py` intact).
      - **Fact with TTL** — everything else: keep as a memory fact via the existing `propose` flow (`kind: "fact"`).
      - **Router scoring is deterministic, kind choice is LLM:** `consolidate --json` attaches `session_count` and `step_count` per cluster (counted from `experiences`/`spans`, no LLM). The skill makes the final rule/skill/fact call from those scores; unit tests cover the scoring only.
-     - **Rule proposal apply path:** approving `kind: "rule"` in [proposals.py](file:///Users/pawan.yadav/development/algosec-agent-spec/bin/aspec_platform/proposals.py) writes/updates `.cursor/rules/agent-spec-learned.mdc` (managed file with `alwaysApply: false` or net-zero-byte budget check) **and** immediately retires `retire_facts` via `agent-spec-memory.py forget`, so source facts never remain injected alongside the promoted rule.
+     - **Rule proposal apply path:** approving `kind: "rule"` in [proposals.py](../../bin/aspec_platform/proposals.py) writes/updates `.cursor/rules/agent-spec-learned.mdc` (managed file with `alwaysApply: false` or net-zero-byte budget check) **and** immediately retires `retire_facts` via `agent-spec-memory.py forget`, so source facts never remain injected alongside the promoted rule.
   4. Queue consolidated replacements (`--supersedes id1,id2 --addresses <cat> --expires <YYYY-MM-DD>`), retirements (`forget`), or rule/skill promotion drafts via `agent-spec-memory.py propose` (or apply directly only when confirmed by the developer in chat), updating `.consolidation-state.json` when complete.
   5. **`--apply` scope is deterministic-only:** archiving expired/old-superseded facts and stripping duplicated `subject:` prefixes may auto-apply. `DUP-BODY` merges, `CONFLICT` resolutions, and all rule/skill promotions are **proposal-only** — never auto-resolved.
   6. Never inject unconfirmed learnings or copy raw transcript text.
 
-#### [MODIFY] [memory_view.py](file:///Users/pawan.yadav/development/algosec-agent-spec/bin/aspec_platform/memory_view.py), [proposals.py](file:///Users/pawan.yadav/development/algosec-agent-spec/bin/aspec_platform/proposals.py), [Knowledge.tsx](file:///Users/pawan.yadav/development/algosec-agent-spec/ui-src/src/pages/Knowledge.tsx) & [Proposals.tsx](file:///Users/pawan.yadav/development/algosec-agent-spec/ui-src/src/pages/Proposals.tsx)
+#### [MODIFY] [memory_view.py](../../bin/aspec_platform/memory_view.py), [proposals.py](../../bin/aspec_platform/proposals.py), [Knowledge.tsx](../../ui-src/src/pages/Knowledge.tsx) & [Proposals.tsx](../../ui-src/src/pages/Proposals.tsx)
 - **Consolidation card** in `MemoryPanel` (`../ui-src/src/pages/Knowledge.tsx`): last consolidation run, `sessions_since`, pending candidate count, expiring-soon facts (14d), a **Run consolidation** button (writes `.consolidation-requested` marker consumed by next chat's `sessionStart` digest), and a **Dismiss** button (`consolidate --dismiss`).
 - **Footprint trend** chart fed from `footprint_history` in SQLite: `SESSION-SNAPSHOT.md` bytes, active fact count, `platform.db` size, `doc` chunk count — so reduction is visible over time, not just at migration.
 - **Proposals inbox badges** (`../ui-src/src/pages/Proposals.tsx` + `proposals.py`): support `fact`, `rule`, `skill`, `experience`, each displaying its expected context cost (facts ride the digest; `alwaysApply: true` rules ride every turn; skills load on demand). Update `ui-src/src/test/fixtures-v2.ts`, `fixtures.ts`, and `Knowledge.test.tsx`.
@@ -266,7 +268,7 @@ The last row is the key guardrail for the classification router: moving a learni
 2. **Component 1** — snapshot roll-up and `promote` bug fix. Independent of retrieval.
 3. **Component 5** — closed-loop pipeline, classification router, dashboard card. Depends on 1–2.
 4. **Component 4** — digest trimming. Depends on 2's denser facts.
-5. **Component 3** — retrieval skip-list + schema v5 + compaction. Highest behavioral risk (changes `agent-spec-ask` results); ship last with the Ask regression test.
+5. **Component 3** — retrieval skip-list + schema v6 + compaction. Highest behavioral risk (changes `agent-spec-ask` results); ship last with the Ask regression test.
 
 ---
 
@@ -289,7 +291,7 @@ New unit/integration tests to add across existing test files:
 - **`../tests/test_digest.py`**:
   - `cmd_digest()` prioritizes `constraint` and working-set-matched `gotcha` facts over unhit `decision` changelogs, avoids duplicated `subject: subject:`, and stays under the new `MAX_BYTES` (`1800`) cap.
 - **`../tests/test_retrieval.py` & `tests/test_platform_db.py`**:
-  - Schema v5 migration drops `fts_docs`/`fts_state`.
+  - Schema v6 migration drops `fts_docs`/`fts_state`.
   - `retrieval.classify()` / `ingest_index()` skips `../.agent-spec/memory/snapshots`, non-active fact files, and `docs/evidence/` / `docs/archive/`, indexes only live sections of `SESSION-SNAPSHOT.md`, and **still indexes** `PROJECT-INDEX.md`.
 - **`../tests/test_session_end.py` & `tests/test_receipt.py` (or `test_automations.py`)**:
   - Trivial 1-turn/0-tool sessions do not pollute `experience.jsonl`.

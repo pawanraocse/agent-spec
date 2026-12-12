@@ -71,4 +71,4 @@ memory files.
 Long sessions drift verbose. Next reply goes back to level without being asked.
 
 <!-- Measured, 26 verified runs against plain Claude Code: +1.4% cost, inside the noise.
-     Levels are for fit, not savings; no saving is claimed for either. docs/token-checklist.md. -->
+     Levels are for fit, not savings; no saving is claimed for either. docs/archive/token-checklist.md. -->

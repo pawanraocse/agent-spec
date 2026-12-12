@@ -108,7 +108,7 @@ Overhead target: **< 5 %** of session cost. After installing (or changing rules 
 
 Optional CI step: `python3 .agent-spec/bin/agent-spec-tokens.py audit --scan .` fails the
 job when a hook is duplicated or missing, rules stack, or memory is oversized.
-Methodology: [token-efficiency.md](token-efficiency.md).
+Methodology: [ARCHITECTURE.md §10](ARCHITECTURE.md#10-token-efficiency).
 
 Context check: when Cursor's own counter shows a chat has grown past the point where a new
 chat pays for itself in under five model calls, the `stop` hook suggests `/agent-spec-compact`
@@ -194,7 +194,7 @@ The doctor warns when a workspace's stamped harness version differs from the pac
 
 ## Manual QA checklist
 
-Full step-by-step series: [PHASE1-VERIFICATION.md](PHASE1-VERIFICATION.md).
+Full step-by-step series: [archive/PHASE1-VERIFICATION.md](archive/PHASE1-VERIFICATION.md).
 
 - [ ] `./check-install.sh <workspace>` exits 0
 - [ ] Customize → Rules → agent-spec = Always Apply

@@ -1,8 +1,10 @@
+> **Archived 2026-12-12.** Superseded by [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); kept unchanged below as history.
+
 # Control Plane Dashboard — request-trace observability (v3)
 
-> **Status:** v3 request-trace control plane (DEC-16), Slice 6d in [`todo-plan.md`](../todo-plan.md).
-> **Design:** [`dashboard_overhaul.md`](../dashboard_overhaul.md) §14 (v3); §12–§13 are history.
-> **Strategy:** [`MASTER-PLAN.md`](MASTER-PLAN.md) — DEC-15 AI-first, DEC-16 request traces.
+> **Status:** v3 request-trace control plane (DEC-16), Slice 6d in [`todo-plan.md`](../../todo-plan.md).
+> **Design:** [`dashboard_overhaul.md`](dashboard_overhaul.md) §14 (v3); §12–§13 are history.
+> **Strategy:** [`MASTER-PLAN.md`](../MASTER-PLAN.md) — DEC-15 AI-first, DEC-16 request traces.
 
 The dashboard shows what every Cursor agent session did, step by step, and lets an agent
 judge it. A developer types a prompt; the dashboard draws the request as a trace — prompt,
@@ -232,9 +234,9 @@ python3 tests/test_traces.py && python3 tests/test_cursor_event.py
 
 | Document | Purpose |
 |---|---|
-| [`demo.md`](../demo.md) | Three-minute demo script |
-| [`dashboard_overhaul.md`](../dashboard_overhaul.md) | §14 v3 design; earlier sections are history |
-| [`tests/fixtures/hooks/README.md`](../tests/fixtures/hooks/README.md) | Hook payload fixtures and how to record live ones (DV-002) |
+| [`demo.md`](../../demo.md) | Three-minute demo script |
+| [`dashboard_overhaul.md`](dashboard_overhaul.md) | §14 v3 design; earlier sections are history |
+| [`tests/fixtures/hooks/README.md`](../../tests/fixtures/hooks/README.md) | Hook payload fixtures and how to record live ones (DV-002) |
 | [`LOGIC-AUDIT-DEC15.md`](LOGIC-AUDIT-DEC15.md) | Which logic stays code and which moved to skills |
 
 ---

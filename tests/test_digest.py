@@ -5,6 +5,7 @@ team defaults (T-032) and doctor line (T-054).
 Run: python3 tests/test_digest.py
 """
 import fcntl
+import importlib.util
 import json
 import os
 import shutil
@@ -239,7 +240,32 @@ def test_digest_surfaces_staged_learning_candidate():
             }) + "\n")
         out = digest(t)
         assert 'learning candidate: "no, that is wrong - use csv"' in out, out
+        with open(staged_file, "w") as fh:  # friction rows (LL-008) go to consolidation, not the chat
+            fh.write(json.dumps({"key": "whole:a.py", "kind": "whole_file_read", "count": 3,
+                                 "candidate": "`a.py` was read whole", "status": "pending"}) + "\n")
+        assert "learning candidate" not in digest(t)
     finally:
+        shutil.rmtree(t)
+
+
+def test_digest_over_the_cap_keeps_guidance_and_closing_tag():
+    t = make_project()
+    cwd = os.getcwd()
+    try:
+        os.chdir(t)  # the module reads its project from the working directory at import
+        spec = importlib.util.spec_from_file_location(
+            "digest_cap", os.path.join(t, ".agent-spec", "bin", "agent-spec-digest.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        full = mod.build_digest()
+        mod.MAX_BYTES = len(full) - 50
+        out = mod.build_digest()
+        assert "[truncated]" in out, out
+        assert out.rstrip().endswith("</agent-spec-digest>"), out[-200:]
+        assert "graph before grep or Read" in out and "Do NOT open PROJECT-INDEX.md" in out
+        assert len(out) <= mod.MAX_BYTES, (len(out), mod.MAX_BYTES)
+    finally:
+        os.chdir(cwd)
         shutil.rmtree(t)
 
 

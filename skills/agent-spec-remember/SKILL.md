@@ -41,8 +41,12 @@ reads them from the file.
 - A **decision and its reason**, especially one that reversed an earlier decision.
 - A **correction**: something that was believed, turned out wrong, and would otherwise be
   believed again next session.
-- One sentence, at most three. Longer than 600 characters is refused — that is a snapshot
-  section, not a fact.
+- In the crux shape: a first line that states the rule on its own, what to do or avoid, in
+  at most 160 characters (it is the only line new chats see), then optionally a
+  `**Why:**` line and a `**How to apply:**` line. At most 400 bytes in all. A longer fact is
+  saved with a note and rewritten later by consolidation; longer than 600 characters is
+  refused, because that is a snapshot section, not a fact. Point at a related fact with
+  `[[<fact id>]]`; `lint` reports a link that names no fact.
 
 ## Do not record
 

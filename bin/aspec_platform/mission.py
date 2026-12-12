@@ -334,6 +334,11 @@ def _skills(all_t) -> list:
     return [{"skill": s, "uses": n, "last": last.get(s)} for s, n in c.most_common(6)]
 
 
+def _learned(project):
+    from . import memory_view  # LL-016: what memory gained and lost this week
+    return memory_view.learned_week(project)
+
+
 def overview(project: str, conn) -> dict:
     errors: list = []
     started = time.monotonic()
@@ -352,6 +357,7 @@ def overview(project: str, conn) -> dict:
         "pulse": _pulse(all_t),
         "recent": _recent(all_t),
         "skills": _skills(all_t),
+        "learned": _guard(errors, "learned", lambda: _learned(project), None),
         "errors": errors,
         "ms": int((time.monotonic() - started) * 1000),
     }

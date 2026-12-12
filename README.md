@@ -10,7 +10,7 @@ Antigravity surfaces are not shipped here. Commands stay `/agent-spec-*`.
 **Requires:** `python3` (digest, graph, gate, hooks) and Cursor with **Skills** and
 **Hooks** enabled.
 
-Feature detail: [docs/features.md](docs/features.md).
+How it works: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 **Planning:** [docs/MASTER-PLAN.md](docs/MASTER-PLAN.md) (strategy) · [todo-plan.md](todo-plan.md) (sequenced tasks).
 
@@ -27,8 +27,8 @@ Feature detail: [docs/features.md](docs/features.md).
 | **Hooks** | `sessionStart` digest (~1.7 KB); `preToolUse` input discipline (fail-open) |
 | **Measurement** | `agent-spec-tokens.py` on Cursor agent JSONL ([usage](#measuring-usage)) |
 | **Skills** | 35 commands → `~/.cursor/skills/` via `./install.sh` |
-| **Local mode** | `bin/agent-spec-live.py`: dashboard Console, Ask and an A/B benchmark on a free Ollama model, no Cursor plan ([details](docs/DASHBOARD.md#local-mode-no-cursor-plan-needed)) |
-| **Live tests** | `bin/agent-spec-livetest.py`: 18 end-to-end cases on local Ollama models (install, hooks, guards, Console, Ask), shown on Project › Live tests ([details](docs/LIVE-TESTING.md)) |
+| **Local mode** | `bin/agent-spec-live.py`: dashboard Console, Ask and an A/B benchmark on a free Ollama model, no Cursor plan ([details](docs/ARCHITECTURE.md#8-the-dashboard)) |
+| **Live tests** | `bin/agent-spec-livetest.py`: 18 end-to-end cases on local Ollama models (install, hooks, guards, Console, Ask), shown on Project › Live tests ([details](docs/archive/LIVE-TESTING.md)) |
 | **Self-test** | `./bin/agent-spec-selftest.sh` — package shape, install idempotency, no Claude paths |
 
 ---
@@ -74,7 +74,7 @@ python3 .agent-spec/bin/agent-spec-platform.py serve     # prints http://127.0.0
 Open the printed link. Requests appear live as you chat in Cursor. Nothing traced yet? The
 page says how to get data; `bash examples/mesh-demo/demo-setup.sh` (in this clone) builds a
 demo with a recorded chat. No Cursor plan: `bin/agent-spec-live.py --project <folder>` runs
-the harness on a free local Ollama model. Detail: [docs/DASHBOARD.md](docs/DASHBOARD.md).
+the harness on a free local Ollama model. Detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#8-the-dashboard).
 
 | | Global (`./install.sh`) | Per project (`--register`) |
 |---|---|---|
@@ -86,7 +86,7 @@ Flags: `--skills-only` · `--lean` · `--force-reindex` · `--project-skills` ·
 `--register-here` (git root of the current folder, else the folder itself).
 Registering runs `agent-spec-doctor.py`, which prints a fix command for anything broken.
 Day-1 path, Windows (Git Bash/WSL), team defaults, adoption checklist and QA checklist:
-[docs/QUICKSTART.md](docs/QUICKSTART.md). Verification series: [docs/PHASE1-VERIFICATION.md](docs/PHASE1-VERIFICATION.md).
+[docs/QUICKSTART.md](docs/QUICKSTART.md). Verification series: [docs/archive/PHASE1-VERIFICATION.md](docs/archive/PHASE1-VERIFICATION.md).
 
 **Adoption checklist:** install → register → Hooks on + Always Apply → digest ends
 `doctor: OK` → `/agent-spec-onboard` once → snapshot + compact (new chat) at task boundaries.
@@ -159,9 +159,8 @@ enters context matters more than shortening replies.
 | Batch independent tools in one turn | extra turn tax | **−100% of that turn** |
 
 `/agent-spec-raw-code` and `-full` enforce **fit and tool discipline**, not magic savings.
-Full methodology: [docs/token-efficiency.md](docs/token-efficiency.md) ·
-[docs/token-checklist.md](docs/token-checklist.md) ·
-[docs/token-experiments.md](docs/token-experiments.md).
+Method: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#10-token-efficiency); the full measurements are in
+[docs/archive/token-efficiency.md](docs/archive/token-efficiency.md) and [docs/archive/token-experiments.md](docs/archive/token-experiments.md).
 
 ### Measuring usage
 
@@ -256,11 +255,10 @@ A lean style rule Always Apply with `agent-spec.mdc`. Install never touches `.en
 
 | Doc | Topic |
 |---|---|
-| [docs/QUICKSTART.md](docs/QUICKSTART.md) | Install QA, first session |
-| [docs/HLD.md](docs/HLD.md) | Architecture, components, install/rollback |
-| [docs/features.md](docs/features.md) | Graph, SDLC, personas |
-| [docs/token-efficiency.md](docs/token-efficiency.md) | Where tokens go |
-| [docs/QUICKSTART.md](docs/QUICKSTART.md) | Paths, upgrade contract |
+| [docs/QUICKSTART.md](docs/QUICKSTART.md) | Install, first session, upgrade, uninstall |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How it works: hooks, graph, memory and the learning loop, platform, dashboard, workflows, security, configuration |
+| [docs/MASTER-PLAN.md](docs/MASTER-PLAN.md) | Strategy and decisions |
+| [docs/archive/](docs/archive/) | Superseded design documents and measurement write-ups, kept as history |
 
 ## Develop this package
 

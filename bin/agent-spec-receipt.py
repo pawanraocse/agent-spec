@@ -308,6 +308,126 @@ def scan_prompts(path, return_snippets=False):
     return task, corrections
 
 
+STAGED_CAP = 15  # pending rows kept; repeats outrank one-offs, then the newest
+MISSING_RE = re.compile(r"no such file|not found|does not exist|cannot access|ENOENT", re.I)
+NOT_FRICTION_RE = re.compile(r"^\s*no matches\b", re.I)  # a search that found nothing is an answer
+
+
+def _read_staged(path):
+    rows = []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    rows.append(row)
+    except OSError:
+        pass
+    return rows
+
+
+def _write_staged(path, rows):
+    """At most STAGED_CAP pending rows (the ones seen in the most sessions, then the most recently
+    seen: rows are in last-seen order) and the newest STAGED_CAP reviewed ones. Atomic."""
+    pending = [(i, r) for i, r in enumerate(rows) if r.get("status") == "pending"]
+    keep = {i for i, r in sorted(pending, key=lambda ir: (int(ir[1].get("count") or 1), ir[0]),
+                                  reverse=True)[:STAGED_CAP]}
+    keep |= set([i for i, r in enumerate(rows) if r.get("status") != "pending"][-STAGED_CAP:])
+    out = [r for i, r in enumerate(rows) if i in keep]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".staged.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("".join(json.dumps(r, sort_keys=True) + "\n" for r in out))
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _signature(text, project):
+    """An error message with the run-specific parts taken out: the project root, digits."""
+    first = " ".join(str(text or "").replace(project.rstrip(os.sep) + os.sep, "").split())
+    return re.sub(r"\d+", "#", first)[:100]
+
+
+def friction(project, receipt):
+    """[(key, kind, addresses, candidate)] for one session, measured from metrics/events.jsonl and
+    the receipt: the same tool failing the same way twice or more, a file a tool asked for that
+    still does not exist, a file at least READ_CAP bytes read without a range."""
+    sid = receipt.get("session_id")
+    root = os.path.realpath(project)
+    failures, out, seen = {}, [], set()
+    for row in _read_staged(os.path.join(project, ".agent-spec", "metrics", "events.jsonl")):
+        if row.get("conversation_id") != sid or row.get("event") != "postToolUseFailure":
+            continue
+        err, target = str(row.get("error_message") or ""), str(row.get("target") or "")
+        if NOT_FRICTION_RE.match(err) or row.get("failure_type") == "permission_denied":
+            continue
+        if MISSING_RE.search(err) and target.startswith("file_path="):
+            real = os.path.realpath(target[len("file_path="):])
+            if real.startswith(root + os.sep) and not os.path.exists(real):
+                rel = os.path.relpath(real, root)
+                if "missing:" + rel not in seen:
+                    seen.add("missing:" + rel)
+                    out.append(("missing:" + rel, "missing_path", None,
+                                "`%s` does not exist; a chat asked for it (moved, renamed, or never there)" % rel))
+                continue
+        tool = str(row.get("tool_name") or "tool")
+        key = "retry:%s:%s" % (tool, _signature(err, project))
+        failures.setdefault(key, [tool, _signature(err, project), _signature(target, project)[:80], 0])[3] += 1
+    for key, (tool, sig, target, n) in failures.items():
+        if n >= 2:
+            out.append((key, "failed_tool_retry", "failed_tool_retry",
+                        "`%s` failed %d times in one session with the same error: %s (%s)" % (tool, n, sig, target)))
+    for f in (receipt.get("whole_file_reads") or {}).get("files") or []:
+        path = str(f.get("path") or "")
+        if path and not os.path.isabs(path) and "whole:" + path not in seen:
+            seen.add("whole:" + path)
+            out.append(("whole:" + path, "whole_file_read", "whole_file_read",
+                        "`%s` (%s bytes) was read whole; read it with a range or a graph query"
+                        % (path, f.get("bytes"))))
+    return out
+
+
+def stage_friction(project, receipt):
+    """LL-008: stage this session's friction in memory/staged-candidates.jsonl, one pending row
+    per signature across sessions (`count` = sessions that hit it). Idempotent per session, since
+    the stop hook fires every turn. Returns the number of signatures this session hit."""
+    sid = receipt.get("session_id")
+    if not sid:
+        return 0
+    found = friction(project, receipt)
+    if not found:
+        return 0
+    path = os.path.join(project, ".agent-spec", "memory", "staged-candidates.jsonl")
+    rows = _read_staged(path)
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    for key, kind, addresses, text in found:
+        hit = next((r for r in rows if r.get("key") == key and r.get("status") == "pending"), None)
+        if hit is None:
+            rows.append({"key": key, "kind": kind, "addresses": addresses, "candidate": text[:300],
+                         "count": 1, "sessions": [sid], "session_id": sid, "first_ts": now, "ts": now,
+                         "status": "pending"})
+        elif sid not in hit.get("sessions", []):
+            rows.remove(hit)
+            hit["sessions"] = (hit.get("sessions", []) + [sid])[-10:]
+            hit["count"] = int(hit.get("count") or 1) + 1
+            hit["ts"], hit["candidate"] = now, text[:300]
+            rows.append(hit)  # last-seen order: the cap drops the stalest first
+    try:
+        _write_staged(path, rows)
+    except OSError:
+        return 0
+    return len(found)
+
+
 def stage_candidates(project, session_id, task, snippets):
     """Stage candidate learnings in .agent-spec/memory/staged-candidates.jsonl for zero-touch distillation."""
     if not snippets or not session_id:
@@ -322,8 +442,8 @@ def stage_candidates(project, session_id, task, snippets):
                 for line in fh:
                     try:
                         row = json.loads(line)
-                        if row.get("session_id") == session_id:
-                            continue
+                        if row.get("session_id") == session_id and not row.get("key"):
+                            continue  # this session's corrections are re-staged below
                         if row.get("status") == "pending":
                             kept.append(line.rstrip("\n"))
                     except ValueError:
@@ -339,25 +459,23 @@ def stage_candidates(project, session_id, task, snippets):
                 "candidate": s,
                 "status": "pending"
             }, sort_keys=True))
-        fd, tmp = tempfile.mkstemp(dir=mem_dir, prefix=".staged.", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write("\n".join(kept) + "\n")
-            os.replace(tmp, path)
-        except OSError:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+        _write_staged(path, [json.loads(k) for k in kept])
         return path
     except OSError:
         return None
 
 
+def is_trivial(receipt):
+    """One prompt and no tool call: a question answered from the digest, nothing to learn from."""
+    return int(receipt.get("prompts") or 0) <= 1 and int(receipt.get("tool_calls_total") or 0) == 0
+
+
 def build_experience(project, receipt, session=None, transcript=None):
     """The experience-store line (L-001) for a receipt. The task text is redacted and capped at 200
-    characters; without the redactor it is dropped rather than stored raw."""
+    characters; without the redactor it is dropped rather than stored raw. None for a trivial
+    session (LL-008): one prompt and no tool call has nothing to learn from."""
+    if is_trivial(receipt):
+        return None
     try:  # loaded by path, like load_tokens: the core never imports the platform package (DEC-03)
         spec = importlib.util.spec_from_file_location(
             "aspec_redact", os.path.join(HERE, "aspec_platform", "redact.py"))
@@ -435,7 +553,10 @@ def main(argv=None):
     if args.daily:
         upsert_daily(args.project, receipt)
     if args.experience:
-        upsert_experience(args.project, build_experience(args.project, receipt, args.session, args.transcript))
+        line = build_experience(args.project, receipt, args.session, args.transcript)
+        if line:
+            upsert_experience(args.project, line)
+        stage_friction(args.project, receipt)
     print(path or "could not write receipt")
     return 0 if path else 1
 

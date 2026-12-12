@@ -1,6 +1,8 @@
+> **Archived 2026-12-12.** Superseded by [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); kept unchanged below as history.
+
 # What agent-spec actually does
 
-Back-link: [README](../README.md)
+Back-link: [README](../../README.md)
 
 ## Graphify — memory that survives a new chat
 

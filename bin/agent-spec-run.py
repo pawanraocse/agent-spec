@@ -18,7 +18,7 @@ Every subcommand prints ONE JSON object on stdout. Exit 0 ok, 2 usage, 3 refused
   status RUN | finish RUN [--force] | resume RUN [--accept-drift] | list | compact --days N
   validate FILE        check a workflow skill (skills/agent-spec-wf-<name>/SKILL.md)
 
-Stdlib only; Python 3.9+. Events follow docs/IMPLEMENTATION-GUIDE.md §4.2.
+Stdlib only; Python 3.9+. Events follow docs/archive/IMPLEMENTATION-GUIDE.md §4.2.
 """
 import argparse
 import datetime

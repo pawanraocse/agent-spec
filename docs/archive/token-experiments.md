@@ -1,3 +1,5 @@
+> **Archived 2026-12-12.** Superseded by [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); kept unchanged below as history.
+
 # Experiment queue
 
 One row per open question. Nothing is marked DONE without a number, and a number

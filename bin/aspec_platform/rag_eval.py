@@ -143,6 +143,14 @@ def run(conn, project: str, k: int = 5, label: str | None = None) -> dict:
     embedder = retrieval.get_embedder(conn)
     has_vec = bool(embedder) and conn.execute(
         "SELECT 1 FROM chunk_vectors WHERE model = ? LIMIT 1", (embedder.name,)).fetchone() is not None
+    # A case whose expected file is no longer indexed (LL-011 skip-list, or the file is gone)
+    # cannot be found by any mode: it is reported as skipped, not scored as a miss.
+    unindexed = [c for c in cases if retrieval.classify(str(c.get("expect") or "")) is None
+                 or not os.path.exists(os.path.join(project, str(c.get("expect") or "")))]
+    cases = [c for c in cases if c not in unindexed]
+    if not cases:
+        return {"ok": False, "error": "every golden case names a file that is no longer indexed; "
+                                      "rebuild it: agent-spec-platform.py rag-eval --build"}
     pool = max(k * 4, 40)
     ranks = {"keyword": [], "semantic": []}
     sweep = {w: [] for w in SWEEP}
@@ -172,7 +180,8 @@ def run(conn, project: str, k: int = 5, label: str | None = None) -> dict:
         tuned = {"semantic_weight": best, "tuned_at": common.utc_now(), "cases": len(cases),
                  "sweep": {str(w): scored[w] for w in SWEEP}}
         conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (retrieval.FUSION_KEY, json.dumps(tuned)))
-    result = {"ok": True, "ts": common.utc_now(), "k": k, "cases": len(cases), "provenance": "measured",
+    result = {"ok": True, "ts": common.utc_now(), "k": k, "cases": len(cases), "skipped": len(unindexed),
+              "provenance": "measured",
               "made_by": sorted({c.get("made_by") or "manual" for c in cases}),
               "embedder": embedder.name if has_vec else None, "fusion": tuned,
               "modes": modes, "examples": examples}

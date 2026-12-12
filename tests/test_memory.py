@@ -312,19 +312,21 @@ def test_rotate_splits_dated_headings_and_merges_index():
         with open(live, "w", encoding="utf-8") as fh:
             fh.write(text)
         out = run(t, "rotate")
-        assert out.returncode == 0 and "archived 2 sections" in out.stdout, out.stdout + out.stderr
+        assert out.returncode == 0 and "archived 3 sections" in out.stdout, out.stdout + out.stderr
         body = open(live, encoding="utf-8").read()
         assert body.count("## Archived sections") == 1, body
-        assert body.rstrip().endswith("Second section."), body[-300:]
+        last = body.rstrip().splitlines()
+        assert last[-2].startswith("- **2026-10-31 — third** — Third section. → `snapshots-through-"), last[-3:]
+        assert last[-1] == "> Older sections: `.agent-spec/memory/snapshots/ARCHIVE-INDEX.md`.", last[-1]
         assert "- **2026-10-27** — earliest." in body
         assert "- **2026-10-28T13:56** — First one." in body
-        assert "## Session 2026-10-31 — third" in body and "## 2026-11-13 — fourth" in body
-        assert "## 2026-10-29 — second" not in body
-        archive = os.listdir(os.path.join(spec, "memory", "snapshots"))
+        assert "## 2026-11-13 — fourth" in body  # only the newest section stays live
+        assert "## 2026-10-29 — second" not in body and "## Session 2026-10-31 — third" not in body
+        archive = [n for n in os.listdir(os.path.join(spec, "memory", "snapshots")) if n != "ARCHIVE-INDEX.md"]
         assert len(archive) == 1, archive
         arch = open(os.path.join(spec, "memory", "snapshots", archive[0]), encoding="utf-8").read()
         assert "## 2026-10-29 — second" in arch and "First one." in arch
-        assert "Third section." not in arch
+        assert "Third section." in arch and "Fourth section." not in arch
 
 
 def test_search_ranks_free_text_questions():
@@ -415,7 +417,9 @@ def test_handoff_inserts_above_the_archive_index_and_promotes():
         res = run(t, "handoff", "--promote", "all")
         assert res.returncode == 0 and "remembered 2 fact(s)" in res.stdout, res.stdout + res.stderr
         body = open(os.path.join(t, ".agent-spec", "SESSION-SNAPSHOT.md"), encoding="utf-8").read()
-        assert body.index("## 2026-11-20") < body.index("## 2026-11-21 — handoff") < body.index("## Archived"), body
+        # The handoff lands above the index, then rotate moves the older section out (one live section).
+        assert body.index("## 2026-11-21 — handoff") < body.index("## Archived"), body
+        assert "## 2026-11-20" not in body and "- **2026-11-20 — earlier** — Earlier work." in body, body
         assert body.count("## Archived sections") == 1 and "- **2026-10-01** — earliest." in body
         assert not os.path.exists(os.path.join(t, ".agent-spec", "HANDOFF.md"))
         assert run(t, "handoff").returncode == 2  # consumed: a second run has nothing to add
@@ -432,6 +436,283 @@ def test_handoff_dates_an_undated_section_and_creates_the_snapshot():
         assert re.match(r"## \d{4}-\d{2}-\d{2} — handoff\n\n- The dashboard", body), body
         assert "# Handoff" not in body
         assert not os.path.isdir(os.path.join(t, ".agent-spec", "memory", "facts"))  # --promote defaults to none
+
+
+def _fact_text(t, fid=None):
+    facts = os.path.join(t, ".agent-spec", "memory", "facts")
+    names = sorted(os.listdir(facts))
+    if fid:
+        names = [n for n in names if n.startswith(fid)]
+    return "\n".join(open(os.path.join(facts, n), encoding="utf-8").read() for n in names)
+
+
+def test_promote_strips_the_subject_from_the_body_and_sets_default_expiry():
+    """LL-002: a 'subject: body' bullet is stored once, not as 'subject: subject: body', and a
+    promoted fact ages out by type unless it is a constraint (LL-001)."""
+    from datetime import datetime, timedelta
+    with tempfile.TemporaryDirectory() as t:
+        _snapshot(t, "## 2026-11-21 — handoff\n\n"
+                     "- Graph refresh: runs detached at stop so the hook stays under its 5 s budget.\n"
+                     "- Never push to main without the user's explicit instruction.\n")
+        assert run(t, "promote", "--pick", "1", "--type", "gotcha").returncode == 0
+        body = _fact_text(t)
+        assert "subject: Graph refresh" in body, body
+        assert "\nruns detached at stop" in body and "Graph refresh: runs" not in body, body
+        want = (datetime.now() + timedelta(days=120)).strftime("%Y-%m-%d")
+        assert "expires: %s" % want in body, body
+        assert run(t, "promote", "--pick", "2", "--type", "constraint").returncode == 0
+        constraint = [b for b in _fact_text(t).split("---\nid:") if "type: constraint" in b][0]
+        assert "expires:" not in constraint, constraint  # constraints never age out
+        assert "Never push to main" in constraint  # a sentence-final period is not a subject separator
+
+
+def test_promote_expires_days_overrides_and_zero_disables():
+    from datetime import datetime, timedelta
+    with tempfile.TemporaryDirectory() as t:
+        _snapshot(t, "## 2026-11-21 — h\n\n- Ports: the dashboard listens on 8765 by default.\n")
+        assert run(t, "promote", "--all", "--expires-days", "0").returncode == 0
+        assert "expires:" not in _fact_text(t)
+    with tempfile.TemporaryDirectory() as t:
+        _snapshot(t, "## 2026-11-21 — h\n\n- Ports: the dashboard listens on 8765 by default.\n")
+        assert run(t, "promote", "--all", "--expires-days", "30").returncode == 0
+        assert "expires: %s" % (datetime.now() + timedelta(days=30)).strftime("%Y-%m-%d") in _fact_text(t)
+
+
+def test_archive_retired_moves_expired_deprecated_and_old_superseded():
+    """LL-001: retired facts leave facts/ for memory/archived/; a fresh supersede stays for a
+    7-day grace period; the index is rewritten and a supersedes link to an archived fact is not
+    reported as missing."""
+    with tempfile.TemporaryDirectory() as t:
+        write_fact(t, "old", "decision", "store", "Orders are stored in MySQL 8 for now.",
+                   extra="status: superseded\n")
+        write_fact(t, "new", "decision", "store v2", "Orders are stored in PostgreSQL 16 since the migration.",
+                   created="2026-10-02", extra="supersedes: old\nversion: 2\n")
+        write_fact(t, "fresh-old", "gotcha", "cache", "The cache key includes the tenant id prefix.",
+                   extra="status: superseded\n")
+        write_fact(t, "fresh-new", "gotcha", "cache v2", "The cache key is tenant id plus request path.",
+                   created="2099-01-01", extra="supersedes: fresh-old\nversion: 2\n")
+        write_fact(t, "gone", "reference", "port", "The legacy admin UI listened on port 9000.",
+                   extra="expires: 2020-01-01\n")
+        write_fact(t, "dep", "gotcha", "flaky", "The compact test flaked on slow disks before the fix.",
+                   extra="status: deprecated\n")
+        write_fact(t, "keep", "constraint", "secrets", "Never read .env files or key material.")
+        preview = run(t, "archive-retired", "--dry-run")
+        assert preview.returncode == 0 and "would archive 3" in preview.stdout, preview.stdout
+        assert os.path.isfile(os.path.join(t, ".agent-spec", "memory", "facts", "old.md"))
+        res = run(t, "archive-retired")
+        assert res.returncode == 0 and "archived 3" in res.stdout, res.stdout + res.stderr
+        left = sorted(os.listdir(os.path.join(t, ".agent-spec", "memory", "facts")))
+        assert left == ["fresh-new.md", "fresh-old.md", "keep.md", "new.md"], left
+        moved = sorted(os.listdir(os.path.join(t, ".agent-spec", "memory", "archived")))
+        assert moved == ["dep.md", "gone.md", "old.md"], moved
+        assert run(t, "index", "--check").returncode == 0, "archive-retired must refresh INDEX.md"
+        assert "MISSING-SUPERSEDES" not in run(t, "lint").stdout
+        assert "no retired facts" in run(t, "archive-retired").stdout
+
+
+def test_prune_archives_instead_of_deleting():
+    with tempfile.TemporaryDirectory() as t:
+        write_fact(t, "a", "gotcha", "old thing", "An old gotcha about a removed build step.", created="2020-01-01")
+        write_fact(t, "c", "constraint", "old rule", "Never commit generated files.", created="2020-01-01")
+        res = run(t, "prune")
+        assert res.returncode == 0 and "archived a" in res.stdout, res.stdout
+        assert os.path.isfile(os.path.join(t, ".agent-spec", "memory", "archived", "a.md"))
+        assert sorted(os.listdir(os.path.join(t, ".agent-spec", "memory", "facts"))) == ["c.md"]
+
+
+def _section(n, size=900):
+    return ("## 2026-11-%02d — session %d\n\n### Done\n- Work item %d.\n" % (n % 28 + 1, n, n)
+            + "- filler for size\n" * (size // 18))
+
+
+def test_rotate_moves_the_index_out_and_stays_under_the_cap():
+    """LL-003: after many rotations the live file keeps 5 index bullets and one pointer; every
+    archived section stays listed in memory/snapshots/ARCHIVE-INDEX.md."""
+    with tempfile.TemporaryDirectory() as t:
+        spec = os.path.join(t, ".agent-spec")
+        os.makedirs(spec)
+        live = os.path.join(spec, "SESSION-SNAPSHOT.md")
+        for n in range(24):
+            with open(live, "a", encoding="utf-8") as fh:
+                fh.write(_section(n, 5000) + "\n")
+            assert run(t, "rotate").returncode == 0
+        body = open(live, encoding="utf-8").read()
+        assert len(body.encode("utf-8")) <= 12000, len(body)
+        assert body.count("## Archived sections") == 1
+        idx = body[body.index("## Archived sections"):]
+        assert len([l for l in idx.splitlines() if l.startswith("- ")]) == 5, idx
+        assert "memory/snapshots/ARCHIVE-INDEX.md" in idx and "> Moved to" not in idx, idx
+        full = open(os.path.join(spec, "memory", "snapshots", "ARCHIVE-INDEX.md"), encoding="utf-8").read()
+        archived = len([l for l in full.splitlines() if l.startswith("- ")])
+        live_sections = body.count("\n## 2026-") + body.startswith("## 2026-")
+        assert live_sections == 1, live_sections
+        assert archived + 5 + live_sections == 24, (archived, live_sections)  # each section listed once
+        assert "snapshots-through-" in full and "snapshots-through-" in idx  # each bullet names its file
+
+
+def test_rotate_runs_when_the_index_alone_breaks_the_cap():
+    with tempfile.TemporaryDirectory() as t:
+        index = "\n".join("- **2026-10-%02d** — %s" % (i % 28 + 1, "old summary " * 8) for i in range(150))
+        _snapshot(t, _section(1) + "\n" + _section(2) + "\n## Archived sections\n> Moved to `x.md`. Nothing is deleted.\n"
+                  + index + "\n")
+        res = run(t, "rotate")
+        assert res.returncode == 0, res.stdout + res.stderr
+        body = open(os.path.join(t, ".agent-spec", "SESSION-SNAPSHOT.md"), encoding="utf-8").read()
+        assert len(body.encode("utf-8")) < 4000, len(body)
+        assert "## 2026-11-03 — session 2" in body and "## 2026-11-02 — session 1" not in body
+        full = open(os.path.join(t, ".agent-spec", "memory", "snapshots", "ARCHIVE-INDEX.md"), encoding="utf-8").read()
+        assert len([l for l in full.splitlines() if l.startswith("- ")]) == 146  # identical lines kept
+        assert "> Moved to `x.md`" in full
+
+
+def _archive_file(t, stamp, sections, index=""):
+    d = os.path.join(t, ".agent-spec", "memory", "snapshots")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, "snapshots-through-%s.md" % stamp)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("# Archived session snapshots\n\n> Rotated out of SESSION-SNAPSHOT.md on x.\n\n"
+                 + "".join(sections) + index)
+    return path
+
+
+def test_consolidate_snapshots_rolls_old_files_into_months_without_loss():
+    """LL-004: interim files older than the threshold fold into snapshots-YYYY-MM.md, the newest
+    ones stay, no section is lost or duplicated, and index pointers follow the move."""
+    with tempfile.TemporaryDirectory() as t:
+        _archive_file(t, "20260830-111808", ["## 2026-08-29 — a\n\n- A.\n\n", "## 2026-08-30 — b\n\n- B.\n\n"])
+        _archive_file(t, "20260831-161620", ["## 2026-08-30 — b\n\n- B.\n\n", "## 2026-08-31 — c\n\n- C.\n\n"],
+                      index="## Archived sections\n- **2026-08-01** — carried index line.\n")
+        _archive_file(t, "20260912-144655", ["## 2026-09-10 — d\n\n- D.\n\n"])
+        _archive_file(t, "20261206-153542", ["## 2026-12-05 — e\n\n- E.\n\n"])
+        _archive_file(t, "20261206-161002", ["## 2026-12-06 — f\n\n- F.\n\n"])
+        d = os.path.join(t, ".agent-spec", "memory", "snapshots")
+        with open(os.path.join(d, "ARCHIVE-INDEX.md"), "w", encoding="utf-8") as fh:
+            fh.write("# Snapshot archive index\n\n> Moved to `.agent-spec/memory/snapshots/"
+                     "snapshots-through-20260830-111808.md`. Nothing is deleted.\n- **2026-08-29** — a\n")
+        before = run(t, "snapshots").stdout
+        dry = run(t, "consolidate-snapshots", "--keep-recent", "2", "--dry-run")
+        assert dry.returncode == 0 and "would roll 3" in dry.stdout, dry.stdout
+        assert len(os.listdir(d)) == 6
+        res = run(t, "consolidate-snapshots", "--keep-recent", "2")
+        assert res.returncode == 0 and "rolled 3" in res.stdout, res.stdout + res.stderr
+        names = sorted(os.listdir(d))
+        assert names == ["ARCHIVE-INDEX.md", "snapshots-2026-08.md", "snapshots-2026-09.md",
+                         "snapshots-through-20261206-153542.md", "snapshots-through-20261206-161002.md"], names
+        aug = open(os.path.join(d, "snapshots-2026-08.md"), encoding="utf-8").read()
+        assert aug.count("## 2026-08-30 — b") == 1 and "- A." in aug and "- C." in aug, aug
+        index = open(os.path.join(d, "ARCHIVE-INDEX.md"), encoding="utf-8").read()
+        assert "snapshots-2026-08.md" in index and "snapshots-through-20260830" not in index, index
+        assert "- **2026-08-01** — carried index line." in index
+        after = run(t, "snapshots").stdout
+        assert after.count("\n") == before.count("\n") - 1, (before, after)  # only the duplicate 'b' went
+        assert "nothing to roll" in run(t, "consolidate-snapshots", "--keep-recent", "2").stdout
+
+
+def test_hygiene_runs_both_steps_and_logs_one_row():
+    import json
+    with tempfile.TemporaryDirectory() as t:
+        write_fact(t, "gone", "reference", "port", "The legacy admin UI listened on port 9000.",
+                   extra="expires: 2020-01-01\n")
+        _archive_file(t, "20260830-111808", ["## 2026-08-29 — a\n\n- A.\n\n"])
+        for s in ("20261206-153542", "20261206-161002", "20261206-190740"):
+            _archive_file(t, s, ["## 2026-12-05 — %s\n\n- x.\n\n" % s])
+        res = run(t, "hygiene", "--log")
+        assert res.returncode == 0, res.stderr
+        assert "archived 1 retired fact" in res.stdout and "rolled 1" in res.stdout, res.stdout
+        rows = [json.loads(l) for l in open(os.path.join(t, ".agent-spec", "metrics", "automation.jsonl"))]
+        assert len(rows) == 1 and rows[0]["name"] == "memory-hygiene" and rows[0]["status"] == "ok", rows
+        run(t, "hygiene", "--log")  # nothing left to do: no second row floods the run log
+        assert len(open(os.path.join(t, ".agent-spec", "metrics", "automation.jsonl")).readlines()) == 1
+
+
+def _git_repo(t, files):
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@t")
+    for rel, body in files.items():
+        os.makedirs(os.path.join(t, os.path.dirname(rel)), exist_ok=True)
+        with open(os.path.join(t, rel), "w", encoding="utf-8") as fh:
+            fh.write(body)
+    with open(os.path.join(t, ".gitignore"), "w") as fh:
+        fh.write(".agent-spec/\n")
+    for argv in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "init"]):
+        subprocess.run(["git"] + argv, cwd=t, env=env, check=True, capture_output=True)
+    # Five filler commits push the seed files out of `git log -5`, so only the edit below is in play.
+    for n in range(5):
+        with open(os.path.join(t, "docs", "notes.md"), "a") as fh:
+            fh.write("n%d\n" % n)
+        subprocess.run(["git", "commit", "-qam", "n%d" % n], cwd=t, env=env, check=True, capture_output=True)
+
+
+def _links_fixture(t):
+    _git_repo(t, {"hooks/cursor-event.py": "x = 1\n", "bin/aspec_platform/serve.py": "y = 1\n",
+                  "bin/a/__init__.py": "", "bin/b/__init__.py": "", "docs/notes.md": "n\n"})
+    write_fact(t, "f-path", "gotcha", "event spine", "The spine in `hooks/cursor-event.py` must stay fail-open.",
+               created="2026-09-01", extra="addresses: failed_tool_retry\n")
+    write_fact(t, "f-base", "decision", "server", "serve.py binds loopback only; see __init__.py for the package.",
+               created="2026-09-02")
+    write_fact(t, "f-src", "reference", "port", "The dashboard port is 8765 by default.",
+               created="2026-09-03", extra="")
+    p = os.path.join(t, ".agent-spec", "memory", "facts", "f-src.md")
+    raw = open(p).read().replace("source: test", "source: bin/aspec_platform/serve.py:12")
+    open(p, "w").write(raw)
+    write_fact(t, "f-words", "decision", "cursor hooks", "Cursor hooks and event names are listed in the hooks doc.",
+               created="2026-11-30", extra="")
+    p = os.path.join(t, ".agent-spec", "memory", "facts", "f-words.md")
+    raw = open(p, encoding="utf-8").read().replace("source: test", "source: SESSION-SNAPSHOT 2026-11-21 — night")
+    open(p, "w", encoding="utf-8").write(raw)
+    _snapshot(t, "## 2026-12-01 — newest\n\n- Touched `hooks/cursor-event.py` again.\n\n"
+                 "## Archived sections\n- **2026-11-21 — night** — old.\n")
+    d = os.path.join(t, ".agent-spec", "memory", "snapshots")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "snapshots-2026-11.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Archived session snapshots — 2026-11\n\n## 2026-11-21 — night\n\n"
+                 "- Fixed the event spine in hooks/cursor-event.py:40 under load.\n\n"
+                 "## 2026-11-20 — evening\n\n- Unrelated: docs only, `README.md` and `nope/missing.py`.\n")
+
+
+def test_links_resolve_paths_sources_and_snapshot_sections():
+    """LL-018: memory-to-code links are derived from the text, kept only when the path is a real
+    repository file (a unique basename resolves; an ambiguous one does not)."""
+    import json
+    with tempfile.TemporaryDirectory() as t:
+        _links_fixture(t)
+        res = run(t, "links")
+        assert res.returncode == 0, res.stderr
+        data = json.load(open(os.path.join(t, ".agent-spec", "memory", "links.json")))
+        items = {(i["kind"], i["id"]): i for i in data["items"]}
+        assert items[("fact", "f-path")]["edges"] == [["mentions", "hooks/cursor-event.py"],
+                                                      ["addresses", "failed_tool_retry"]], items[("fact", "f-path")]
+        assert items[("fact", "f-base")]["edges"] == [["mentions", "bin/aspec_platform/serve.py"]]  # __init__.py ambiguous
+        assert ["source", "bin/aspec_platform/serve.py"] in items[("fact", "f-src")]["edges"]
+        assert ["derived", "2026-11-21 — night"] in items[("fact", "f-words")]["edges"]
+        night = items[("section", "2026-11-21 — night")]
+        assert night["where"] == ".agent-spec/memory/snapshots/snapshots-2026-11.md"
+        assert night["edges"] == [["mentions", "hooks/cursor-event.py"]], night
+        assert items[("section", "2026-11-20 — evening")]["edges"] == []  # README.md missing, nope/ not a file
+        assert items[("section", "2026-12-01 — newest")]["where"] == ".agent-spec/SESSION-SNAPSHOT.md"
+
+
+def test_digest_puts_facts_linked_to_files_in_play_first_and_names_related_sessions():
+    with tempfile.TemporaryDirectory() as t:
+        _links_fixture(t)
+        with open(os.path.join(t, "hooks", "cursor-event.py"), "a") as fh:
+            fh.write("y = 2\n")  # the file in play
+        out = run(t, "digest").stdout
+        lines = [l for l in out.splitlines() if l.startswith("- [")]
+        # The path link beats a newer fact that only shares words with the path.
+        assert lines[0].startswith("- [gotcha] event spine:"), out
+        assert lines.index(next(l for l in lines if "cursor hooks" in l)) > 0
+        related = [l for l in out.splitlines() if l.startswith("- related sessions")]
+        assert related == ["- related sessions in .agent-spec/memory/snapshots/: 2026-11-21 — night (snapshots-2026-11.md)"], out
+        assert "newest" not in related[0]  # the live section is already in the resume lines
+        assert os.path.isfile(os.path.join(t, ".agent-spec", "memory", "links.json"))  # built on demand
+
+
+def test_digest_without_files_in_play_names_no_related_sessions():
+    with tempfile.TemporaryDirectory() as t:
+        _links_fixture(t)
+        out = run(t, "digest").stdout
+        assert "related sessions" not in out, out
 
 
 if __name__ == "__main__":

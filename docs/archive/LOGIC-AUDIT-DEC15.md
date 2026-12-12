@@ -1,3 +1,5 @@
+> **Archived 2026-12-12.** Superseded by [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); kept unchanged below as history.
+
 # Logic Audit — AI-First Realignment (DEC-15 / AF-007)
 
 > **Document type:** Architecture & Implementation Audit  

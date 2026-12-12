@@ -16,7 +16,8 @@ path it names exists, and that each /agent-spec-<skill> it names has a directory
 Runtime paths under .agent-spec/ are deliberately not checked: they belong to whatever
 project the framework is installed into, not to this repository. CHANGELOG.md is not
 checked either, because a changelog is supposed to name things that have since gone, and
-neither is docs/IMPLEMENTATION-GUIDE.md, because a build plan names files before they exist.
+neither is docs/archive/, which keeps superseded design documents unchanged as history,
+nor tests/fixtures/, whose old documents are test input.
 
 Usage: agent-spec-lint-refs.py [repo-root]
 """
@@ -36,12 +37,14 @@ PATH_RE = re.compile(
 SKILL_RE = re.compile(BOUNDARY + r"/(agent-spec(?:-[a-z0-9]+)*)(?![A-Za-z0-9_./-])")
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".agent-spec", ".agents"}
-SKIP_FILES = {"CHANGELOG.md", "IMPLEMENTATION-GUIDE.md"}
+SKIP_PATHS = {os.path.join("docs", "archive"), os.path.join("tests", "fixtures")}
+SKIP_FILES = {"CHANGELOG.md"}
 
 
 def scan_files(root):
     for base, dirs, names in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS
+                   and os.path.relpath(os.path.join(base, d), root) not in SKIP_PATHS]
         for name in names:
             if name.endswith(".md") and name not in SKIP_FILES:
                 yield os.path.join(base, name)

@@ -78,6 +78,25 @@ class MemoryIngestTest(IngestCase):
     def test_absent_directories_are_fine(self):
         self.assertEqual(self.run_ingest("memory")["memory"]["facts"], 0)
 
+    def test_links_json_becomes_memory_links_rows_and_replaces_old_ones(self):
+        """LL-018: the derived links file is mirrored; malformed edges are skipped."""
+        links = {"version": 1, "items": [
+            {"kind": "fact", "id": "f1", "title": "spine", "where": ".agent-spec/memory/facts/f1.md",
+             "edges": [["mentions", "hooks/cursor-event.py"], ["addresses", "failed_tool_retry"], ["bad"]]},
+            {"kind": "section", "id": "2026-11-21 — night", "where": ".agent-spec/memory/snapshots/snapshots-2026-11.md",
+             "edges": [["mentions", "hooks/cursor-event.py"]]},
+            {"kind": "other", "id": "x", "edges": [["mentions", "a.py"]]}]}
+        self.write(".agent-spec/memory/links.json", json.dumps(links))
+        self.assertEqual(self.run_ingest("memory")["memory"]["links"], 3)
+        conn = self.conn()
+        rows = conn.execute("SELECT item_kind, item_id, edge FROM memory_links WHERE target = ? ORDER BY item_kind",
+                            ("hooks/cursor-event.py",)).fetchall()
+        conn.close()
+        self.assertEqual([tuple(r) for r in rows], [("fact", "f1", "mentions"), ("section", "2026-11-21 — night", "mentions")])
+        self.write(".agent-spec/memory/links.json", "{broken")
+        self.assertEqual(self.run_ingest("memory")["memory"]["links"], 0)
+        self.assertEqual(self.count("memory_links"), 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

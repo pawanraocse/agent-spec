@@ -1,8 +1,10 @@
+> **Archived 2026-12-12.** Superseded by [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); kept unchanged below as history.
+
 # High-level design — agent-spec harness
 
-Back-link: [README](../README.md) · Confluence (canonical publish, internal)
+Back-link: [README](../../README.md) · Confluence (canonical publish, internal)
 
-**Package version:** see [`VERSION`](../VERSION). **Scope:** Cursor IDE engineering harness (client-side only).
+**Package version:** see [`VERSION`](../../VERSION). **Scope:** Cursor IDE engineering harness (client-side only).
 
 > **Confluence:** Paste into the internal Confluence page. Diagrams in this doc are **tables only** (no Mermaid). Optional PNG charts available on Confluence.
 
@@ -175,13 +177,13 @@ Source: [token-efficiency.md](token-efficiency.md), [token-checklist.md](token-c
 
 | Path | Role |
 |------|------|
-| [`skills/`](../skills/) | Skill packages copied to `~/.cursor/skills/` |
-| [`bin/`](../bin/) | Python/bash tools; subset deployed to `.agent-spec/bin/` |
-| [`hooks/`](../hooks/) | Cursor hook adapters + `merge-hooks-json.py` / `unmerge-hooks-json.py` |
-| [`agents/`](../agents/) | Task runner prompts → `.cursor/agents/` |
-| [`personas/`](../personas/), [`pipeline/`](../pipeline/), [`rules/`](../rules/), [`coding-standards/`](../coding-standards/), [`anti-hallucination/`](../anti-hallucination/), [`templates/`](../templates/) | Framework content → `.agent-spec/<name>/` on register |
-| [`CURSOR.md`](../CURSOR.md) | Source for `.cursor/rules/agent-spec.mdc` |
-| [`install.sh`](../install.sh) / [`uninstall.sh`](../uninstall.sh) / [`check-install.sh`](../check-install.sh) | Install, verify, rollback |
+| [`skills/`](../../skills/) | Skill packages copied to `~/.cursor/skills/` |
+| [`bin/`](../../bin/) | Python/bash tools; subset deployed to `.agent-spec/bin/` |
+| [`hooks/`](../../hooks/) | Cursor hook adapters + `merge-hooks-json.py` / `unmerge-hooks-json.py` |
+| [`agents/`](../../agents/) | Task runner prompts → `.cursor/agents/` |
+| [`personas/`](../../personas/), [`pipeline/`](../../pipeline/), [`rules/`](../../rules/), [`coding-standards/`](../../coding-standards/), [`anti-hallucination/`](../../anti-hallucination/), [`templates/`](../../templates/) | Framework content → `.agent-spec/<name>/` on register |
+| [`CURSOR.md`](../../CURSOR.md) | Source for `.cursor/rules/agent-spec.mdc` |
+| [`install.sh`](../../install.sh) / [`uninstall.sh`](../../uninstall.sh) / [`check-install.sh`](../../check-install.sh) | Install, verify, rollback |
 
 ---
 

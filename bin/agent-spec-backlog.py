@@ -9,7 +9,7 @@
 
 Statuses: `[ ]` open, `[~]` in progress, `[x]` done, `[-]` deferred. `[x]` needs
 --evidence; evidence lands in docs/evidence/<ID>.md next to the plan, so the plan stays small.
-P-numbers and dependencies come from the tables in docs/IMPLEMENTATION-GUIDE.md section 14.
+P-numbers and dependencies come from the tables in docs/archive/IMPLEMENTATION-GUIDE.md section 14.
 """
 import argparse
 import datetime
@@ -131,7 +131,7 @@ def main(argv=None):
     root = default_root()
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--plan", default=os.path.join(root, "todo-plan.md"))
-    ap.add_argument("--guide", default=os.path.join(root, "docs", "IMPLEMENTATION-GUIDE.md"))
+    ap.add_argument("--guide", default=os.path.join(root, "docs", "archive", "IMPLEMENTATION-GUIDE.md"))
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("list")
     p.add_argument("--status")

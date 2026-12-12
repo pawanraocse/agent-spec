@@ -7,6 +7,9 @@ Kinds:
   skill       .agent-spec/skill-proposals/<slug>.md (agent-spec-learn propose)
               approve -> validated with agent-spec-run.py, copied to skills/agent-spec-wf-<slug>/
               (the package clone) or .cursor/skills/agent-spec-wf-<slug>/ (any other project)
+  rule        .agent-spec/memory/proposed-rules/<id>.json (consolidation, LL-009)
+              approve -> agent-spec-memory.py rule-apply: writes .cursor/rules/agent-spec-learned.mdc
+              and retires the facts it replaces; reject -> proposed-rules/rejected/
   experience  experiences reused 3+ times (experience-reuse.jsonl)
               promote / deprecate -> one row in experience-overrides.jsonl; experience.jsonl,
               which the ingestor and hooks own, is never edited
@@ -78,6 +81,28 @@ def _facts(project):
     return out
 
 
+def _rules(project):
+    folder = os.path.join(_spec(project), "memory", "proposed-rules")
+    out = []
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                row = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(row, dict) and row.get("text") and row.get("retire_facts"):
+            out.append({"kind": "rule", "id": name[:-5], "title": "learned rule (retires %d facts)"
+                        % len(row["retire_facts"]), "body": row["text"],
+                        "evidence": "observed in %s sessions; %s B rule replaces %s B of digest lines: %s"
+                        % (row.get("sessions"), row.get("rule_bytes"), row.get("retired_bytes"),
+                           ", ".join(row["retire_facts"])),
+                        "retires": row.get("retired") or [], "proposed_at": row.get("proposed_at"),
+                        "_path": os.path.join(folder, name)})
+    return out
+
+
 def _skills(project):
     folder = os.path.join(_spec(project), "skill-proposals")
     out = []
@@ -136,7 +161,7 @@ def _experiences(project):
 
 
 def overview(project: str) -> dict:
-    items = _facts(project) + _skills(project) + _experiences(project)
+    items = _facts(project) + _rules(project) + _skills(project) + _experiences(project)
     public = [{k: v for k, v in i.items() if not k.startswith("_")} for i in items]
     log = _read_jsonl(os.path.join(_spec(project), "metrics", "proposals.jsonl"))
     return {"pending": public, "counts": dict(Counter(i["kind"] for i in public)),
@@ -160,11 +185,11 @@ def _reject(path):
 
 
 def decide(project: str, kind: str, item_id: str, decision: str) -> dict:
-    allowed = {"fact": ("approve", "reject"), "skill": ("approve", "reject"),
+    allowed = {"fact": ("approve", "reject"), "rule": ("approve", "reject"), "skill": ("approve", "reject"),
                "experience": ("promote", "deprecate")}
     if kind not in allowed or decision not in allowed[kind]:
         raise ValueError("decision for %s must be one of %s" % (kind, ", ".join(allowed.get(kind, ()))))
-    source = {"fact": _facts, "skill": _skills, "experience": _experiences}[kind](project)
+    source = {"fact": _facts, "rule": _rules, "skill": _skills, "experience": _experiences}[kind](project)
     item = next((i for i in source if i["id"] == item_id), None)
     if item is None:
         raise ValueError("no pending %s %r" % (kind, item_id))
@@ -188,6 +213,19 @@ def decide(project: str, kind: str, item_id: str, decision: str) -> dict:
         else:
             _reject(item["_path"])
             result = "moved to memory/proposed/rejected/"
+    elif kind == "rule":
+        if decision == "approve":
+            cli = _bin(project, "agent-spec-memory.py")
+            if not cli:
+                raise ValueError("agent-spec-memory.py not found in workspace")
+            res = subprocess.run([sys.executable, cli, "rule-apply", item_id], cwd=project,
+                                 capture_output=True, text=True, timeout=30)
+            if res.returncode != 0:
+                raise ValueError("rule not applied: %s" % (res.stderr or res.stdout).strip()[:300])
+            result = res.stdout.strip().splitlines()[0] if res.stdout.strip() else "applied"
+        else:
+            _reject(item["_path"])
+            result = "moved to memory/proposed-rules/rejected/"
     elif kind == "skill":
         if decision == "approve":
             runner = _bin(project, "agent-spec-run.py")

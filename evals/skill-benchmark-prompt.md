@@ -12,7 +12,7 @@ front of others, so the measurement must be honest: a negative or inconclusive r
 valid outcome, and must be reported as such.
 
 The tool already exists: `bin/agent-spec-cursor-bench.py --agent claude`. Read its docstring
-and `docs/LIVE-TESTING.md` ("The same tasks in Claude Code, with edits") before starting. It
+and `docs/archive/LIVE-TESTING.md` ("The same tasks in Claude Code, with edits") before starting. It
 runs each task twice, plain and with the skill typed on turn 1. Each chat gets a fresh copy of
 the repository. Both arms get the same `CLAUDE.md` and installed skill, with
 `--setting-sources project`. The report gives Claude Code's own cost and token counts per

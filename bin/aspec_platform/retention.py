@@ -6,6 +6,11 @@ so the live file stays small and nothing is deleted. Directories of per-session 
 (hook payloads, receipts) move whole files by age. `graph/stats-history.jsonl` keeps its
 newest MAX_HISTORY lines.
 
+The platform database is compacted here too (LL-012): request details past 7 days are dropped
+(ingest.compact), graph_stats keeps its newest GRAPH_STATS_KEEP rows, float32 vectors are
+rewritten as float16, the WAL is checkpointed, and VACUUM runs when more than VACUUM_FREE of the
+pages are free. One footprint_history row per day records what the harness costs the project.
+
 Derived rows follow on their own: ingest rebuilds traces and spans whole from events.jsonl
 on every run, so rows archived here drop out of platform.db on the next ingest.
 
@@ -29,6 +34,8 @@ JSONL = ("metrics/events.jsonl", "metrics/automation.jsonl", "metrics/injections
 DIRS = ("metrics/hook-payloads", "metrics/receipts")
 HISTORY = "graph/stats-history.jsonl"
 MAX_HISTORY = 5000
+GRAPH_STATS_KEEP = 200
+VACUUM_FREE = 0.25
 
 
 def config(project: str) -> dict:
@@ -165,6 +172,9 @@ def _run(project: str, dry_run: bool) -> list:
                 os.makedirs(target, exist_ok=True)
                 os.replace(p, os.path.join(target, name))
         actions.append({"file": rel, "archived_files": len(stale)})
+    db_action = compact_db(project, dry_run)
+    if db_action:
+        actions.append(db_action)
     hist = os.path.join(spec, HISTORY)
     if os.path.isfile(hist):
         with open(hist, "rb") as fh:
@@ -181,6 +191,92 @@ def _run(project: str, dry_run: bool) -> list:
                 _rewrite(hist, lines[-MAX_HISTORY:], upto)
             actions.append({"file": HISTORY, "archived_rows": len(drop), "kept_rows": MAX_HISTORY})
     return actions
+
+
+def _active_facts(spec: str) -> int:
+    """Active fact files: no `status:` or `status: active`, and no `expires:` in the past."""
+    today = datetime.now().strftime("%Y-%m-%d")
+    n = 0
+    folder = os.path.join(spec, "memory", "facts")
+    for name in os.listdir(folder) if os.path.isdir(folder) else []:
+        if not name.endswith(".md"):
+            continue
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as fh:
+                head = fh.read(2000).split("\n---", 1)[0]
+        except OSError:
+            continue
+        meta = dict(l.split(":", 1) for l in head.splitlines() if ":" in l)
+        status = (meta.get("status") or "active").strip()
+        expires = (meta.get("expires") or "").strip()
+        if status == "active" and not (expires and expires < today):
+            n += 1
+    return n
+
+
+def compact_db(project: str, dry_run: bool) -> dict | None:
+    """LL-012 compaction of platform.db. Returns an action when anything was (or, dry, would be)
+    compacted; None when the database is absent or already compact. Never creates the database."""
+    from . import db, ingest, retrieval  # the platform's own modules; retention ships with them
+    spec = common.agent_spec_dir(project)
+    path = db.db_path(project)
+    if not os.path.isfile(path):
+        return None
+    conn = db.connect(path, readonly=dry_run)
+    try:
+        if not dry_run:
+            db.migrate(conn)
+        pages = conn.execute("PRAGMA page_count").fetchone()[0] or 1
+        free = conn.execute("PRAGMA freelist_count").fetchone()[0]
+        extra = max(0, conn.execute("SELECT COUNT(*) FROM graph_stats").fetchone()[0] - GRAPH_STATS_KEEP)
+        wide = conn.execute("SELECT COUNT(*) FROM chunk_vectors WHERE length(vec) = dim * 4").fetchone()[0]
+        if dry_run:
+            if not (extra or wide or free / pages > VACUUM_FREE):
+                return None
+            return {"file": "platform/platform.db", "bytes": os.path.getsize(path), "graph_stats_trim": extra,
+                    "vectors_to_float16": wide, "free_pages_pct": round(100.0 * free / pages, 1)}
+        before = os.path.getsize(path)
+        with conn:
+            compacted = ingest.compact(conn)
+            if extra:
+                conn.execute("DELETE FROM graph_stats WHERE snapshot_id NOT IN (SELECT snapshot_id FROM graph_stats "
+                             "ORDER BY ts DESC, snapshot_id DESC LIMIT ?)", (GRAPH_STATS_KEEP,))
+            shrunk = 0
+            while True:
+                n = retrieval.shrink_vectors(conn)
+                shrunk += n
+                if not n:
+                    break
+        pages = conn.execute("PRAGMA page_count").fetchone()[0] or 1
+        free = conn.execute("PRAGMA freelist_count").fetchone()[0]
+        vacuumed = False
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        # Shrinking a vector in place leaves its page partly empty without freeing it, so the
+        # one-time float16 rewrite is followed by a VACUUM whatever the free-page count says.
+        if free / pages > VACUUM_FREE or shrunk:
+            try:
+                conn.execute("VACUUM")
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # in WAL mode the file shrinks only here
+                vacuumed = True
+            except Exception:  # noqa: BLE001 — another reader holds the file; next sessionEnd retries
+                vacuumed = False
+        after = os.path.getsize(path)
+        snap = os.path.join(spec, "SESSION-SNAPSHOT.md")
+        doc, total = conn.execute("SELECT COALESCE(SUM(kind = 'doc'), 0), COUNT(*) FROM chunks").fetchone()
+        with conn:
+            conn.execute("INSERT OR REPLACE INTO footprint_history (ts, snapshot_bytes, active_facts, db_bytes, "
+                         "doc_chunks, total_chunks) VALUES (?,?,?,?,?,?)",
+                         (datetime.now().strftime("%Y-%m-%d"), os.path.getsize(snap) if os.path.isfile(snap) else 0,
+                          _active_facts(spec), after, doc, total))
+            conn.execute("DELETE FROM footprint_history WHERE ts NOT IN (SELECT ts FROM footprint_history "
+                         "ORDER BY ts DESC LIMIT 400)")
+        if not (compacted or extra or shrunk or vacuumed):
+            return None
+        return {"file": "platform/platform.db", "bytes": before, "bytes_after": after, "requests_compacted": compacted,
+                "graph_stats_trimmed": extra, "vectors_to_float16": shrunk, "vacuumed": vacuumed,
+                "archived_rows": extra + compacted}
+    finally:
+        conn.close()
 
 
 def archives(project: str) -> list:

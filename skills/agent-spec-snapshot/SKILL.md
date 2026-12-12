@@ -76,7 +76,9 @@ and a permission-gated agent has the call refused. If you must use `add`, single
 text: `add --type gotcha --subject 'short' 'one sentence'`.
 
 Promote sparingly — a decision and its reason, a constraint someone imposed, a trap that
-cost time. Not the narrative. See [`agent-spec-remember`](../agent-spec-remember/SKILL.md).
+cost time. Not the narrative: never promote `### Done` bullets, which are history the snapshot
+already keeps. Promoted facts expire by type (90 days for a reference, 120 for a decision or
+gotcha, never for a constraint); pass `--expires-days 0` only for something that stays true. See [`agent-spec-remember`](../agent-spec-remember/SKILL.md).
 
 ## Rotate
 

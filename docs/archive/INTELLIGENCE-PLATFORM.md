@@ -1,8 +1,10 @@
+> **Archived 2026-12-12.** Superseded by [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); kept unchanged below as history.
+
 # AI Experience Intelligence Platform: review, gaps and target architecture
 
-> Decision record: **DEC-17** in [`MASTER-PLAN.md`](MASTER-PLAN.md). Sequenced work:
-> **Slice 6g** in [`todo-plan.md`](../todo-plan.md) (PI-001…PI-012). Evidence for the built
-> rows: [`docs/evidence/PI-001.md`](evidence/PI-001.md).
+> Decision record: **DEC-17** in [`MASTER-PLAN.md`](../MASTER-PLAN.md). Sequenced work:
+> **Slice 6g** in [`todo-plan.md`](../../todo-plan.md) (PI-001…PI-012). Evidence for the built
+> rows: [`docs/evidence/PI-001.md`](../evidence/PI-001.md).
 >
 > Written 2026-11-14 after a full review of the repository against the product brief "an
 > AI-first experience intelligence platform for Cursor: observe, understand, evaluate, learn and

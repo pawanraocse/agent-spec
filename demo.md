@@ -214,7 +214,7 @@ AI agents without structural awareness make locally correct changes that break t
 ## 🗺️ Roadmap
 
 **Sequence and task status:** [`todo-plan.md`](todo-plan.md). **Strategy and exit gates:** [`docs/MASTER-PLAN.md`](docs/MASTER-PLAN.md).  
-**Dashboard panel map (Phase 2 shipped):** [`docs/DASHBOARD.md`](docs/DASHBOARD.md).  
+**Dashboard panel map (Phase 2 shipped):** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#8-the-dashboard) §8.  
 Section **§9** is now shipped as the Control Plane v2 SPA; §10 self-learning flywheel is live via `.agent-spec/memory/`.
 
 ---

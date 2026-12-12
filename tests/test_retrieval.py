@@ -84,6 +84,46 @@ class IndexTest(Project):
         self.assertIsNone(retrieval.classify(".agent-spec/metrics/events.jsonl"))
         self.assertIsNone(retrieval.classify("package-lock.json"))
 
+    def test_skip_list_keeps_history_and_boilerplate_out(self):
+        """LL-011: only live sources are indexed."""
+        for rel in (".agent-spec/memory/snapshots/snapshots-2026-11.md", ".agent-spec/memory/archived/a.md",
+                    ".agent-spec/memory/forgotten/a.md", ".agent-spec/memory/proposed/x.json",
+                    ".agent-spec/memory/INDEX.md", ".agent-spec/personas/architect.md",
+                    ".agent-spec/coding-standards/SIMPLICITY-FIRST.md", ".agent-spec/templates/x.md",
+                    "docs/evidence/CP-000.md", "docs/archive/old.md", "docs/platform-design/HLD.md"):
+            self.assertIsNone(retrieval.classify(rel), rel)
+        for rel, kind in ((".agent-spec/SESSION-SNAPSHOT.md", "doc"), (".agent-spec/PROJECT-INDEX.md", "doc"),
+                          (".agent-spec/CONSTITUTION.md", "doc"), (".agent-spec/graph/CONVENTIONS.md", "doc"),
+                          (".agent-spec/memory/facts/f.md", "memory"), ("docs/ARCH.md", "doc"),
+                          ("personas/architect.md", "doc")):
+            self.assertEqual(retrieval.classify(rel), kind, rel)
+        with mock.patch.dict(os.environ, {"AGENT_SPEC_INDEX_ARCHIVE": "1"}):
+            self.assertEqual(retrieval.classify("docs/evidence/CP-000.md"), "doc")
+
+    def test_minified_bundle_is_not_chunked(self):
+        write(self.project, "ui/dist/app.js", "var a=1;" * 400 + "\n" + "function b(){return 2}" * 200 + "\n")
+        write(self.project, "src/ok.js", "function ok() {\n  return 1;\n}\n")
+        self.index()
+        sources = {r["source"] for r in self.conn().execute("SELECT source FROM chunks")}
+        self.assertIn("src/ok.js", sources)
+        self.assertNotIn("ui/dist/app.js", sources)
+
+    def test_rules_bump_rechunks_only_files_whose_chunks_change(self):
+        write(self.project, "static/app.js", "var a=1;" * 400 + "\n")
+        write(self.project, "src/ok.js", "function ok() {\n  return 1;\n}\n")
+        self.index()
+        conn = self.conn()
+        keep = conn.execute("SELECT chunk_id FROM chunks WHERE source = 'src/ok.js'").fetchall()
+        # An index built before the bump: the bundle was chunked, and the rules marker is older.
+        conn.execute("INSERT INTO chunks (kind, source, ref, title, body, terms) VALUES "
+                     "('code', 'static/app.js', 'static/app.js:1-1', 't', 'var a=1;', 'var')")
+        conn.execute("UPDATE meta SET value = '1' WHERE key = 'index:rules'")
+        conn.commit()
+        self.index()
+        conn = self.conn()
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM chunks WHERE source = 'static/app.js'").fetchone()[0], 0)
+        self.assertEqual(conn.execute("SELECT chunk_id FROM chunks WHERE source = 'src/ok.js'").fetchall(), keep)
+
     def test_split_terms(self):
         self.assertIn("build from events", retrieval.split_terms("buildFromEvents"))
         self.assertIn("rate limiter", retrieval.split_terms("rate_limiter"))

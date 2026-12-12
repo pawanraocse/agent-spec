@@ -12,6 +12,8 @@
 #   ./install.sh --force                 # overwrite preserved project files (see docs)
 #   ./install.sh --force-reindex         # rebuild graph even if present
 #   ./install.sh --project-skills        # also copy skills into <workspace>/.cursor/skills
+#   ./install.sh --copy-framework-docs   # copy personas/standards/templates into .agent-spec/
+#                                        #   instead of linking them to this clone
 #
 # Upgrade vs preserve: docs/QUICKSTART.md.
 # Never modifies .env or secrets. No git init.
@@ -65,6 +67,7 @@ while [ $# -gt 0 ]; do
     --skills-only)    DO_PROJECT="false"; DO_SKILLS="true"; SKILLS_ONLY="true"; shift ;;
     --project-only)   DO_SKILLS="false"; DO_PROJECT="true"; shift ;;
     --project-skills) PROJECT_SKILLS="true"; shift ;;
+    --copy-framework-docs) COPY_FRAMEWORK="true"; shift ;;
     --lean)           LEAN="true"; shift ;;
     --force)          FORCE="true"; shift ;;
     --force-reindex)  FORCE_REINDEX="true"; shift ;;
@@ -360,14 +363,49 @@ Gate 0: ONBOARDING
 EOF
   fi
 
-  # Framework-owned copies — always refresh
-  for folder in personas pipeline rules coding-standards anti-hallucination memory templates; do
-    if [ -d "${REPO_DIR}/${folder}" ]; then
-      mkdir -p "${project_root}/.agent-spec/${folder}"
-      cp -R "${REPO_DIR}/${folder}/." "${project_root}/.agent-spec/${folder}/"
+  # Framework docs (LL-010): linked to this clone, not copied, so a project carries no stale copy
+  # of text that is the same everywhere and skills keep reading .agent-spec/<folder>/. An old copy
+  # loses its byte-identical files; files someone edited are kept and the folder is not linked.
+  # --copy-framework-docs copies instead (a filesystem without symlinks, or a team that commits
+  # .agent-spec/ and has no clone at the same path).
+  linked=0; kept=""
+  for folder in personas pipeline rules coding-standards anti-hallucination templates; do
+    src="${REPO_DIR}/${folder}"; dst="${project_root}/.agent-spec/${folder}"
+    [ -d "$src" ] || continue
+    if [ "${COPY_FRAMEWORK:-false}" = "true" ]; then
+      [ -L "$dst" ] && rm -f "$dst"
+      mkdir -p "$dst"
+      cp -R "$src/." "$dst/"
+      continue
+    fi
+    if [ -d "$dst" ] && [ ! -L "$dst" ]; then
+      while IFS= read -r f; do
+        rel="${f#"$dst"/}"
+        if [ -f "$src/$rel" ] && cmp -s "$src/$rel" "$f"; then rm -f "$f"; fi
+      done < <(find "$dst" -type f)
+      find "$dst" -depth -type d -empty -delete 2>/dev/null || true
+      if [ -d "$dst" ]; then
+        kept="${kept} .agent-spec/${folder} ($(find "$dst" -type f | wc -l | tr -d ' ') edited)"
+        continue
+      fi
+    fi
+    ln -sfn "$src" "$dst"
+    linked=$((linked + 1))
+  done
+  # The package's memory/ docs are about the harness, not this project: no longer copied.
+  for f in README.md CONTEXT-BUDGET.md RAG-SPEC.md; do
+    if [ -f "${project_root}/.agent-spec/memory/$f" ] && cmp -s "${REPO_DIR}/memory/$f" "${project_root}/.agent-spec/memory/$f"; then
+      rm -f "${project_root}/.agent-spec/memory/$f"
     fi
   done
-  echo -e "  ${GREEN}✓${NC} .agent-spec/ framework content (personas, standards, …)"
+  if [ "${COPY_FRAMEWORK:-false}" = "true" ]; then
+    echo -e "  ${GREEN}✓${NC} .agent-spec/ framework docs copied (--copy-framework-docs)"
+  else
+    echo -e "  ${GREEN}✓${NC} .agent-spec/ framework docs linked to ${REPO_DIR} (${linked} folders)"
+  fi
+  if [ -n "$kept" ]; then
+    echo -e "  ${YELLOW}!${NC} kept edited framework docs, not linked:${kept}"
+  fi
 
   # Thin AGENTS.md — create if missing; if present without the pointer, append it. The marker is
   # the rule path, not the bare word: a user's AGENTS.md that merely mentions agent-spec still

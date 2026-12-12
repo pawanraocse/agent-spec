@@ -26,6 +26,7 @@ import json
 import math
 import os
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -39,6 +40,10 @@ from . import common, llm, ollama, redact
 
 KINDS = ("code", "doc", "rule", "memory", "request", "review")
 MAX_FILE_BYTES = 256 * 1024
+MINIFIED_LINE = 300  # average characters per line above which a code file is a build artifact
+# Bump when what a file is chunked into changes (not which files: classify() already drops those):
+# the next ingest re-chunks every file once instead of trusting its unchanged stamp.
+INDEX_RULES = 2  # 2: minified bundles are not chunked (LL-012)
 MAX_FILES = 20000
 CHUNK_MIN, CHUNK_MAX = 40, 80          # lines; split at a boundary once past MIN, always at MAX
 REQUEST_BODY_CHARS = 6000
@@ -58,7 +63,18 @@ DOC_EXT = {".md", ".mdx", ".mdc", ".rst", ".txt", ".adoc"}
 SKIP_DIRS = {".git", "node_modules", "dist", "build", "out", "target", ".venv", "venv", "__pycache__",
              ".next", ".cache", ".pytest_cache", ".mypy_cache", "coverage", ".idea", ".vscode"}
 # .agent-spec/ holds derived and private data; only its Markdown artifacts are indexed.
-AGENT_SPEC_SKIP = ("platform/", "metrics/", "bin/", "graph/knowledge-graph.json", "cache/")
+AGENT_SPEC_SKIP = ("platform/", "metrics/", "bin/", "graph/knowledge-graph.json", "cache/",
+                   # LL-011: history and copies retrieval must not cite over live sources. Only
+                   # memory/facts/ is live memory; archived, forgotten and proposed facts, rolled
+                   # snapshot sections and the generated INDEX.md are history or duplicates.
+                   "memory/snapshots/", "memory/archived/", "memory/forgotten/", "memory/proposed",
+                   "memory/index.md", "eval/", "benchmark/",
+                   # Framework boilerplate install.sh copied in (LL-010): the same text in every
+                   # project, never this project's own knowledge.
+                   "personas/", "pipeline/", "rules/", "coding-standards/", "anti-hallucination/", "templates/")
+# LL-011: design history and evidence logs stay in git but out of the index, unless
+# AGENT_SPEC_INDEX_ARCHIVE=1 asks for them.
+ARCHIVE_DIRS = ("docs/evidence/", "docs/archive/", "docs/platform-design/")
 # Secret-shaped paths are never read (mirrors the preToolUse quarantine; core and platform do
 # not import each other, so the list is restated here).
 SECRET_GLOBS = (".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*",
@@ -96,6 +112,8 @@ def classify(rel: str) -> str | None:
     base = low.rsplit("/", 1)[-1]
     ext = os.path.splitext(base)[1]
     if is_secret_path(rel) or base in (x.lower() for x in LOCKFILES) or base.endswith(".min.js"):
+        return None
+    if low.startswith(ARCHIVE_DIRS) and os.environ.get("AGENT_SPEC_INDEX_ARCHIVE") != "1":
         return None
     if low.startswith(".agent-spec/"):
         inner = low[len(".agent-spec/"):]
@@ -208,6 +226,8 @@ def _file_docs(project: str, rel: str, kind: str):
     text = raw.decode("utf-8", "replace")
     lines = text.splitlines()
     markdown = os.path.splitext(rel)[1].lower() in DOC_EXT
+    if not markdown and lines and len(text) / len(lines) > MINIFIED_LINE:
+        return raw, []  # a minified bundle (LL-012): no line a person would search for or cite
     docs = []
     for start, end, heading in chunk_lines(lines, markdown):
         body = "\n".join(lines[start - 1:end]).strip()
@@ -302,8 +322,28 @@ def _drop(conn, kind, source):
     conn.execute("DELETE FROM index_sources WHERE kind = ? AND source = ?", (kind, source))
 
 
+def _rechunk_changed(conn, project, known, stats, now) -> None:
+    """After an INDEX_RULES bump: re-chunk each known file and replace only those whose chunk
+    boundaries changed, so the vectors of every other file survive (their chunk ids stay)."""
+    for (kind, rel), (stamp, sha) in known.items():
+        if not os.path.isfile(os.path.join(project, rel)):
+            continue  # gone: the removal pass below drops it
+        try:
+            raw, docs = _file_docs(project, rel, kind)
+        except OSError:
+            continue
+        stored = {r[0] for r in conn.execute("SELECT ref FROM chunks WHERE kind = ? AND source = ?", (kind, rel))}
+        if stored != {d["ref"] for d in docs}:
+            _replace(conn, kind, rel, stamp, sha, docs, now)
+            stats["rechunked"] = stats.get("rechunked", 0) + 1
+
+
 def index_files(conn, project: str, stats: dict, now: str) -> None:
     known = _known(conn, lambda k: k in ("code", "doc", "rule", "memory"))
+    row = conn.execute("SELECT value FROM meta WHERE key = 'index:rules'").fetchone()
+    if not row or row[0] != str(INDEX_RULES):
+        _rechunk_changed(conn, project, known, stats, now)
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('index:rules', ?)", (str(INDEX_RULES),))
     present = set()
     root = os.path.realpath(project)
     for rel in project_files(project):
@@ -425,6 +465,8 @@ def ingest_index(conn, project: str) -> dict:
     index_reviews(conn, project, stats, now)
     embedder = get_embedder(conn)
     if embedder:
+        # Only with an embedder configured: with Ollama off, the stored vectors are kept for later.
+        stats["vectors_dropped"] = drop_other_models(conn, embedder.name)
         try:
             stats["embedded"] = embed_pending(conn, embedder)
         except EmbedError:
@@ -521,13 +563,32 @@ def _stored_embedder(conn):
 
 
 def _pack(vec) -> bytes:
-    return array.array("f", vec).tobytes()
+    """float16 (LL-012): half the bytes of float32; unit vectors keep ~3 significant digits,
+    which does not change a cosine ranking at this scale."""
+    return struct.pack("<%de" % len(vec), *vec)
 
 
-def _unpack(blob: bytes) -> array.array:
+def _unpack(blob: bytes, dim: int | None = None):
+    """A stored vector, float16 or float32 (rows written before LL-012), told apart by size."""
+    if dim and len(blob) == dim * 2:
+        return struct.unpack("<%de" % dim, blob)
     a = array.array("f")
     a.frombytes(blob)
     return a
+
+
+def drop_other_models(conn, keep: str) -> int:
+    """Vectors of any model other than the configured one are never searched again (LL-012)."""
+    return conn.execute("DELETE FROM chunk_vectors WHERE model <> ?", (keep,)).rowcount
+
+
+def shrink_vectors(conn, batch: int = 2000) -> int:
+    """Rewrite float32 vectors as float16, `batch` rows per call. Returns rows rewritten."""
+    rows = conn.execute("SELECT chunk_id, model, dim, vec FROM chunk_vectors WHERE length(vec) = dim * 4 "
+                        "LIMIT ?", (batch,)).fetchall()
+    conn.executemany("UPDATE chunk_vectors SET vec = ? WHERE chunk_id = ? AND model = ?",
+                     [(_pack(_unpack(r["vec"])), r["chunk_id"], r["model"]) for r in rows])
+    return len(rows)
 
 
 def embed_pending(conn, embedder, limit: int = EMBED_PER_PASS, budget: float = EMBED_PASS_SECONDS) -> int:
@@ -610,11 +671,11 @@ def vector_hits(conn, embedder, q: str, filters: dict, limit: int, scan: int = 5
     where, args = _where(filters)
     rows = conn.execute(
         "SELECT c.chunk_id, c.kind, c.source, c.ref, c.title, c.start_line, c.end_line, c.session_id, c.ts, "
-        "substr(c.body, 1, 320) AS head, v.vec FROM chunk_vectors v JOIN chunks c ON c.chunk_id = v.chunk_id "
+        "substr(c.body, 1, 320) AS head, v.dim, v.vec FROM chunk_vectors v JOIN chunks c ON c.chunk_id = v.chunk_id "
         "WHERE v.model = ?%s ORDER BY c.chunk_id DESC LIMIT ?" % where, [embedder.name] + args + [scan]).fetchall()
     scored = []
     for r in rows:
-        vec = _unpack(r["vec"])
+        vec = _unpack(r["vec"], r["dim"])
         if len(vec) != len(qv):
             continue
         scored.append((sum(a * b for a, b in zip(qv, vec)), r))

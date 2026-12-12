@@ -1,6 +1,8 @@
+> **Archived 2026-12-12.** Superseded by [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); kept unchanged below as history.
+
 # Token efficiency: what is measured, and what is marketing
 
-Back-link: [README](../README.md)
+Back-link: [README](../../README.md)
 
 This page exists because the popular token-saving tools do not survive measurement, and
 because until recently this framework had no way to check its own claims either. Nothing
@@ -82,7 +84,7 @@ an estimate, labelled as one, useful for comparing two revisions of a file. Only
 ## Post-harness measurement habit
 
 Run after any change to rules, hooks, skills or memory (full commands in
-[QUICKSTART](QUICKSTART.md#measuring-the-harness-post-install-habit)):
+[QUICKSTART](../QUICKSTART.md#measuring-the-harness-post-install-habit)):
 
 1. `agent-spec-tokens.py list` — pick a transcript from before and one from after.
 2. `agent-spec-tokens.py compare <before> <after>` — weighted buckets side by side.

@@ -100,8 +100,10 @@ def test_experience_line_is_upserted_per_session():
     assert "x" * 100 not in json.dumps(e), "experience holds counts and a short task, never file contents"
     staged_path = os.path.join(proj, ".agent-spec", "memory", "staged-candidates.jsonl")
     assert os.path.isfile(staged_path), "staged-candidates.jsonl should be created on corrections"
-    staged = [json.loads(line) for line in open(staged_path).read().splitlines()]
+    rows = [json.loads(line) for line in open(staged_path).read().splitlines()]
+    staged = [r for r in rows if not r.get("key")]  # corrections; keyed rows are friction (LL-008)
     assert len(staged) == 1 and staged[0]["status"] == "pending"
+    assert [r["kind"] for r in rows if r.get("key")] == ["whole_file_read"], rows  # the 'x' file, read whole
     assert "no, that is wrong - use csv" in staged[0]["candidate"]
 
 

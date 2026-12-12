@@ -16,7 +16,7 @@
 | **[This file](MASTER-PLAN.md)** | **Why, what, when** — phases, exit gates, locked decisions, adoption model, metrics |
 | **[`todo-plan.md`](../todo-plan.md)** | **How, in order** — sole sequenced backlog (Slices 1→16b); task IDs and acceptance criteria |
 
-Do not maintain a second roadmap or sprint list elsewhere. Supporting docs (`demo.md`, `DASHBOARD.md`, `platform-design/*`) describe pitch, UI panels, or deep design — they **link here + `todo-plan.md`** for sequence and status.
+Do not maintain a second roadmap or sprint list elsewhere. Supporting docs (`demo.md`, `ARCHITECTURE.md`, `platform-design/*`) describe pitch, UI panels, or deep design — they **link here + `todo-plan.md`** for sequence and status.
 
 **Execution rule:** Work slices top to bottom in `todo-plan.md`. **Slice 9 (O-\*)** starts only after **Slice 1** closes.
 
@@ -33,7 +33,7 @@ Do not maintain a second roadmap or sprint list elsewhere. Supporting docs (`dem
 | Automation | Hooks + always-on rules run the harness; skills are agent instructions, not commands users memorize |
 | **AI-first (DEC-15)** | Build order: **rule/skill → hook (command or `prompt` type) → subagent/AI judgement writing a typed artifact → thin deterministic code**. Code only where it must be exact, fast, or secret-safe (see §AI-first principle). Supersedes DEC-14's Console scope |
 | **Request traces (DEC-16)** | A Cursor request is a trace keyed by `generation_id`; every step (skill, subagent, tool, guard, edit, response) is an OpenTelemetry-shaped span built only from documented hook fields. Four spaces: Live, Coach, Learning, Project. Coach findings come from `agent-spec-session-review`; Learning measures recurrence before vs after a fact. Design: `dashboard_overhaul.md` §14 |
-| **Project intelligence (DEC-17)** | The dashboard and the agent ask the project, and its AI history, through one local index (`retrieval.py`, migration 4): code, docs, rules, memory, this workspace's request traces and reviews; BM25 with identifier splitting, optional local embeddings fused by RRF, citations on every hit. Answers come from Cursor via `/agent-spec-ask`, or from a configured local model labelled AI-generated. Outcome quality is AI-judged (review rubric 2.1.0) over measured per-request signals (`signals.py`); no score in code. Reverses D-008's drop for this use only. Design: [`INTELLIGENCE-PLATFORM.md`](INTELLIGENCE-PLATFORM.md) |
+| **Project intelligence (DEC-17)** | The dashboard and the agent ask the project, and its AI history, through one local index (`retrieval.py`, migration 4): code, docs, rules, memory, this workspace's request traces and reviews; BM25 with identifier splitting, optional local embeddings fused by RRF, citations on every hit. Answers come from Cursor via `/agent-spec-ask`, or from a configured local model labelled AI-generated. Outcome quality is AI-judged (review rubric 2.1.0) over measured per-request signals (`signals.py`); no score in code. Reverses D-008's drop for this use only. Design: [`ARCHITECTURE.md#74-retrieval-dec-17`](ARCHITECTURE.md#74-retrieval-dec-17) |
 | UI | **Observe and verify.** Cursor is the console: the UI reads receipts, hook events and AI reviews; it does not re-implement chat, diff review or job running. Headless runs use Cursor Automations / cloud agents, not a custom daemon |
 | Demo | Dashboard showcases harness features (`demo.md` §1–8 built today; §9–10 Phase 2) |
 | BrandFactory | Pattern: nearest reference → delta → gated verify; not 39-agent port |
@@ -76,7 +76,7 @@ background agents, marketplace).
 as *Measured*. Deterministic facts (counts, bytes, exit codes) stay *Measured*.
 
 Tracked as **Slice 6c** in [`todo-plan.md`](../todo-plan.md) (AF-001…AF-008). Review basis:
-[`dashboard_overhaul.md`](../dashboard_overhaul.md) §13.
+[`dashboard_overhaul.md`](archive/dashboard_overhaul.md) §13.
 
 ---
 
@@ -125,7 +125,7 @@ Phase 1 (v1.1.0)            Phase 2 (v2.0.0)            Phase 3 (v3.0.0)        
 **Delivered:** Slices 1–4 (T-001…T-034), T-054 and T-040 — see [CHANGELOG](../CHANGELOG.md) 1.1.0.
 **Deferred (not required by the exit gate):** T-050–T-053, T-055 (receipt, session-end hook,
 auto-harness rule, shared facts, ROI viewer); native PowerShell port. **Waived:** git tag — the
-workspace has no repository yet. **Evidence and manual checks:** [PHASE1-VERIFICATION.md](PHASE1-VERIFICATION.md).
+workspace has no repository yet. **Evidence and manual checks:** [archive/PHASE1-VERIFICATION.md](archive/PHASE1-VERIFICATION.md).
 
 **Timeline:** ~3 weeks
 
@@ -314,11 +314,10 @@ Week  1 ── 3     4 ──────── 11    12 ───────�
 
 | Document | Purpose |
 |----------|---------|
-| [IMPLEMENTATION-GUIDE.md](IMPLEMENTATION-GUIDE.md) | Unified HLD + LLD for all pending tasks; P2.n / P3.n execution order (§14); decision log |
-| [DASHBOARD.md](DASHBOARD.md) | Feature → panel map; Phase 2 UI architecture |
-| [HLD.md](HLD.md) | Technical architecture — system context, lifecycle, security |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | The one architecture reference: lifecycle, graph, memory and learning loop, platform, dashboard, workflows, security, configuration |
+| [archive/IMPLEMENTATION-GUIDE.md](archive/IMPLEMENTATION-GUIDE.md) | Historical HLD + LLD; its §14 P2.n / P3.n tables still feed `agent-spec-backlog.py` |
 | [demo.md](../demo.md) | Pitch script (built vs planned labeled in §Roadmap) |
-| [token-efficiency.md](token-efficiency.md) | Token measurement methodology |
+| [archive/token-efficiency.md](archive/token-efficiency.md) | Token measurements in full (summary in ARCHITECTURE.md §10) |
 | [platform-design/AGENT-HUB-PLAN.md](platform-design/AGENT-HUB-PLAN.md) | O-021…O-054 / AgentCore detail beyond P2 minimum O-001…O-020 |
 
 ---

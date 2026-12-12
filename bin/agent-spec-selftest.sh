@@ -118,7 +118,7 @@ bash "$HOME_DIR/check-install.sh" "$P" >/dev/null && ok "check-install" || bad "
 
 
 echo "[11] Unit suites (memory, digest, preToolUse, audit, doctor/install, receipt, session-end, roi, team facts)"
-for t in test_memory test_digest test_pre_tool_use test_audit test_doctor test_receipt test_session_end test_roi test_team_facts; do
+for t in test_memory test_consolidate test_reinforce test_friction test_crux test_rules test_db_compact test_install_framework test_digest test_pre_tool_use test_audit test_doctor test_receipt test_session_end test_roi test_team_facts; do
   if [ -f "${HOME_DIR}/tests/${t}.py" ]; then
     # HOME was redirected for the install tests above; suites make their own sandboxes.
     if PYTHONDONTWRITEBYTECODE=1 "$PY" "${HOME_DIR}/tests/${t}.py" >"${WORK}/${t}.log" 2>&1; then

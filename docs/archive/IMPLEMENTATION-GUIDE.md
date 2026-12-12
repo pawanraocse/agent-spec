@@ -1,7 +1,9 @@
+> **Archived 2026-12-12.** Superseded by [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); kept unchanged below as history.
+
 # Implementation Guide — Phase 2 (v2.0.0) and Phase 3 (v3.0.0)
 
-> Unified HLD + LLD + implementation plan for every **pending** task in [`todo-plan.md`](../todo-plan.md).
-> Strategy and phases: [`MASTER-PLAN.md`](MASTER-PLAN.md). This guide adds **no phases and no roadmap**.
+> Unified HLD + LLD + implementation plan for every **pending** task in [`todo-plan.md`](../../todo-plan.md).
+> Strategy and phases: [`MASTER-PLAN.md`](../MASTER-PLAN.md). This guide adds **no phases and no roadmap**.
 > Phase 2 is designed to LLD depth; Phase 3 to contract depth.
 
 ## How to use this guide
@@ -61,10 +63,10 @@ Verified by reading code on 2026-10-29 `[CONFIDENCE: HIGH]`. Reuse these; do not
 registry code, symbol/call/co-change edges, embeddings, `.env` blocking in `preToolUse`.
 
 **Design sources this guide reuses (cite, do not copy):**
-[ADR-001](platform-design/adr/ADR-001-cursor-cli-orchestrator.md) L34–56 ·
-[HLD-AGENT-HUB](platform-design/HLD-AGENT-HUB.md) §3 workflow schema L119–221, runner L235–286, contracts L494–532 ·
-[ADAPTIVE-LEARNING](platform-design/reference/ADAPTIVE-LEARNING.md) L75–123 ·
-[MULTI-REPO-INDEX](platform-design/reference/MULTI-REPO-INDEX.md) L63–155 ·
+[ADR-001](../platform-design/adr/ADR-001-cursor-cli-orchestrator.md) L34–56 ·
+[HLD-AGENT-HUB](../platform-design/HLD-AGENT-HUB.md) §3 workflow schema L119–221, runner L235–286, contracts L494–532 ·
+[ADAPTIVE-LEARNING](../platform-design/reference/ADAPTIVE-LEARNING.md) L75–123 ·
+[MULTI-REPO-INDEX](../platform-design/reference/MULTI-REPO-INDEX.md) L63–155 ·
 [DASHBOARD.md](DASHBOARD.md) L24–59 (feature → panel map).
 
 ---
@@ -377,7 +379,7 @@ File `bin/platform/schema.sql`. Database at `.agent-spec/platform/platform.db`, 
 ### 4.5 Local API (D-020, D-020.1, D-029)
 
 > **v1 shipped (DEC-13).** Stdlib `http.server` on 127.0.0.1, read-only JSON, one static page, polling every 5 s — see `bin/aspec_platform/serve.py` today.
-> **v2 (DEC-14).** Same stdlib server; adds SPA bundle from `ui/dist/`, guarded POST routes, SSE streams, and thin `cursor-agent` launch for the Agent Console. Build list: `todo-plan.md` Slice 6b (CP-*); route tables in [`dashboard_overhaul.md`](../dashboard_overhaul.md) §6. The FastAPI table below remains the long-range upper bound, not the DEC-14 build target.
+> **v2 (DEC-14).** Same stdlib server; adds SPA bundle from `ui/dist/`, guarded POST routes, SSE streams, and thin `cursor-agent` launch for the Agent Console. Build list: `todo-plan.md` Slice 6b (CP-*); route tables in [`dashboard_overhaul.md`](../../dashboard_overhaul.md) §6. The FastAPI table below remains the long-range upper bound, not the DEC-14 build target.
 
 FastAPI, `127.0.0.1` only, default port 8765. `agent-spec-platform.py serve` starts the dashboard when
 the extra is installed and otherwise execs `agent-spec-roi.py serve` on the same port, so only one
@@ -669,7 +671,7 @@ completed task** (HLD.md Appendix D).
 | DEC-11 | Platform package is `bin/aspec_platform/`, not `bin/platform/` | A directory named `platform` shadows the stdlib module when `bin/` is on `sys.path` | `bin/platform/` as written in §14 |
 | DEC-12 | **Cursor-native orchestration; minimum new code (2026-10-31).** Code only where determinism or a hook is required: DB + ingest, run-dir plumbing script, S-002 hook, backlog CLI, thin stdlib dashboard API. Everything else is skills + Cursor subagents (Task): AI steps run as Cursor Task subagents, parallel fan-out = parallel Task calls, human gates = chat approval, MCP fetch = Cursor MCP tools, retry/model/budget policy = skill text + `agents/*.md`. **Dropped:** Python hub-runner, `CursorCliRuntime`, Pydantic contracts, PyYAML `workflow.yaml`, FastAPI/uvicorn (API is stdlib `http.server` + SSE). Workflows are `skills/agent-spec-wf-*/SKILL.md`. Supersedes DEC-02 and the extra in DEC-03: the whole platform stays stdlib-only, so `requirements-platform.txt` is removed. | User direction: rely on the Cursor harness, add only necessary hooks; fewer moving parts; zero install friction | Headless Python runner (more code, CI-only benefit; revisit in Phase 3 if CI needs it) |
 | DEC-13 | **Phase 2 re-baselined to DEC-12 (2026-10-31).** 26 rows merged, dropped or deferred (FTS5/RAG, SSE, run controls, Pydantic, registry, Langfuse, CI runner, 666 adapter code, 5 dashboard panels now served by existing CLIs/skills). Live work: 19 rows to build, 8 skill-written and owed a live run. Rule for new rows: if a skill plus an existing CLI can do it, it is a skill. | User direction: maximum AI agents and Cursor harness, minimum code, low maintenance | Building the full dashboard, API and orchestration stack as originally specified |
-| DEC-14 | **Interactive control plane (2026-11-06, approved 2026-11-07).** Vite + React + TypeScript + Tailwind in package-root `ui-src/`, built to `bin/aspec_platform/ui/dist/`; `serve.py` SPA fallback + tightened CSP; guarded POST routes and SSE for Agent Console and workflows via thin `cursor-agent` subprocess (`agent_exec.py`). Reopens D-020.1 and D-029 under Slice 6b (CP-*); supersedes GET-only dashboard guard memory. Unchanged: stdlib-only Python in `bin/`, loopback bind, per-launch token, no `aspec_platform` import from core `bin/`. Full spec: [`dashboard_overhaul.md`](../dashboard_overhaul.md) §3. | User direction: complete control-plane v2 per overhaul plan | DEC-13 cuts to GET-only v1 UI and human-only run controls |
+| DEC-14 | **Interactive control plane (2026-11-06, approved 2026-11-07).** Vite + React + TypeScript + Tailwind in package-root `ui-src/`, built to `bin/aspec_platform/ui/dist/`; `serve.py` SPA fallback + tightened CSP; guarded POST routes and SSE for Agent Console and workflows via thin `cursor-agent` subprocess (`agent_exec.py`). Reopens D-020.1 and D-029 under Slice 6b (CP-*); supersedes GET-only dashboard guard memory. Unchanged: stdlib-only Python in `bin/`, loopback bind, per-launch token, no `aspec_platform` import from core `bin/`. Full spec: [`dashboard_overhaul.md`](../../dashboard_overhaul.md) §3. | User direction: complete control-plane v2 per overhaul plan | DEC-13 cuts to GET-only v1 UI and human-only run controls |
 
 **Contradictions resolved here** (stale docs get a one-line pointer):
 - Orchestrator shape → DEC-02.

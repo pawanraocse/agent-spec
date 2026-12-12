@@ -357,14 +357,15 @@ def doctor_line():
 
 
 def staged_learning_line():
-    """Surfaces the first pending candidate from zero-touch distillation."""
+    """Surfaces the first pending correction from zero-touch distillation. Friction rows (LL-008,
+    they carry a `key`) are left to background consolidation: they never cost a chat bytes."""
     path = os.path.join(SPEC, "memory", "staged-candidates.jsonl")
     try:
         with open(path, encoding="utf-8") as fh:
             for line in fh:
                 try:
                     row = json.loads(line)
-                    if row.get("status") == "pending" and row.get("candidate"):
+                    if row.get("status") == "pending" and row.get("candidate") and not row.get("key"):
                         return 'learning candidate: "%s" — run `/agent-spec-learn distill` or confirm in chat to remember.' % row["candidate"][:90]
                 except ValueError:
                     pass
@@ -421,6 +422,7 @@ def build_digest():
     # the generic hint grep and re-read whole files instead, never calling the graph once.
     # The digest rides in every turn, including a one-line question that needs no tools, so
     # the guidance is scoped to code work and kept to the commands themselves.
+    fixed = len(out)
     out.append(
         "No tools for a question this chat answers. Code: graph before grep or Read — "
         "`./.agent-spec/bin/graphify-cli.py` `context --task \"<task>\"` | `search <word>` | "
@@ -434,7 +436,12 @@ def build_digest():
     out.append("</agent-spec-digest>")
 
     text = "\n".join(out)
-    return text[:MAX_BYTES] + ("" if len(text) <= MAX_BYTES else "\n[truncated]")
+    if len(text) <= MAX_BYTES:
+        return text
+    # Over the cap: cut the variable middle, never the tool guidance and the closing tag, which
+    # are what keep the chat off whole-file reads.
+    tail = "\n[truncated]\n" + "\n".join(out[fixed:])
+    return "\n".join(out[:fixed])[:max(0, MAX_BYTES - len(tail))] + tail
 
 
 def main():

@@ -503,7 +503,19 @@ export const V2_ROUTES: Record<string, unknown> = {
   ],
   "types": ["decision", "constraint", "gotcha", "reference"],
   "index": {"bytes": 8683, "limit": 8000},
-  "active": 2
+  "active": 2,
+  "consolidation": {
+   "state": {"last_run_at": "2026-12-12T17:33:41", "sessions_since": 0},
+   "due": true, "reason": "64 active facts over the cap of 40",
+   "pending": {"staged": 15, "repeated": 8, "rules": 1, "facts": 0},
+   "runs": [{"ts": "2026-12-12T17:33:41", "model": "cursor-agent",
+     "applied": [{"op": "rewrite", "new_id": "20261212-wsl2-wall-clock-skew-24b61e", "replaced": ["20261121-the-wsl2-wall-clock-on-t-b70b2f"], "subject": "WSL2 wall-clock skew"}],
+     "proposed": [{"op": "conflict", "note": "two rag-eval figures disagree"}], "rejected": []}],
+   "footprint": [
+    {"ts": "2026-12-11", "snapshot_bytes": 14200, "active_facts": 67, "db_bytes": 36490000, "doc_chunks": 1914, "total_chunks": 3308},
+    {"ts": "2026-12-12", "snapshot_bytes": 9100, "active_facts": 64, "db_bytes": 23170000, "doc_chunks": 764, "total_chunks": 2084}
+   ]
+  }
  },
  "/api/experiences": {
   "experiences": []
@@ -744,7 +756,10 @@ export const V2_ROUTES: Record<string, unknown> = {
    "automation_runs": 2, "automations_on": 3, "automations_total": 4,
    "autopilot": [{"ts": "2026-11-21T10:00:00Z", "id": "graph", "label": "Graph refresh", "status": "ok", "reason": "clean", "ms": 42, "times": 2}]
   },
-  "pulse": [{"day": "2026-11-21", "requests": 3, "tools": 5, "errors": 0, "guard": 1, "local": 1}],
+  "pulse": [{"day": "2026-11-21", "requests": 3, "tools": 5, "learned": {"days": 7, "added": [{"fact_id": "f-new", "type": "gotcha", "subject": "no Friday migrations"}],
+   "merged": [{"fact_id": "20261212-wsl2-wall-clock-skew-24b61e", "op": "rewrite", "subject": "WSL2 wall-clock skew", "replaced": ["x"]}],
+   "retired": [], "reinforced": [{"fact_id": "f2", "type": "constraint", "subject": "traces imports no enrichment modules", "hits": 7}]},
+  "errors": 0, "guard": 1, "local": 1}],
   "recent": [{"trace_id": "t-1", "session_id": "conv-1", "prompt": "fix bug", "status": "completed", "start": "2026-11-21T10:00:00Z",
               "duration_ms": 1200, "skills": ["agent-spec-implement"], "tools": 3, "errors": 0, "guard": 1, "subagents": 1, "model": "claude", "origin": "ide"}],
   "skills": [{"skill": "agent-spec-implement", "uses": 2, "last": "2026-11-21T10:00:00Z"}],

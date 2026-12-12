@@ -240,11 +240,19 @@ def test_session_end_rotates_the_snapshot_and_stop_does_not():
     """HA-003: rotation is deterministic, so it runs in the hook instead of relying on the
     snapshot skill's last step."""
     home, proj, tpath = project()
-    ran = _stub(proj, "agent-spec-memory.py", "")
+    ran = os.path.join(proj, "agent-spec-memory.py.ran")
+    with open(os.path.join(proj, ".agent-spec", "bin", "agent-spec-memory.py"), "w") as fh:
+        # Appends, because sessionEnd runs it twice: rotate in line, hygiene detached.
+        fh.write("import sys\nopen(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n" % ran)
     run_hook(home, proj, {"hook_event_name": "stop", "conversation_id": SID, "transcript_path": tpath})
-    assert not os.path.exists(ran), "stop must not rotate"
+    time.sleep(0.3)
+    assert not os.path.exists(ran), "stop must not rotate or run hygiene"
     run_hook(home, proj, {"hook_event_name": "sessionEnd", "conversation_id": SID, "transcript_path": tpath})
-    assert open(ran).read() == "rotate"
+    end = time.time() + 5
+    while time.time() < end and len(open(ran).read().splitlines()) < 2:
+        time.sleep(0.05)
+    calls = sorted(open(ran).read().splitlines())
+    assert calls == ["hygiene --log --session %s" % SID, "rotate"], calls
 
 
 def _automation_rows(proj):
