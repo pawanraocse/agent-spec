@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+- **Today proves its three claims side by side.** A new band under the hero shows fewer tokens
+  (the savings model, estimated), grounded answers (every Ask answer's citation check, measured,
+  plus hallucination findings from session reviews) and smarter prompts (chats started with the
+  digest, its size and facts per chat, from `injections.jsonl`). Each card links to its evidence.
+  Ask now logs one row per answer to `.agent-spec/metrics/asks.jsonl` with counts only, never the
+  question or the answer.
+- **Ask shows how an answer is grounded.** Each `[n]` is a chip that scrolls to its source, cited
+  sources are highlighted, and a strip reports how many sources the answer cites and how many
+  citations name a source that was never given (`invalid_cites`). It checks citations, not
+  correctness. A "What the model was given" card lists the sources by kind, the Graphify map and
+  the rule the model answers under. The privacy line no longer says "nothing leaves this machine",
+  which stopped being true once cursor-agent answers.
+- **Fixes.** A cursor-agent timeout now cools Cursor down like any other failure, so later
+  questions do not wait the full 120 s again. Ask reports the answer model's status after the call,
+  so a Cursor failure shows at once. Savings levers whose calls came from Cursor's store, which
+  records no result sizes, say "not sized · N calls" instead of a measured-looking 0.
+
+- **Dashboard numbers agree with their sources.** Hook coverage also counts the rows the hooks
+  recorded from a real Cursor build, since Cursor prunes its own hook logs (this project went from
+  "no hook has fired" to 8 of 12). Learning and Today count only active memory facts; superseded
+  ones are history (136 became 56). Impact uses Today's population (no headless CLI runs), says
+  "newest 150 of 450" instead of "150 requests", and counts every review. The Graph page's
+  "tokens kept out" is now Today's graph lever, not an estimate from the retired `steps` table.
+- **Dashboard UX pass.** Skeletons replace plain "Loading…" text; the status bar serves its
+  cached hook coverage at once and refreshes it in the background instead of re-reading Cursor's
+  logs from the Windows mount every minute; measured figures carry no badge (the status bar says
+  so once) and only estimated or AI-judged ones are tagged; Today stacks two independent columns
+  so no gap opens under "Needs you"; Coach states the weekly-trend rule once and stops repeating
+  the issue title as its link; on a phone, Requests is a list and each request its own screen with
+  a way back.
+- **Ask answers come from Cursor, with Ollama as the fallback.** A new `bin/aspec_platform/llm.py`
+  writes the dashboard's prose (Ask answers and turn explanations). By default it runs
+  `cursor-agent -p --mode ask` from an empty scratch directory, so the agent cannot edit files and
+  fires none of the project's hooks, and the prompt passes through `redact.redact` before it
+  leaves the machine. When Cursor fails (usage limit, not logged in, timeout) the local Ollama
+  answers, the answer is labelled with the model that wrote it and why Cursor was skipped, and
+  Cursor is skipped for ten minutes. `AGENT_SPEC_LLM` now takes `auto` (the default),
+  `cursor[:<model>]`, `ollama:<model>` or `none`. Embeddings stay on Ollama: Cursor has no
+  embedding endpoint.
+- **Ask hands Cursor the Graphify map.** Ask runs `graphify-cli.py context --task "<question>"`
+  and appends the files it selects to the keyword sources (each with one indexed chunk, tagged
+  `graph:match` or `graph:neighbour`), and puts the file map in the prompt. Nothing re-ranks the
+  sources: the answer model decides what is relevant. With no embeddings (`AGENT_SPEC_EMBED=none`)
+  this is the whole retrieval path, keyword search plus the import graph; `rag-eval` measured
+  keyword-only at hit@5 58%, the same as the tuned hybrid.
 - **Dashboard opens on Today.** A new landing page (`/`, `GET /api/today`) answers "what needs
   me, and what did the harness do?" on one screen. *Needs you* ranks items waiting on you
   (risky edits, proposals), then broken things (graph behind HEAD, mesh drift, failing live

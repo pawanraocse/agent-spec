@@ -10,7 +10,7 @@ import { cn, copyText, fmtMs } from "../lib/utils";
 
 type AgentStatus = {
   enabled: boolean; backend: "ollama" | "cursor-agent" | "fake" | null; models: string[];
-  default_model: string | null; endpoint: string | null; hint: string | null;
+  default_model: string | null; model_labels?: Record<string, string>; endpoint: string | null; hint: string | null;
 };
 type ToolChip = { id: string; name: string; status: string; args?: Record<string, unknown> };
 type Turn = {
@@ -75,8 +75,12 @@ export function Console() {
   const s = status.data;
   const running = turns.some((t) => t.state === "running");
 
-  useEffect(() => { if (s?.default_model && !model) setModel(s.default_model); }, [s?.default_model, model]);
-  useEffect(() => { bottom.current?.scrollIntoView({ block: "end" }); }, [turns]);
+  useEffect(() => {
+    if (s?.default_model && (!model || (s.models.length > 0 && !s.models.includes(model)))) {
+      setModel(s.default_model);
+    }
+  }, [s?.default_model, s?.models, model]);
+  useEffect(() => { bottom.current?.scrollIntoView?.({ block: "end" }); }, [turns]);
 
   const patch = (i: number, f: (t: Turn) => Turn) => setTurns((ts) => ts.map((t, j) => (j === i ? f(t) : t)));
 
@@ -86,7 +90,7 @@ export function Console() {
     const idx = turns.length;
     setTurns((ts) => [...ts, { prompt: p, text: "", tools: [], state: "running", started: Date.now() }]);
     setPrompt("");
-    const body = { prompt: p, mode, ...(s.backend === "ollama" && model ? { model } : {}) };
+    const body = { prompt: p, mode, ...(model ? { model } : {}) };
     const path = chatId ? `/api/agent/sessions/${encodeURIComponent(chatId)}/messages` : "/api/agent/sessions";
     type Launch = { ok?: boolean; job_id?: string; error?: string; hint?: string };
     const r: Launch = await apiPost<Launch>(path, body).catch((e): Launch => ({ ok: false, error: String(e) }));
@@ -153,10 +157,10 @@ export function Console() {
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <Badge tone={s?.enabled ? "success" : "warning"}><Cpu size={11} />{backendLabel}</Badge>
-          {s?.backend === "ollama" && (
+          {(s?.models?.length ?? 0) > 0 && (
             <select aria-label="Model" value={model} onChange={(e) => setModel(e.target.value)}
-                    className="h-7 rounded border border-border bg-card px-2 text-xs" disabled={running}>
-              {s.models.map((m) => <option key={m} value={m}>{m}</option>)}
+                    className="h-7 max-w-[240px] rounded border border-border bg-card px-2 text-xs" disabled={running}>
+              {s!.models.map((m) => <option key={m} value={m}>{s?.model_labels?.[m] ?? m}</option>)}
             </select>
           )}
           <select aria-label="Mode" value={mode} onChange={(e) => setMode(e.target.value as "ask" | "plan")}
@@ -169,7 +173,31 @@ export function Console() {
       </div>
 
       {s && !s.enabled && (
-        <Card className="border-warning/40 p-4 text-xs text-warning">{s.hint}</Card>
+        <Card className="border-warning/40 p-4 text-xs space-y-3" data-figure-exempt>
+          <div className="font-medium text-warning">
+            {s.backend ? "Agent Console is turned off (AGENT_SPEC_CONSOLE=0)." : "No agent backend detected — set up Cursor CLI or local Ollama:"}
+          </div>
+          {!s.backend && (
+            <div className="grid gap-3 md:grid-cols-2 text-muted-foreground">
+              <div className="space-y-1.5 rounded border border-border bg-background/60 p-3">
+                <div className="font-medium text-foreground">Option 1 — Cursor CLI (<code>cursor-agent</code>)</div>
+                <ol className="list-decimal space-y-1 pl-4">
+                  <li>Install: <code className="select-all">curl https://cursor.com/install -fsS | bash</code></li>
+                  <li>Sign in: <code className="select-all">cursor-agent login</code></li>
+                  <li>Verify: <code className="select-all">cursor-agent --version</code>, then restart <code>agent-spec-platform.py serve</code> if needed.</li>
+                </ol>
+              </div>
+              <div className="space-y-1.5 rounded border border-border bg-background/60 p-3">
+                <div className="font-medium text-foreground">Option 2 — Local Ollama (offline, free)</div>
+                <ol className="list-decimal space-y-1 pl-4">
+                  <li>Install &amp; start Ollama (<code>brew install --cask ollama</code> / <code>ollama serve</code>).</li>
+                  <li>Pull a chat model: <code className="select-all">ollama pull qwen2.5-coder:7b</code> (or <code>qwen3:4b</code>).</li>
+                  <li>Refresh this page — the Console detects <code>127.0.0.1:11434</code> automatically.</li>
+                </ol>
+              </div>
+            </div>
+          )}
+        </Card>
       )}
 
       {turns.length > 0 && <div className="flex flex-wrap gap-1.5" aria-label="Prompt templates">
@@ -201,11 +229,11 @@ export function Console() {
             <div className="grid w-full gap-2 sm:grid-cols-2 lg:grid-cols-3" aria-label="Prompt templates">
               {TEMPLATES.map((t) => (
                 <button key={t.label} type="button" disabled={running || !s?.enabled} onClick={() => setPrompt(t.prompt)}
-                  className="group rounded-lg border border-border bg-card p-3 text-left transition-all hover:-translate-y-0.5 hover:border-primary/60 hover:shadow-md disabled:pointer-events-none disabled:opacity-50">
+                  className="group flex flex-col justify-start rounded-lg border border-border bg-card p-3 text-left transition-all hover:-translate-y-0.5 motion-reduce:hover:translate-y-0 hover:border-primary/60 hover:shadow-md disabled:pointer-events-none disabled:opacity-50">
                   <span className="flex items-center gap-2 text-sm font-medium">
                     <t.icon size={14} className="text-primary" aria-hidden />{t.label}
                   </span>
-                  <span className="mt-1 line-clamp-2 block text-[11px] text-muted-foreground group-hover:text-foreground/80">{t.prompt}</span>
+                  <span className="mt-1 line-clamp-2 text-[11px] text-muted-foreground group-hover:text-foreground/80">{t.prompt}</span>
                 </button>
               ))}
             </div>

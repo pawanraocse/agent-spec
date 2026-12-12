@@ -326,6 +326,11 @@ class LearningTest(unittest.TestCase):
         self.assertEqual((r["before_sessions"], r["before_findings"], r["after_sessions"], r["after_findings"]), (2, 3, 2, 0))
         self.assertEqual((r["before_rate"], r["after_rate"], r["verdict"]), (1.5, 0.0, "fewer"))
         self.assertEqual(observe.learning(self.project)["unlinked"], 1)
+        # A superseded fact is history: neither counted nor reported as unlinked.
+        with open(os.path.join(self.project, ".agent-spec", "memory", "facts", "f3.md"), "w") as fh:
+            fh.write("---\nid: f3\ntype: gotcha\nsubject: old\ncreated: 2026-10-01\nstatus: superseded\n---\nx\n")
+        learn = observe.learning(self.project)
+        self.assertEqual((learn["unlinked"], learn["facts_total"]), (1, 2))
 
     def test_coach_issues_rank_and_fix_prompt(self):
         out = observe.coach_issues(self.project)
@@ -483,6 +488,39 @@ class RequestApiTest(ApiCase):
         self.assertIn('"id":"late"', body)
         self.assertNotIn('"id":"e1"', body, "rows before the offset are not replayed")
         self.assertIn("id: %d" % os.path.getsize(self.events), body)
+
+    def test_dedupes_live_and_backfilled_tool_use_id(self):
+        rows = [
+            {"id": "p1", "ts": "2026-12-05T04:04:40.692Z", "event": "beforeSubmitPrompt",
+             "conversation_id": "c-dup", "generation_id": "g-dup", "prompt": "hi"},
+            {"id": "live1", "ts": "2026-12-05T04:04:44.122Z", "event": "postToolUse",
+             "conversation_id": "c-dup", "generation_id": "g-dup", "tool_name": "Read",
+             "tool_use_id": "tu-dup-1", "target": "file_path=x.py", "file_bytes": 1000, "read_chars": 200},
+            {"id": "bf1", "ts": "2026-12-05T04:04:44.000Z", "event": "postToolUse",
+             "conversation_id": "c-dup", "generation_id": "g-dup", "tool_name": "Read",
+             "tool_use_id": "tu-dup-1", "target": "file_path=x.py", "source": "hook_log"},
+        ]
+        tr, sp = traces.build_from_events(rows)
+        tool_spans = [s for s in sp if s["kind"] == "tool"]
+        self.assertEqual(len(tool_spans), 1)
+        self.assertEqual(tr[0]["tool_count"], 1)
+        self.assertEqual(tool_spans[0]["attributes"]["read_chars"], 200)
+
+    def test_clean_prompt_and_dedup_display_traces(self):
+        raw_notif = "<system_notification>\nThe following task has finished.\ntitle: Run pytest\n</system_notification>\n"
+        self.assertEqual(traces.clean_prompt(raw_notif), "Task notification: Run pytest")
+        self.assertEqual(traces.clean_prompt(raw_notif + "Check results"), "Check results")
+
+        rows = [
+            {"trace_id": "g1", "session_id": "s1", "source": "hook", "prompt": "fix bug"},
+            {"trace_id": "cs:s1:1", "session_id": "s1", "source": "cursor_store", "prompt": "fix bug"},
+            {"trace_id": "cs:s1:2", "session_id": "s1", "source": "cursor_store", "prompt": raw_notif},
+        ]
+        deduped = traces.dedup_display_traces(rows)
+        self.assertEqual([r["trace_id"] for r in deduped], ["g1", "cs:s1:2"])
+        self.assertEqual(deduped[1]["prompt"], "Task notification: Run pytest")
+        # Source-filtered views keep cursor_store rows intact
+        self.assertEqual(len(traces.dedup_display_traces(rows, skip_when_source_filtered=True)), 3)
 
 
 if __name__ == "__main__":

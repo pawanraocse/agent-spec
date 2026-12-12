@@ -42,6 +42,27 @@ class TodayApi(ApiCase):
         self.assertEqual(len(d["pulse"]), mission.PULSE_DAYS)
         self.assertEqual(set(d["counts"]), set(mission.LEVELS))
 
+    def test_proof_counts_citation_checks_and_injections(self):
+        d = os.path.join(self.project, ".agent-spec", "metrics")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "asks.jsonl"), "w") as fh:
+            for row in ({"cited": 2, "invalid": 0, "graph_files": 3}, {"cited": 1, "invalid": 1, "graph_files": 0},
+                        {"cited": 0, "invalid": 0, "graph_files": 0}):
+                fh.write(json.dumps(row) + "\n")
+            fh.write("not json\n")
+        with open(os.path.join(d, "injections.jsonl"), "w") as fh:
+            fh.write(json.dumps({"conversation_id": "c1", "digest_bytes": 2000, "facts": ["a", "b"]}) + "\n")
+            fh.write(json.dumps({"conversation_id": "c2", "digest_bytes": 2400, "facts": ["a"]}) + "\n")
+        p = self.get_json("/api/today")["proof"]
+        self.assertEqual(p["grounding"]["answers"], 3)
+        self.assertEqual(p["grounding"]["resolved"], 1, "only an answer with citations and none invented counts")
+        self.assertEqual(p["grounding"]["invented"], 1)
+        self.assertEqual(p["grounding"]["uncited"], 1)
+        self.assertEqual(p["prompt"]["chats"], 2)
+        self.assertEqual(p["prompt"]["digest_tokens"], 550)
+        self.assertEqual(p["prompt"]["facts_per_chat"], 1.5)
+        self.assertEqual(p["prompt"]["graph_answers"], 1)
+
     def test_unreviewed_chat_is_a_session_review_skill(self):
         ts = now_iso()
         write_events(self.project, chat("c1", "g1", "why does login fail", ts) + chat("c1", "g2", "and the fix?", ts))

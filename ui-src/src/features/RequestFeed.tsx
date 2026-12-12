@@ -2,7 +2,7 @@ import { Bot, ShieldAlert, Wrench, AlertTriangle, Search } from "lucide-react";
 import { harnessOff, originLabel, type Filters, type RequestList, type Trace } from "../api/traces";
 import { Num } from "../components/Num";
 import { Badge } from "../components/ui/badge";
-import { cn, fmtMs, relTime } from "../lib/utils";
+import { cn, fmtMs, relTime, pl } from "../lib/utils";
 import { statusTone } from "./kinds";
 
 const SOURCE_LABEL: Record<string, string> = { hook: "Live hook", cursor_store: "Cursor store", run: "Workflow", demo_seed: "Demo" };
@@ -49,12 +49,12 @@ export function RequestFeed({ data, loading, filters, setFilters, selected, onSe
           {facets?.cli_runs ? (
             <label className="inline-flex h-7 items-center gap-1.5 text-xs text-muted-foreground" title="Chats run through cursor-agent (scripts, probes). They never appear in Cursor's chat list.">
               <input type="checkbox" checked={filters.origin === "all"} onChange={(e) => setFilters({ ...filters, origin: e.target.checked ? "all" : undefined })} />
-              Show CLI runs (<Num p="measured">{facets.cli_runs}</Num>)
+              <span>Show CLI runs (<Num p="measured">{facets.cli_runs}</Num>)</span>
             </label>
           ) : null}
         </div>
         <p className="text-[11px] text-muted-foreground">
-          {loading ? "Loading…" : <><Num p="measured">{data?.total ?? 0}</Num> requests</>}
+          {loading ? "Loading…" : <><Num p="measured">{data?.total ?? 0}</Num> {pl(data?.total ?? 0, "request")}</>}
         </p>
       </div>
       <ul className="scrollbar-thin min-h-0 flex-1 overflow-auto">

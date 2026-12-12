@@ -27,12 +27,13 @@ import math
 import os
 import re
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import common, ollama, redact
+from . import common, llm, ollama, redact
 
 # ---- configuration --------------------------------------------------------------------------
 
@@ -445,18 +446,10 @@ def _loopback(url: str) -> bool:
 
 
 def _post_json(url: str, body: dict, timeout: float) -> dict:
-    if not ollama.allowed(url):
-        raise EmbedError("refusing non-loopback model endpoint %s (set AGENT_SPEC_ALLOW_REMOTE_MODELS=1 to allow)" % url)
-    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
-                                 headers={"Content-Type": "application/json"}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — URL checked above
-            data = json.loads(resp.read().decode("utf-8"))
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise EmbedError("%s: %s" % (url, exc)) from exc
-    if not isinstance(data, dict):
-        raise EmbedError("%s: expected a JSON object, got %s" % (url, type(data).__name__))
-    return data
+        return ollama.chat_json(url, body, timeout=timeout)
+    except ollama.OllamaError as exc:
+        raise EmbedError(str(exc)) from exc
 
 
 class OllamaEmbedder:
@@ -746,6 +739,69 @@ def related_files(project: str, paths: list, limit: int = 8) -> list:
     return list(out.values())[:limit]
 
 
+GRAPHIFY_CLI = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "graphify-cli.py"))
+_GRAPH_FILE = re.compile(r"^  (\S+)\s*$")
+_GRAPH_ROLE = re.compile(r"^      (match|neighbour)\b.*dependents=(\d+)")
+
+
+def graph_context(project: str, question: str, budget: int = 6) -> list:
+    """Files Graphify's `context --task` selects for the question: [{path, role, dependents}].
+
+    The graph's own selection, passed to the answer model as it is; nothing here re-ranks it.
+    Empty when the project has no graph or the CLI fails (Ask still has the keyword hits).
+    """
+    if not os.path.isfile(os.path.join(common.agent_spec_dir(project), "graph", "knowledge-graph.json")):
+        return []
+    try:
+        out = subprocess.run([sys.executable, GRAPHIFY_CLI, "context", "--task", question, "--budget", str(budget)],
+                             cwd=project, capture_output=True, text=True, timeout=10).stdout
+    except (subprocess.SubprocessError, OSError):
+        return []
+    files, path = [], None
+    for line in out.splitlines():
+        m = _GRAPH_FILE.match(line)
+        if m:
+            path = m.group(1)
+            continue
+        r = _GRAPH_ROLE.match(line)
+        if r and path:
+            files.append({"path": path, "role": r.group(1), "dependents": int(r.group(2))})
+            path = None
+    return files[:budget]
+
+
+def _graph_hits(conn, question: str, graph: list, have: set) -> list:
+    """For each Graphify file not already among the hits, one indexed chunk the answer model can
+    read and cite: the file's keyword match for the question, else its first chunk (Graphify may
+    pick a file by its path, whose text never repeats the question's words)."""
+    added = []
+    for g in graph:
+        if g["path"] in have:
+            continue
+        found = [h for h in search(conn, question, {"path": g["path"]}, 1, embedder=None)["hits"]
+                 if h["source"] == g["path"]]
+        if found:
+            hit = found[0]
+        else:
+            row = conn.execute("SELECT * FROM chunks WHERE source = ? ORDER BY start_line LIMIT 1",
+                               (g["path"],)).fetchone()
+            if not row:
+                continue
+            hit = _row(row, snippet=(row["body"] or "")[:240], rrf=0.0)
+        added.append(dict(hit, matched_by=["graph:" + g["role"]]))
+        have.add(g["path"])
+    return added
+
+
+def _graph_block(graph: list) -> str:
+    if not graph:
+        return ""
+    lines = ["Project map from the Graphify import graph (files it selects for this question; "
+             "'match' names the question's terms, 'neighbour' is one import edge away):"]
+    lines += ["- %s (%s, %d dependents)" % (g["path"], g["role"], g["dependents"]) for g in graph]
+    return "\n".join(lines)
+
+
 # ---- ask: retrieval + citations, answer from a model only when one is configured -----------
 
 ASK_SYSTEM = (
@@ -776,31 +832,53 @@ def cursor_prompt(question: str, hits: list) -> str:
 
 
 def get_llm():
-    spec = (os.environ.get("AGENT_SPEC_LLM") or "").strip()
-    provider, _, model = spec.partition(":")
+    """(provider, model) when AGENT_SPEC_LLM pins a local Ollama model, else None (kept for callers)."""
+    provider, model = llm.spec()
     return (provider, model) if provider == "ollama" and model else None
 
 
 def ask(conn, project: str, question: str, filters: dict | None = None, limit: int = 8) -> dict:
+    """Retrieve and cite; a model writes the answer when one is reachable (see llm.py: Cursor first)."""
     result = search(conn, question, filters, limit)
-    hits = result["hits"]
+    kinds = (filters or {}).get("kinds") or []
+    # Graphify's file selection rides along with the keyword hits (appended, never re-ranked) so
+    # the answer model sees the code the import graph points at; the model judges relevance.
+    graph = graph_context(project, question) if (not kinds or "code" in kinds) else []
+    hits = result["hits"] + _graph_hits(conn, question, graph, {h["source"] for h in result["hits"]})
     code_paths = [h["source"] for h in hits if h["kind"] == "code"][:3]
-    out = dict(result, related=related_files(project, code_paths), cursor_prompt=cursor_prompt(question, hits),
-               answer=None)
-    llm = get_llm()
-    if llm and hits:
-        _, model = llm
+    out = dict(result, hits=hits, graph=graph, related=related_files(project, code_paths),
+               cursor_prompt=cursor_prompt(question, hits), answer=None)
+    if hits and llm.spec()[0] != "none":
+        prompt = "Question: %s\n\n%s\n\nSources:\n%s" % (question, _graph_block(graph), _sources_block(conn, hits))
         try:
-            data = _post_json(ollama_url() + "/api/chat", {
-                "model": model, "stream": False, "options": {"temperature": 0},
-                "messages": [{"role": "system", "content": ASK_SYSTEM},
-                             {"role": "user", "content": "Question: %s\n\nSources:\n%s" % (question, _sources_block(conn, hits))}]},
-                timeout=180)
-            text = re.sub(r"<think>.*?</think>", "", (data.get("message") or {}).get("content") or "", flags=re.S).strip()
-            if text:
-                cited = sorted({int(n) for n in re.findall(r"\[(\d+)\]", text) if 0 < int(n) <= len(hits)})
-                out["answer"] = {"text": text, "model": "ollama:" + model, "provenance": "ai_judged",
-                                 "cited": cited, "uncited": not cited}
-        except EmbedError as exc:
+            res = llm.complete(ASK_SYSTEM, prompt)
+        except llm.LLMError as exc:
             out["warnings"] = out["warnings"] + ["answer model unavailable: %s" % exc]
+        else:
+            text = res["text"]
+            refs = {int(n) for n in re.findall(r"\[(\d+)\]", text)}
+            cited = sorted(n for n in refs if 0 < n <= len(hits))
+            # A citation to a source that was never given is a fabricated reference: a measured
+            # fact the page shows next to the answer, not a judgement of the answer.
+            out["answer"] = {"text": text, "model": res["model"], "provenance": "ai_judged",
+                             "cited": cited, "uncited": not cited, "fallback_from": res["fallback_from"],
+                             "invalid_cites": sorted(n for n in refs if not 0 < n <= len(hits))}
+        _log_answer(project, out["answer"], len(hits), len(graph))
+    # After the call: a failed Cursor attempt marks it down, and the page's model line says so.
+    out["answer_model"] = llm.status()
     return out
+
+
+def _log_answer(project: str, answer: dict, sources: int, graph_files: int) -> None:
+    """One row per model answer in metrics/asks.jsonl: the citation check and what the prompt carried.
+    Counts only, never the question or the answer; Today's proof panel reads it. Best effort."""
+    row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "model": answer["model"],
+           "fallback": bool(answer.get("fallback_from")), "sources": sources, "graph_files": graph_files,
+           "cited": len(answer["cited"]), "invalid": len(answer["invalid_cites"])}
+    try:
+        path = os.path.join(common.agent_spec_dir(project), "metrics", "asks.jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except OSError:
+        pass

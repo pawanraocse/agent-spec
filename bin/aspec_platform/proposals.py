@@ -173,11 +173,13 @@ def decide(project: str, kind: str, item_id: str, decision: str) -> dict:
         if decision == "approve":
             row = item["_row"]
             cli = _bin(project, "agent-spec-memory.py")
-            argv = [sys.executable, cli, "add", "--type", str(row.get("type")), "--subject", str(row.get("subject"))]
+            if not cli:
+                raise ValueError("agent-spec-memory.py not found in workspace")
+            argv = [sys.executable, cli, "add", "--type", str(row.get("type") or ""), "--subject", str(row.get("subject") or "")]
             for key in ("source", "addresses"):
                 if row.get(key):
                     argv += ["--" + key, str(row[key])]
-            argv += ["--provenance", "proposal %s" % item_id, str(row.get("text"))]
+            argv += ["--provenance", "proposal %s" % item_id, "--", str(row.get("text") or "")]
             res = subprocess.run(argv, cwd=project, capture_output=True, text=True, timeout=30)
             if res.returncode != 0:
                 raise ValueError("memory add refused it: %s" % (res.stderr or res.stdout).strip()[:300])

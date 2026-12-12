@@ -90,6 +90,25 @@ class HookLogsTest(unittest.TestCase):
         self.assertIn("/agent-spec-hook-probe", cov["hints"]["afterFileEdit"])
         self.assertEqual(hook_logs.coverage(self.entries, self.tmp)["registered"], 0)  # no hooks.json
 
+    def test_coverage_counts_events_recorded_from_a_real_cursor_build(self):
+        # Cursor prunes old hook logs; rows the hooks wrote still prove the event fired. Rows from
+        # the local Ollama stand-in never count as Cursor.
+        proj = tempfile.mkdtemp()
+        os.makedirs(os.path.join(proj, ".cursor"))
+        os.makedirs(os.path.join(proj, ".agent-spec", "metrics"))
+        with open(os.path.join(proj, ".cursor", "hooks.json"), "w") as fh:
+            json.dump({"version": 1, "hooks": {e: [] for e in ("stop", "postToolUse", "afterFileEdit", "preCompact")}}, fh)
+        rows = [{"event": "postToolUse", "cursor_version": "3.30.14"},
+                {"event": "afterFileEdit", "cursor_version": "ollama-agent/1.0"},
+                {"event": "preCompact", "cursor_version": "2026.11.15-ollama+bare"},
+                {"event": "afterFileEdit"}]
+        with open(os.path.join(proj, ".agent-spec", "metrics", "events.jsonl"), "w") as fh:
+            fh.write("\n".join(json.dumps(r) for r in rows) + "\nnot json\n")
+        cov = hook_logs.coverage([], proj)
+        self.assertEqual((cov["registered"], cov["fired"]), (4, 1))
+        self.assertEqual(cov["from_records"], ["postToolUse"])
+        self.assertEqual(cov["missing"], ["afterFileEdit", "preCompact", "stop"])
+
     def test_a_failure_stays_current_until_the_same_event_succeeds(self):
         # Cursor 3.30.8: sessionEnd on window_close cannot start, while every other hook works.
         later = "".join([
@@ -168,6 +187,23 @@ class HookLogsTest(unittest.TestCase):
         with open(events, encoding="utf-8") as fh:
             rows = [json.loads(line) for line in fh]
         self.assertEqual(sorted(r["tool_use_id"] for r in rows), ["tu-1", "tu-2"])
+
+    def test_backfill_skips_live_read_with_read_chars(self):
+        hook = hook_logs.load_hook(PROJECT, REPO_DIR)
+        cmd = "python3 .cursor/hooks/agent-spec-cursor-event.py"
+        p = payload("postToolUse", "g-read", tool_name="Read", tool_use_id="tu-r1",
+                    tool_input={"file_path": "/home/dev/app/x.py"}, tool_output="abc", duration=5)
+        log = os.path.join(self.tmp, "read.log")
+        with open(log, "w", encoding="utf-8") as fh:
+            fh.write(block("2026-11-13T11:00:00", "postToolUse", cmd, 0, p))
+        entries = hook_logs.harvest(PROJECT, files=[log])
+        events = os.path.join(self.tmp, "metrics", "events-read.jsonl")
+        os.makedirs(os.path.dirname(events), exist_ok=True)
+        live = hook.handle_event(json.dumps(p), "postToolUse", now=1794567600.122)
+        live["read_chars"] = 3
+        with open(events, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(live) + "\n")
+        self.assertEqual(hook_logs.backfill(entries, events, hook), 0)
 
     def test_backfill_writes_one_row_per_step_and_is_idempotent(self):
         events = os.path.join(self.tmp, "metrics", "events.jsonl")

@@ -7,6 +7,8 @@ import { IndexHealth } from "../pages/IndexHealth";
 import { Risk } from "../pages/Risk";
 import { Proposals } from "../pages/Proposals";
 import { Repos } from "../pages/Repos";
+import { Showcase } from "../pages/Showcase";
+import { Today } from "../pages/Today";
 import { SkillEffectiveness } from "../features/SkillEffectiveness";
 import { Coach } from "../pages/Coach";
 import { Governance } from "../pages/Governance";
@@ -17,6 +19,10 @@ import { Learning } from "../pages/Learning";
 import { Live } from "../pages/Live";
 import { Ask } from "../pages/Ask";
 import { Impact } from "../features/Impact";
+import { ContextExplorer } from "../features/ContextExplorer";
+import { GraphIndexOverview } from "../features/GraphIndexOverview";
+import type { SessionContextData } from "../api/traces";
+import type { GraphOverview } from "../features/graphTypes";
 import { fixtureFetch } from "./fixtures";
 import { V2_ROUTES } from "./fixtures-v2";
 import { SessionCompare, type CompareResult } from "../features/SessionCompare";
@@ -191,12 +197,14 @@ describe("page-level honesty (DV-005)", () => {
   const settle = () => new Promise((r) => setTimeout(r, 50));
   // [name, path, element, route pattern, tab buttons to visit after the default view]
   const v2: [string, string, React.ReactNode, string | undefined, RegExp[]][] = [
+    ["Today", "/", <Today />, undefined, []],
+    ["Impact", "/impact", <Showcase />, undefined, []],
     ["Sessions", "/sessions", <Sessions />, undefined, []],
-    ["Session detail", "/sessions/conv-1", <SessionDetail />, "/sessions/:id", [/^Savings$/, /Compare$/]],
+    ["Session detail", "/sessions/conv-1", <SessionDetail />, "/sessions/:id", [/^Timeline & turns$/, /^Savings$/, /compare$/i]],
     ["Runs", "/runs", <Runs />, undefined, []],
     ["Run detail", "/runs/req-1", <RunDetail />, "/runs/:id", [/^Subagent health$/]],
-    ["Memory", "/memory", <Knowledge />, undefined, [/^Bounded Memory/, /^Flywheel Experiences/]],
-    ["Health", "/health", <Governance />, undefined, [/^Caught by Harness/, /^Guard Log/, /^Doctor Health/, /^Backlog/]],
+    ["Memory", "/memory", <Knowledge />, undefined, [/^Facts/, /^Experiences/]],
+    ["Health", "/health", <Governance />, undefined, [/^Caught by the harness/, /^Guard log/, /^Doctor/, /^Backlog/]],
   ];
   for (const [name, path, el, route, tabs] of v2) {
     it(`${name}: every figure carries provenance, on every tab`, async () => {
@@ -223,5 +231,24 @@ describe("page-level honesty (DV-005)", () => {
     expect(unlabelledFigures(container)).toEqual([]);
     expect(container.querySelectorAll('[data-provenance="ai_judged"]').length).toBeGreaterThan(0);
     expect(container.textContent).toContain("verification");
+  });
+
+  it("Graphify index overview carries provenance on every figure (DV-005)", () => {
+    const graph = V2_ROUTES["/api/graph"] as GraphOverview;
+    const { container } = render(
+      <GraphIndexOverview data={graph} rebuilding={false} onRebuild={() => {}} onInspectFile={() => {}} />,
+    );
+    expect(unlabelledFigures(container)).toEqual([]);
+  });
+
+  it("Context Explorer labels every figure and marks chars_div_4 segments estimated (DV-005)", () => {
+    const ctx = V2_ROUTES["/api/sessions/conv-1/context"] as SessionContextData;
+    const { container } = render(
+      <MemoryRouter>
+        <ContextExplorer data={ctx} />
+      </MemoryRouter>,
+    );
+    expect(unlabelledFigures(container)).toEqual([]);
+    expect(container.querySelectorAll('[data-provenance="estimated"]').length).toBeGreaterThan(0);
   });
 });

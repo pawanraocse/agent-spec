@@ -17,6 +17,7 @@ import time
 import uuid
 
 READ_CAP = 20000
+MAX_STDIN = 1 << 20
 # Optional hard cap: AGENT_SPEC_READ_HARD_CAP_KB=N denies every rangeless Read of N KB or
 # more, with no retry-as-is bypass. Unset (default) keeps the one-nudge behaviour.
 HARD_CAP_ENV = "AGENT_SPEC_READ_HARD_CAP_KB"
@@ -218,7 +219,7 @@ PATH_KEYS = frozenset((
     "path", "paths", "file_path", "filepath", "filename", "file", "files", "target_file",
     "target_directory", "target_notebook", "notebook_path", "directory", "dir", "glob",
     "glob_pattern", "include", "cwd", "working_directory", "relative_workspace_path",
-    "old_path", "new_path", "source", "destination", "src", "dst",
+    "old_path", "new_path", "source", "destination", "src", "dst", "patch", "uri",
 ))
 COMMAND_KEYS = frozenset(("command", "cmd", "script"))
 ARG_KEYS = ("tool_input", "arguments", "input")
@@ -232,15 +233,17 @@ def _name_rule(base):
     wild = "*" in base or "?" in base
     if base == ".env" or base.startswith(".env.") or (wild and base.startswith(".env")):
         return "env-file"
-    if base.startswith(("id_rsa", "id_ed25519")):
+    if base.startswith(("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa")):
         return "ssh-private-key"
-    if base.endswith(".pem"):
-        return "pem-file"
+    if base.endswith((".pem", ".p12", ".pfx", ".keystore")):
+        return "pem-file" if base.endswith(".pem") else "key-file"
     if base.endswith(".key"):
         return "key-file"
+    if base in (".npmrc", ".pypirc", ".netrc"):
+        return "credentials-file"
     if base == "credentials" or base.startswith("credentials.") or (wild and base.startswith("credentials")):
         return "credentials-file"
-    if base.startswith("secrets.") or (wild and base.startswith("secrets")):
+    if base.startswith("secrets.") or ("secret" in base and base.endswith(".json")) or (wild and base.startswith("secrets")):
         return "secrets-file"
     return None
 
@@ -580,7 +583,7 @@ def risk_gate(tool, args, session_id):
 
 def main():
     try:
-        raw = sys.stdin.buffer.read().decode("utf-8", "replace")
+        raw = sys.stdin.buffer.read(MAX_STDIN).decode("utf-8", "replace")
     except Exception:
         raw = ""
     try:

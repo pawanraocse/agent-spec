@@ -64,6 +64,18 @@ class DbTest(unittest.TestCase):
             db.schema_version = real
         self.assertTrue(REQUIRED_TABLES <= self.tables(a))
 
+    def test_migrate_v1_to_latest_preserves_existing_steps(self):
+        conn = db.connect(self.path)
+        with open(os.path.join(REPO_DIR, "bin", "aspec_platform", db.MIGRATIONS[0]), encoding="utf-8") as fh:
+            conn.executescript(fh.read())
+        conn.execute("PRAGMA user_version = 1")
+        conn.execute("INSERT INTO requests (request_id, source, status) VALUES ('r1', 'ide', 'success')")
+        conn.execute("INSERT INTO steps (step_id, request_id, ordinal, kind, name) VALUES ('s1', 'r1', 0, 'tool', 'Read')")
+        conn.commit()
+        self.assertEqual(db.migrate(conn), db.SCHEMA_VERSION)
+        self.assertEqual(conn.execute("SELECT request_id FROM steps WHERE step_id='s1'").fetchone()[0], "r1")
+        self.assertEqual(conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+
     def test_newer_database_is_refused(self):
         conn = db.connect(self.path)
         db.migrate(conn)

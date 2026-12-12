@@ -24,7 +24,7 @@ AGENT = os.path.join(REPO, "bin", "agent-spec-ollama-agent.py")
 FAKE_CLI = os.path.join(TESTS, "fixtures", "fake_cursor_agent.py")
 ENV_KEYS = ("AGENT_SPEC_OLLAMA_URL", "AGENT_SPEC_EMBED", "AGENT_SPEC_LLM", "AGENT_SPEC_CONSOLE",
             "AGENT_SPEC_FAKE_CURSOR_AGENT", "AGENT_SPEC_AGENT_BACKEND", "AGENT_SPEC_ALLOW_REMOTE_MODELS",
-            "AGENT_SPEC_OLLAMA_MODEL")
+            "AGENT_SPEC_OLLAMA_MODEL", "AGENT_SPEC_CURSOR_CLI")
 
 
 class FakeOllama:
@@ -83,6 +83,7 @@ class EnvCase(unittest.TestCase):
         self._saved = {k: os.environ.get(k) for k in ENV_KEYS}
         for k in ENV_KEYS:
             os.environ.pop(k, None)
+        os.environ["AGENT_SPEC_CURSOR_CLI"] = ""  # no real cursor-agent answers in tests
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.addCleanup(self._restore)
@@ -340,6 +341,12 @@ class ConsoleApiTest(ApiCase):
         self.assertTrue(s["enabled"])
         self.assertEqual(s["backend"], "fake")
 
+    def test_cursor_agent_enabled_by_default_without_env_flag(self):
+        os.environ.pop("AGENT_SPEC_CONSOLE", None)
+        s = self.get_json("/api/agent/status")
+        self.assertTrue(s["enabled"])
+        self.assertEqual(s["backend"], "fake")
+
     def test_session_streams_to_done(self):
         status, body = self._post("/api/agent/sessions", {"prompt": "hello", "mode": "ask"})
         self.assertEqual(status, 200, body)
@@ -489,8 +496,8 @@ class FirstServeTest(EnvCase):
         conn = db.connect(path)
         conn.execute("CREATE TABLE unrelated (x)")   # a database another tool created first
         conn.close()
-        with self.assertRaises(Exception):
-            showcase.overview(project, db.connect(path, readonly=True))
+        # Impact no longer reads the retired steps table, so it answers before the migration too.
+        self.assertEqual(showcase.overview(project, db.connect(path, readonly=True))["requests"], 0)
         serve.ensure_db(project)
         out = showcase.overview(project, db.connect(path, readonly=True))
         self.assertEqual(out["requests"], 0)

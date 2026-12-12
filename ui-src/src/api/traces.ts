@@ -118,6 +118,8 @@ export interface RequestDetail {
 /** What the harness changed in one request, against plain Cursor (impact.py). */
 export interface Impact {
   error?: string;
+  /** False for requests read from Cursor's local store: tool calls are listed, output sizes are not. */
+  sizes_recorded?: boolean;
   bytes_per_token: number;
   median_file_bytes: number | null;
   tools: { graph: number; memory: number; search: number; read_whole: number; read_ranged: number; shell: number;
@@ -127,7 +129,22 @@ export interface Impact {
   /** pass: null = the rule did not apply to this request (left out of the score). */
   rules: { rule: string; pass: boolean | null; detail: string }[];
   memory: { facts: { fact_id: string; type: string; subject: string; updated?: string }[]; digest_bytes: number | null; recorded?: boolean; provenance: "measured" };
-  harness: { tokens: Partial<Record<"rules" | "skills" | "subagents", number>>; total: number | null; provenance: "measured" | null };
+  harness: {
+    tokens: Partial<Record<"rules" | "skills" | "subagents", number>>;
+    total: number | null;
+    breakdown?: {
+      categories: {
+        rules?: { total: number; agent_spec: number; other_workspace: number; cursor_builtin: number };
+        skills?: { total: number; agent_spec: number; other_installed: number; cursor_builtin: number; agent_spec_count: number; other_count: number; invoked_body: number };
+        subagents?: { total: number; agent_spec: number; other_workspace: number; cursor_builtin: number; agent_spec_count: number; other_count: number };
+      };
+      agent_spec_total: number;
+      other_total: number;
+      cursor_total: number;
+      provenance: "estimated";
+    } | null;
+    provenance: "measured" | null;
+  };
   graph_queries: { name: string; target?: string; bytes: number | null; avoided: number }[];
   whole_reads: { target?: string; file_bytes: number | null }[];
 }
@@ -288,6 +305,109 @@ export function useRequest(id: string | null) {
     enabled: !!id,
     queryFn: () => apiGet<RequestDetail>(`/api/requests/${encodeURIComponent(id!)}`),
   });
+}
+
+export interface TurnDiagnosis {
+  top_offenders: { label: string; kind: string; tokens: number }[];
+  result_share_pct: number;
+  resend_multiplier: number;
+  bloat_flags: string[];
+  recommendations: string[];
+  debug_prompt: string;
+}
+
+export interface ContextTreeNode {
+  id: string;
+  kind: string;
+  label: string;
+  tokens: number;
+  chars?: number;
+  turn?: number;
+  preview?: string;
+  tool_name?: string;
+  estimator?: string;
+  prompt_tokens?: number;
+  assistant_tokens?: number;
+  tool_call_tokens?: number;
+  tool_result_tokens?: number;
+  item_count?: number;
+  truncated_children?: number;
+  bloat?: string[];
+  diagnosis?: TurnDiagnosis;
+  children?: ContextTreeNode[];
+}
+
+export interface ContextCategoryNode {
+  id: string;
+  label: string;
+  description: string;
+  fixed: boolean;
+  tokens: number;
+  chars: number;
+  pct_of_used: number;
+  pct_of_window: number;
+  provenance: "measured" | "estimated";
+  estimator: string;
+  count: number;
+  bloat: string[];
+  truncated_children?: number;
+  children: ContextTreeNode[];
+}
+
+export interface TurnChartPoint {
+  turn: number;
+  label: string;
+  title: string;
+  prompt_tokens: number;
+  assistant_tokens: number;
+  tool_call_tokens: number;
+  tool_result_tokens: number;
+  total_tokens: number;
+  cumulative_tokens: number;
+  item_count: number;
+  has_bloat: boolean;
+  provenance: "measured" | "estimated";
+  estimator: string;
+}
+
+export interface SessionContextData {
+  session_id: string;
+  header: {
+    session_id: string;
+    title: string;
+    repository: string | null;
+    workspace: string | null;
+    model: string | null;
+    context_limit: number | null;
+    tokens_used: number;
+    percent_full: number | null;
+    fixed_tokens: number;
+    is_subagent: boolean;
+    verdict: string;
+    verdict_note: string | null;
+    breakeven_calls: number | null;
+    saving_per_call: number | null;
+    source_label: string;
+  };
+  budget: ContextBudget | null;
+  categories: ContextCategoryNode[];
+  turns_chart: TurnChartPoint[];
+  billed: ContextBilled | null;
+  total_nodes: number;
+  truncated: boolean;
+  turns_estimator: string;
+  provenance: "measured" | "estimated";
+}
+
+export interface ExplainTurnResult {
+  ok: boolean;
+  mode: "ollama" | "fallback";
+  model: string | null;
+  turn: number;
+  diagnosis: TurnDiagnosis;
+  explanation: string | null;
+  fallback_prompt: string;
+  error?: string;
 }
 
 export type LiveState = "connecting" | "live" | "polling" | "off";

@@ -6,6 +6,7 @@ import { Badge } from "../components/ui/badge";
 import { Card, CardHeader, Empty } from "../components/ui/card";
 import { Num } from "../components/Num";
 import { cn, copyText, relTime } from "../lib/utils";
+import { PageSkeleton } from "../components/ui/skeleton";
 
 type Status = "PASS" | "FAIL" | "SKIP";
 type Case = {
@@ -280,7 +281,7 @@ export function LiveTests() {
     refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
   });
   const data = q.data;
-  if (q.isLoading) return <p className="p-6 text-xs text-muted-foreground">Loading…</p>;
+  if (q.isLoading) return <PageSkeleton label="Loading live tests" />;
   if (!data) return <Empty title="Live tests unavailable" hint={String(q.error ?? "")} />;
   const r = data.latest;
   return (

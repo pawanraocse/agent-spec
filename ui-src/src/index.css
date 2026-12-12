@@ -1,20 +1,32 @@
+/* Fonts are bundled (latin only) so the loopback dashboard makes no third-party request. */
+@import "@fontsource/jetbrains-mono/latin-400.css";
+@import "@fontsource/jetbrains-mono/latin-500.css";
+@import "@fontsource/jetbrains-mono/latin-600.css";
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("../node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2-variations");
+}
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 /* DV-020 design tokens (shadcn-style HSL triplets). Dark is the default; .light flips them. */
 :root, .dark {
-  --background: 224 30% 6%;
-  --foreground: 213 31% 92%;
-  --card: 224 28% 9%;
-  --muted: 223 22% 14%;
-  --muted-foreground: 215 16% 62%;
-  --border: 222 20% 18%;
+  --background: 230 16% 6%;
+  --foreground: 250 9% 90%;
+  --card: 230 12% 9.5%;
+  --muted: 235 8% 14%;
+  --muted-foreground: 215 12% 63%;
+  --border: 228 10% 17%;
   --ring: 199 89% 60%;
   --primary: 199 89% 60%;
   --primary-foreground: 222 47% 8%;
-  --accent: 262 90% 78%;
-  --success: 152 60% 50%;
+  --accent: 258 95% 80%;
+  --success: 140 62% 55%;
   --warning: 38 92% 56%;
   --danger: 0 78% 63%;
   --k-prompt: 210 20% 70%;
@@ -59,6 +71,8 @@ body { @apply bg-background text-foreground antialiased; font-feature-settings: 
 * { @apply border-border; }
 ::selection { background: hsl(var(--primary) / 0.3); }
 .tabular { font-variant-numeric: tabular-nums; }
+/* Headline figures: JetBrains Mono, tight tracking (Stitch "metric" scale). */
+.metric { font-family: "JetBrains Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
 .scrollbar-thin::-webkit-scrollbar { width: 8px; height: 8px; }
 .scrollbar-thin::-webkit-scrollbar-thumb { background: hsl(var(--border)); border-radius: 8px; }
 

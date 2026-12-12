@@ -4,7 +4,9 @@ import { Num, rowProv } from "../components/Num";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { apiGet, apiPost } from "../api/client";
-import { relTime } from "../lib/utils";
+import { copyText, fmtTokens, pl, relTime } from "../lib/utils";
+import { useQuery } from "@tanstack/react-query";
+import { Skeleton } from "../components/ui/skeleton";
 
 type RunRow = { request_id: string; status: string; tokens_total: number; workflow_id?: string | null; source?: string; tokens_estimated?: number;
   prompt?: string | null; started?: string | null; step_count?: number };
@@ -86,108 +88,94 @@ function median(nums: number[]): number {
   return s.length % 2 ? s[mid] : Math.round((s[mid - 1] + s[mid]) / 2);
 }
 
-function WorkflowCards() {
+const INPUT_HELP: Record<string, string> = {
+  "agent-spec-wf-rca": "Expected a Jira key such as PROJ-123.",
+  "agent-spec-wf-pr-review": "Expected a branch name.",
+  "agent-spec-wf-fix-plan": "Expected a run id or the root-cause text (3+ characters).",
+  "agent-spec-wf-eval": "Expected a path ending in .csv.",
+};
+
+function WorkflowCards({ onLaunched }: { onLaunched: () => void }) {
   const [inputs, setInputs] = useState<Record<string, string>>({});
   const [dryId, setDryId] = useState<string | null>(null);
-  const [launchMsg, setLaunchMsg] = useState<string>("");
-
-  const onDryRun = (id: string) => {
-    const wf = WORKFLOWS.find((w) => w.id === id);
-    const raw = inputs[id] ?? "";
-    if (!wf?.validate(raw)) {
-      setLaunchMsg("Fix input validation errors first.");
-      return;
-    }
-    setDryId(id);
-    setLaunchMsg("");
-  };
+  const [busy, setBusy] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ id: string; tone: "ok" | "warn"; text: string } | null>(null);
 
   const onLaunch = async (id: string) => {
-    const wf = WORKFLOWS.find((w) => w.id === id);
-    const raw = inputs[id] ?? "";
-    if (!wf?.validate(raw)) {
-      setLaunchMsg("Fix input validation errors first.");
-      return;
-    }
-    setLaunchMsg("");
+    const raw = (inputs[id] ?? "").trim();
+    setBusy(id);
+    setMsg(null);
     const res = await apiPost<{ ok?: boolean; job_id?: string; copy_command?: string; error?: string }>(
-      `/api/workflows/${id}/start`,
-      { input: raw.trim() },
-    );
-    if (res.ok && res.job_id) {
-      setLaunchMsg(`Launched job ${res.job_id}. Open Console for the live stream.`);
+      `/api/workflows/${id}/start`, { input: raw },
+    ).catch((e): { ok?: boolean; error?: string; copy_command?: string } => ({ ok: false, error: String(e) }));
+    setBusy(null);
+    if (res.ok && "job_id" in res && res.job_id) {
+      setMsg({ id, tone: "ok", text: `Started job ${res.job_id}. The run shows in the list below once its first step is recorded.` });
+      onLaunched();
       return;
     }
-    const cmd = res.copy_command || `/agent-spec-hub-runner ${id} ${raw.trim()}`;
-    setLaunchMsg(res.error === "cli_missing" ? `CLI unavailable — copy: ${cmd}` : `Launch blocked: ${cmd}`);
-    try {
-      await navigator.clipboard.writeText(cmd);
-    } catch {
-      /* noop */
-    }
+    const cmd = res.copy_command || `/agent-spec-hub-runner ${id} ${raw}`;
+    const copied = await copyText(cmd);
+    setMsg({ id, tone: "warn", text: `${res.error === "cli_missing" ? "No agent CLI on this machine" : `Could not start: ${res.error ?? "unknown error"}`}. Run it in Cursor instead${copied ? " (copied)" : ""}: ${cmd}` });
   };
 
   return (
-    <section className="mb-8 space-y-3">
-      <h2 className="text-sm font-medium text-muted-foreground">Launch workflow</h2>
+    <section className="space-y-3">
       <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
         {WORKFLOWS.map((wf) => {
           const raw = inputs[wf.id] ?? "";
           const valid = wf.validate(raw);
           return (
-            <Card key={wf.id} className="p-3 text-sm">
-              <p className="mb-1 font-medium">{wf.label}</p>
+            <Card key={wf.id} className="flex flex-col p-3 text-sm">
+              <p className="font-medium">{wf.label}</p>
               <p className="mb-2 text-xs text-muted-foreground">{wf.hint}</p>
               <input
-                className="mb-2 w-full rounded border border-border bg-background px-2 py-1 text-xs"
+                aria-label={`${wf.label} input: ${wf.hint}`}
+                className="mb-2 w-full rounded-md border border-border bg-background px-2 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 placeholder={wf.placeholder}
                 value={raw}
                 onChange={(e) => setInputs((m) => ({ ...m, [wf.id]: e.target.value }))}
+                onKeyDown={(e) => { if (e.key === "Enter" && valid && !busy) onLaunch(wf.id); }}
               />
+              {!valid && raw.length > 0 ? <p className="mb-2 text-xs text-warning">{INPUT_HELP[wf.id] ?? "Invalid input."}</p> : null}
               {dryId === wf.id && (
-                <pre className="mb-2 max-h-24 overflow-auto rounded bg-background p-2 text-[10px] text-muted-foreground">
-                  {wf.steps.map((s, i) => `${i + 1}. ${s}`).join("\n")}
-                </pre>
+                <ol className="mb-2 list-decimal space-y-0.5 rounded-md bg-background py-2 pl-7 pr-2 text-[11px] text-muted-foreground" aria-label={`${wf.label} steps`}>
+                  {wf.steps.map((st) => <li key={st}>{st}</li>)}
+                </ol>
               )}
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  size="sm" variant="subtle"
-                  onClick={() => onDryRun(wf.id)}
-                  disabled={!valid}
-                >
-                  Dry-run
+              <div className="mt-auto flex gap-2">
+                <Button type="button" size="sm" variant="subtle" aria-expanded={dryId === wf.id}
+                  onClick={() => setDryId(dryId === wf.id ? null : wf.id)} title="Show the steps this workflow would run; nothing is started">
+                  {dryId === wf.id ? "Hide steps" : "Dry-run"}
                 </Button>
-                <button
-                  type="button"
-                  className="rounded bg-primary px-2 py-1 text-xs hover:bg-primary/90 disabled:opacity-40"
-                  onClick={() => onLaunch(wf.id)}
-                  disabled={!valid}
-                >
-                  Launch
-                </button>
+                <Button type="button" size="sm" onClick={() => onLaunch(wf.id)} disabled={!valid || busy !== null}>
+                  {busy === wf.id ? "Starting…" : "Launch"}
+                </Button>
               </div>
-              {!valid && raw.length > 0 && <p className="mt-1 text-xs text-warning">Invalid input</p>}
+              {msg?.id === wf.id ? <p role="status" className={`mt-2 break-words text-xs ${msg.tone === "ok" ? "text-success" : "text-warning"}`}>{msg.text}</p> : null}
             </Card>
           );
         })}
       </div>
-      {launchMsg && <p className="text-xs text-muted-foreground">{launchMsg}</p>}
     </section>
   );
 }
 
 export function Runs() {
-  const [runs, setRuns] = useState<{ runs: RunRow[] }>();
-  useEffect(() => {
-    apiGet<{ runs: RunRow[] }>("/api/runs?limit=200").then(setRuns).catch(console.error);
-  }, []);
+  const runs = useQuery({ queryKey: ["wf-runs"], queryFn: () => apiGet<{ runs: RunRow[] }>("/api/runs?limit=200"), refetchInterval: 10_000 });
   // Plain chat requests already live under Requests; this list is only hub-runner workflow runs.
-  const wf = (runs?.runs ?? []).filter((r) => r.workflow_id);
+  const wf = (runs.data?.runs ?? []).filter((r) => r.workflow_id);
   return (
-    <div className="space-y-4">
-      <WorkflowCards />
-      {runs && !wf.length ? (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-lg font-semibold">Workflow runs</h1>
+        <p className="text-xs text-muted-foreground">Multi-step skills run by <code>/agent-spec-hub-runner</code>: each run with its steps, subagents and tokens. Launch one here or from Cursor.</p>
+      </div>
+      <WorkflowCards onLaunched={() => runs.refetch()} />
+      <h2 className="text-sm font-medium">Recent runs</h2>
+      {runs.isLoading ? <Skeleton lines={6} label="Loading workflow runs" /> : runs.isError ? (
+        <p className="text-xs text-danger">Could not load runs: {String(runs.error)}</p>
+      ) : !wf.length ? (
         <p className="rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground">
           No workflow runs yet. Launch one above, or run <code>/agent-spec-hub-runner</code> in Cursor; each run then appears here with its steps, subagents and tokens.
         </p>
@@ -199,7 +187,7 @@ export function Runs() {
                 <span className="shrink-0 rounded bg-accent/10 px-1.5 text-[11px] font-medium text-accent">{(r.workflow_id ?? "").replace(/^agent-spec-wf-/, "")}</span>
                 <span className="min-w-0 flex-1 truncate">{(r.prompt || "").replace(/\s+/g, " ").slice(0, 140) || <span className="font-mono text-muted-foreground">{r.request_id.slice(0, 12)}</span>}</span>
                 <span className="shrink-0 text-xs text-muted-foreground">
-                  {r.status} · <Num p="measured">{r.step_count ?? 0}</Num> steps · <Num p={rowProv(r)}>{r.tokens_total}</Num> tok{r.started ? <> · <time dateTime={r.started}>{relTime(r.started)}</time></> : null}
+                  {r.status} · <Num p="measured">{r.step_count ?? 0}</Num> {pl(r.step_count ?? 0, "step")} · <Num p={rowProv(r)}>{fmtTokens(r.tokens_total)}</Num> tok{r.started ? <> · <time dateTime={r.started}>{relTime(r.started)}</time></> : null}
                 </span>
               </Link>
             </li>
@@ -217,8 +205,11 @@ export function RunDetail() {
   const [tab, setTab] = useState<"inspector" | "subagents">("inspector");
   const [selectedStep, setSelectedStep] = useState<Step | null>(null);
 
+  const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    apiGet<RunDetailPayload>(`/api/runs/${id}`).then(setDetail).catch(console.error);
+    setDetail(null);
+    setError(null);
+    apiGet<RunDetailPayload>(`/api/runs/${id}`).then(setDetail).catch((e) => setError(String(e?.message ?? e)));
     apiGet<{ events: unknown[] }>(`/api/runs/${id}/events`).then(setEvents).catch(() => setEvents({ events: [] }));
   }, [id]);
 
@@ -249,9 +240,24 @@ export function RunDetail() {
   const waterfall = detail?.waterfall ?? [];
   const stepProv = rowProv(detail?.run as { source?: string; tokens_estimated?: number } | undefined);
 
+  if (error || !detail) {
+    return (
+      <div className="space-y-3">
+        <Link to="/runs" className="text-xs text-muted-foreground hover:text-foreground">← Workflow runs</Link>
+        <h1 className="break-all text-xl font-semibold">Run {id}</h1>
+        {error ? (
+          <p className="rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground">
+            {/404|not found/i.test(error) ? "No workflow run with this id is recorded in this project." : `Could not load the run: ${error}`}
+          </p>
+        ) : <Skeleton lines={6} block label="Loading run" />}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Run {id}</h1>
+      <Link to="/runs" className="text-xs text-muted-foreground hover:text-foreground">← Workflow runs</Link>
+      <h1 className="break-all text-xl font-semibold">Run {id}</h1>
       {detail?.context && (
         <p className="text-xs text-muted-foreground" data-testid="run-context">
           Handoff context: <Num p="measured">{detail.context.context_bytes}</Num> B sent to typed steps instead of{" "}

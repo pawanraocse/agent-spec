@@ -56,7 +56,6 @@ grep -q "^alwaysApply: false" "$P/.cursor/rules/agent-spec-workflow.mdc" 2>/dev/
 [ -f "$P/.agent-spec/bin/agent-spec-receipt.py" ] && [ -f "$P/.agent-spec/bin/agent-spec-roi.py" ] && ok "receipt + roi bins" || bad "receipt/roi bins missing"
 [ -f "$P/.cursor/agents/agent-spec-search.md" ] && ok "agents" || bad "agents"
 [ -f "$P/.agent-spec/bin/agent-spec-platform.py" ] && [ -f "$P/.agent-spec/bin/aspec_platform/ingest.py" ] && [ -f "$P/.agent-spec/bin/agent-spec-run.py" ] && [ -f "$P/.agent-spec/bin/agent-spec-backlog.py" ] && ok "platform bins + package installed" || bad "platform bins missing from register"
-[ -f "$P/.agent-spec/bin/agent-spec-platform.py" ] && [ -f "$P/.agent-spec/bin/aspec_platform/ingest.py" ] && [ -f "$P/.agent-spec/bin/agent-spec-run.py" ] && [ -f "$P/.agent-spec/bin/agent-spec-backlog.py" ] && ok "platform bins + package installed" || bad "platform bins missing from register"
 [ -f "$P/.agent-spec/bin/agent-spec-digest.py" ] && ok "project bin" || bad "project bin"
 
 bash "$HOME_DIR/install.sh" --register "$P" >/dev/null

@@ -13,14 +13,18 @@ Learning view measures whether recorded facts make those mistakes rarer.
 ## Start
 
 ```bash
-python3 bin/agent-spec-platform.py ingest            # persists traces, memory, runs, graph stats
 python3 bin/agent-spec-platform.py serve             # http://127.0.0.1:8765/?token=...
-python3 bin/agent-spec-platform.py trace --list 20   # the same traces in the terminal
+python3 bin/agent-spec-platform.py trace --list 20   # traces in the terminal (needs platform.db)
 ```
 
+`serve` creates `platform.db` if missing and runs incremental **`ingest all` in the
+background** (about every 60 s, first pass right after bind). No manual `ingest` step for
+normal use. Use `ingest` only for a one-off CLI refresh or `ingest --rebuild` to recreate the
+database from disk.
+
 Live requests need the workspace registered (`./install.sh --register "$(pwd)"`), which
-puts `hooks/cursor-event.py` on every traced Cursor hook. They appear without an ingest:
-the server tails `.agent-spec/metrics/events.jsonl` and pushes new rows over SSE.
+puts `hooks/cursor-event.py` on every traced Cursor hook. They appear over SSE while ingest
+catches up: the server tails `.agent-spec/metrics/events.jsonl` and pushes new rows.
 
 ## Today: the landing page
 

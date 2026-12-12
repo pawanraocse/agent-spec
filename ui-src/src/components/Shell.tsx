@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Command } from "cmdk";
 import { useQuery } from "@tanstack/react-query";
-import { Activity, Moon, Search, Settings, Sun, Monitor, Boxes, MessageSquareText, Trophy, Inbox, Home } from "lucide-react";
+import { Activity, Moon, Search, Settings, Sun, Monitor, Boxes, MessageSquareText, Trophy, Inbox, Home, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { apiGet } from "../api/client";
 import { useInboxCounts } from "../api/inbox";
 import type { RequestList } from "../api/traces";
@@ -36,53 +36,110 @@ function readTheme(): Theme {
   }
 }
 
+function readSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem("aspec-sidebar-collapsed") === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Every page the palette can jump to: the six spaces plus their tabs. */
+const PAGES: { to: string; label: string; in?: string; keys?: string }[] = [
+  { to: "/impact", label: "Impact summary", in: "Impact", keys: "tokens savings a/b" },
+  { to: "/coach", label: "Coach", in: "Impact", keys: "latency slow issues context budget" },
+  { to: "/learning", label: "Learning", in: "Impact", keys: "facts recurrence experiences" },
+  { to: "/requests", label: "Requests", in: "Activity", keys: "live traces" },
+  { to: "/chats", label: "Chats", in: "Activity", keys: "sessions conversations transcripts" },
+  { to: "/runs", label: "Workflow runs", in: "Activity", keys: "hub runner rca pr review launch" },
+  { to: "/ask", label: "Search the project", in: "Ask", keys: "rag citations" },
+  { to: "/console", label: "Run the agent", in: "Ask", keys: "console ollama chat" },
+  { to: "/risk", label: "Risky edits", in: "Inbox", keys: "approval guard blast radius" },
+  { to: "/proposals", label: "Proposals", in: "Inbox", keys: "approve facts skills" },
+  { to: "/automations", label: "Automations", in: "Inbox", keys: "switches autopilot" },
+  { to: "/project/skills", label: "Skills & workflows", in: "Project", keys: "catalog effectiveness" },
+  { to: "/project/graph", label: "Graphify index", in: "Project", keys: "knowledge graph dependencies blast" },
+  { to: "/project/memory", label: "Memory", in: "Project", keys: "facts remember prune" },
+  { to: "/project/repos", label: "Repos", in: "Project", keys: "mesh cross-repo" },
+  { to: "/project/index", label: "Search index", in: "Project", keys: "rebuild logs archive" },
+  { to: "/project/health", label: "Health", in: "Project", keys: "doctor gaps guard backlog" },
+  { to: "/project/live", label: "Live tests", in: "Project", keys: "ollama matrix" },
+];
+
+const ITEM = "flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm normal-case text-foreground data-[selected=true]:bg-muted";
+const GROUP = "px-1 text-[10px] uppercase text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2";
+
 function Palette({ open, setOpen }: { open: boolean; setOpen: (o: boolean) => void }) {
   const nav = useNavigate();
   const [q, setQ] = useState("");
+  const needle = q.trim().toLowerCase();
   const reqs = useQuery({
-    queryKey: ["palette", q],
+    queryKey: ["palette", needle],
     enabled: open,
-    queryFn: () => apiGet<RequestList>(`/api/requests?limit=8${q ? `&q=${encodeURIComponent(q)}` : ""}`),
+    queryFn: () => apiGet<RequestList>(`/api/requests?limit=8${needle ? `&q=${encodeURIComponent(needle)}` : ""}`),
   });
   const skills = useQuery({ queryKey: ["catalog"], enabled: open, queryFn: () => apiGet<{ skills: { id: string; name: string }[] }>("/api/catalog") });
+  useEffect(() => { if (!open) setQ(""); }, [open]);
   const go = (to: string) => { setOpen(false); nav(to); };
   if (!open) return null;
+  const hit = (...xs: (string | undefined)[]) => !needle || xs.some((x) => x?.toLowerCase().includes(needle));
+  const spaces = NAV.filter((n) => hit(n.label, n.hint));
+  const pages = needle ? PAGES.filter((p) => hit(p.label, p.in, p.keys)) : [];
+  const reqRows = reqs.data?.requests ?? [];
+  const skillRows = (skills.data?.skills ?? []).filter((s) => hit(s.name)).slice(0, 8);
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 pt-[12vh]" onClick={() => setOpen(false)}>
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 pt-[12vh] backdrop-blur-[1px]" onClick={() => setOpen(false)}>
       <Command label="Command palette" shouldFilter={false} className="w-[620px] max-w-[92vw] overflow-hidden rounded-xl border border-border bg-card shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 border-b border-border px-3">
-          <Search size={14} className="text-muted-foreground" />
-          <Command.Input autoFocus value={q} onValueChange={setQ} placeholder="Search requests and skills, or jump to a space…" className="h-11 w-full bg-transparent text-sm outline-none" />
+          <Search size={14} className="text-muted-foreground" aria-hidden />
+          <Command.Input autoFocus value={q} onValueChange={setQ} placeholder="Jump to a page, search requests and skills, or ask…" className="h-11 w-full bg-transparent text-sm outline-none" />
+          <kbd className="rounded border border-border px-1.5 text-[10px] text-muted-foreground">Esc</kbd>
         </div>
         <Command.List className="scrollbar-thin max-h-[50vh] overflow-auto p-1.5 text-sm">
-          <Command.Group heading="Spaces" className="px-1 text-[10px] uppercase text-muted-foreground">
-            {NAV.map((n) => (
-              <Command.Item key={n.to} onSelect={() => go(n.to)} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm normal-case text-foreground data-[selected=true]:bg-muted">
-                <n.icon size={14} />{n.label}<span className="ml-auto text-xs text-muted-foreground">{n.hint}</span>
-              </Command.Item>
-            ))}
-          </Command.Group>
-          {q.trim() ? (
-            <Command.Group heading="Ask" className="px-1 text-[10px] uppercase text-muted-foreground">
-              <Command.Item value={`ask ${q}`} onSelect={() => go(`/ask?q=${encodeURIComponent(q.trim())}`)} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm normal-case text-foreground data-[selected=true]:bg-muted">
-                <MessageSquareText size={14} />Ask the project: <span className="truncate font-medium">{q}</span>
+          {pages.length ? (
+            <Command.Group heading="Pages" className={GROUP}>
+              {pages.map((p) => (
+                <Command.Item key={p.to} value={`page ${p.to}`} onSelect={() => go(p.to)} className={ITEM}>
+                  {p.label}<span className="ml-auto text-xs text-muted-foreground">{p.in}</span>
+                </Command.Item>
+              ))}
+            </Command.Group>
+          ) : null}
+          {spaces.length ? (
+            <Command.Group heading="Spaces" className={GROUP}>
+              {spaces.map((n) => (
+                <Command.Item key={n.to} value={`space ${n.to}`} onSelect={() => go(n.to)} className={ITEM}>
+                  <n.icon size={14} aria-hidden />{n.label}<span className="ml-auto truncate pl-4 text-xs text-muted-foreground">{n.hint}</span>
+                </Command.Item>
+              ))}
+            </Command.Group>
+          ) : null}
+          {needle ? (
+            <Command.Group heading="Ask" className={GROUP}>
+              <Command.Item value={`ask ${needle}`} onSelect={() => go(`/ask?q=${encodeURIComponent(q.trim())}`)} className={ITEM}>
+                <MessageSquareText size={14} aria-hidden />Ask the project:<span className="truncate font-medium">{q.trim()}</span>
               </Command.Item>
             </Command.Group>
           ) : null}
-          <Command.Group heading="Requests" className="px-1 text-[10px] uppercase text-muted-foreground">
-            {(reqs.data?.requests ?? []).map((r) => (
-              <Command.Item key={r.trace_id} onSelect={() => go(`/requests/${encodeURIComponent(r.trace_id)}`)} className="cursor-pointer truncate rounded px-2 py-1.5 text-sm normal-case text-foreground data-[selected=true]:bg-muted">
-                {(r.prompt || r.trace_id).slice(0, 90)}
-              </Command.Item>
-            ))}
-          </Command.Group>
-          <Command.Group heading="Skills" className="px-1 text-[10px] uppercase text-muted-foreground">
-            {(skills.data?.skills ?? []).filter((s) => !q || s.name.includes(q.toLowerCase())).slice(0, 8).map((s) => (
-              <Command.Item key={s.id} onSelect={() => go(`/project/skills`)} className="cursor-pointer rounded px-2 py-1.5 font-mono text-xs normal-case text-foreground data-[selected=true]:bg-muted">
-                /{s.name}
-              </Command.Item>
-            ))}
-          </Command.Group>
+          {reqRows.length ? (
+            <Command.Group heading="Requests" className={GROUP}>
+              {reqRows.map((r) => (
+                <Command.Item key={r.trace_id} value={`req ${r.trace_id}`} onSelect={() => go(`/requests/${encodeURIComponent(r.trace_id)}`)} className={cn(ITEM, "block truncate")}>
+                  {(r.prompt || r.trace_id).replace(/\s+/g, " ").slice(0, 90)}
+                </Command.Item>
+              ))}
+            </Command.Group>
+          ) : null}
+          {skillRows.length ? (
+            <Command.Group heading="Skills" className={GROUP}>
+              {skillRows.map((s) => (
+                <Command.Item key={s.id} value={`skill ${s.id}`} onSelect={() => go(`/project/skills`)} className={cn(ITEM, "font-mono text-xs")}>
+                  /{s.name}
+                </Command.Item>
+              ))}
+            </Command.Group>
+          ) : null}
+          {reqs.isFetching && !reqRows.length ? <p className="px-3 py-2 text-xs text-muted-foreground">Searching requests…</p> : null}
         </Command.List>
       </Command>
     </div>
@@ -94,6 +151,7 @@ export function Shell() {
   const [palette, setPalette] = useState(false);
   const [settings, setSettings] = useState(false);
   const [theme, setTheme] = useState<Theme>(readTheme);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readSidebarCollapsed);
   const status = useQuery({ queryKey: ["status_bar"], queryFn: () => apiGet<StatusBar>("/api/status_bar"), refetchInterval: 15000 });
 
   useEffect(() => {
@@ -101,10 +159,17 @@ export function Shell() {
     try { localStorage.setItem("aspec-theme", theme); } catch { /* storage blocked */ }
   }, [theme]);
   useEffect(() => {
+    try { localStorage.setItem("aspec-sidebar-collapsed", sidebarCollapsed ? "1" : "0"); } catch { /* storage blocked */ }
+  }, [sidebarCollapsed]);
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPalette((p) => !p);
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setSidebarCollapsed((c) => !c);
       }
       if (e.key === "Escape") setPalette(false);
     };
@@ -126,11 +191,29 @@ export function Shell() {
   return (
     <div className="flex h-screen flex-col bg-background text-foreground">
       <div className="flex min-h-0 flex-1">
-        <aside className="flex w-[64px] shrink-0 flex-col items-center gap-1 border-r border-border py-3 lg:w-48 lg:items-stretch lg:px-3">
-          <Link to="/" className="mb-4 flex items-center gap-2 px-1">
-            <span className="flex h-7 w-7 items-center justify-center rounded-md bg-gradient-to-br from-primary to-accent text-[11px] font-bold text-primary-foreground">as</span>
-            <span className="hidden text-sm font-semibold tracking-tight lg:inline">agent-spec</span>
-          </Link>
+        <aside
+          aria-label="Primary navigation"
+          className={cn(
+            "flex shrink-0 flex-col gap-1 border-r border-border py-3 transition-[width] duration-150",
+            sidebarCollapsed ? "w-[56px] items-center px-1.5" : "w-[64px] items-center lg:w-48 lg:items-stretch lg:px-3",
+          )}
+        >
+          <div className={cn("mb-3 flex items-center gap-2 px-1", sidebarCollapsed ? "flex-col" : "lg:justify-between")}>
+            <Link to="/" className="flex items-center gap-2" title="agent-spec">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-primary to-accent text-[11px] font-bold text-primary-foreground">as</span>
+              <span className={cn("hidden text-sm font-semibold tracking-tight", !sidebarCollapsed && "lg:inline")}>agent-spec</span>
+            </Link>
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((c) => !c)}
+              aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              aria-expanded={!sidebarCollapsed}
+              title={sidebarCollapsed ? "Expand sidebar (⌘B)" : "Collapse sidebar (⌘B)"}
+              className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted/60 hover:text-foreground lg:inline-flex"
+            >
+              {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+            </button>
+          </div>
           {NAV.map(({ to, label, icon: Icon, hint, match }) => {
             const active = pathname === to || match.some((m) => pathname === m || pathname.startsWith(m + "/"));
             const badge = label === "Inbox" ? inbox.total : 0;
@@ -138,22 +221,55 @@ export function Shell() {
               <Link
                 key={to}
                 to={to}
-                title={hint}
+                title={sidebarCollapsed ? `${label} — ${hint}` : hint}
+                aria-label={sidebarCollapsed ? label : undefined}
                 aria-current={active ? "page" : undefined}
-                className={cn("relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm transition-colors", active ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground")}
+                className={cn(
+                  "relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm transition-colors",
+                  sidebarCollapsed && "justify-center px-2",
+                  active ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                )}
               >
-                <Icon size={16} />
-                <span className="hidden lg:inline">{label}</span>
-                {badge ? <span className="absolute right-1 top-1 rounded-full bg-warning px-1 text-[10px] font-semibold leading-4 text-background lg:static lg:ml-auto">{badge}</span> : null}
+                <Icon size={16} className="shrink-0" />
+                <span className={cn("hidden", !sidebarCollapsed && "lg:inline")}>{label}</span>
+                {badge ? (
+                  <span className={cn(
+                    "absolute right-1 top-1 rounded-full bg-warning px-1 text-[10px] font-semibold leading-4 text-background",
+                    !sidebarCollapsed && "lg:static lg:ml-auto",
+                  )}>
+                    {badge}
+                  </span>
+                ) : null}
               </Link>
             );
           })}
           <div className="mt-auto flex flex-col gap-1">
-            <button type="button" onClick={() => setPalette(true)} className="flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-muted-foreground hover:bg-muted/60" title="Search (Ctrl/Cmd-K)">
-              <Search size={16} /><span className="hidden lg:inline">Search</span><kbd className="ml-auto hidden rounded border border-border px-1 text-[10px] lg:inline">⌘K</kbd>
+            <button
+              type="button"
+              onClick={() => setPalette(true)}
+              className={cn(
+                "flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-muted-foreground hover:bg-muted/60",
+                sidebarCollapsed && "justify-center px-2",
+              )}
+              title="Search (Ctrl/Cmd-K)"
+              aria-label={sidebarCollapsed ? "Search" : undefined}
+            >
+              <Search size={16} className="shrink-0" />
+              <span className={cn("hidden", !sidebarCollapsed && "lg:inline")}>Search</span>
+              <kbd className={cn("ml-auto hidden rounded border border-border px-1 text-[10px]", !sidebarCollapsed && "lg:inline")}>⌘K</kbd>
             </button>
-            <button type="button" onClick={() => setSettings(true)} className="flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-muted-foreground hover:bg-muted/60" title="Settings">
-              <Settings size={16} /><span className="hidden lg:inline">Settings</span>
+            <button
+              type="button"
+              onClick={() => setSettings(true)}
+              className={cn(
+                "flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-muted-foreground hover:bg-muted/60",
+                sidebarCollapsed && "justify-center px-2",
+              )}
+              title="Settings"
+              aria-label={sidebarCollapsed ? "Settings" : undefined}
+            >
+              <Settings size={16} className="shrink-0" />
+              <span className={cn("hidden", !sidebarCollapsed && "lg:inline")}>Settings</span>
             </button>
           </div>
         </aside>
@@ -161,7 +277,7 @@ export function Shell() {
           <Outlet />
         </main>
       </div>
-      <footer className="flex h-6 items-center gap-4 border-t border-border px-3 text-[11px] text-muted-foreground">
+      <footer className="scrollbar-thin flex h-6 items-center gap-4 overflow-x-auto whitespace-nowrap border-t border-border px-3 text-[11px] text-muted-foreground">
         <Link to="/project/graph" className={cn("flex items-center gap-1.5 hover:text-foreground", s?.graph?.stale && "text-warning")}>
           <span className={cn("h-1.5 w-1.5 rounded-full", s?.graph?.stale ? "bg-warning" : "bg-success")} />graph {s?.graph?.text ?? "…"}
         </Link>
@@ -193,7 +309,8 @@ export function Shell() {
             <span className={cn("h-1.5 w-1.5 rounded-full", lt.FAIL ? "bg-danger" : "bg-success")} />live tests {lt.PASS}/{lt.PASS + lt.FAIL}
           </Link>
         ) : null}
-        <span className="ml-auto">Ctrl/⌘-K to search</span>
+        <span className="ml-auto hidden md:inline" title="Every figure is measured from traces unless it carries an Estimated or AI-judged tag">Untagged numbers are measured</span>
+        <span className="hidden sm:inline">Ctrl/⌘-K to search</span>
       </footer>
       <Palette open={palette} setOpen={setPalette} />
       <Sheet open={settings} onOpenChange={setSettings} title="Settings" width="w-[380px]">

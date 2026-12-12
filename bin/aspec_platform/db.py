@@ -80,16 +80,24 @@ def migrate(conn: sqlite3.Connection) -> int:
         for index in range(current, SCHEMA_VERSION):
             with open(os.path.join(HERE, MIGRATIONS[index]), encoding="utf-8") as fh:
                 script = fh.read()
-            conn.execute("BEGIN IMMEDIATE")
+            # SQLite ignores PRAGMA foreign_keys inside a transaction; toggle outside BEGIN.
+            fk_off = "PRAGMA foreign_keys=OFF" in script
+            if fk_off:
+                conn.execute("PRAGMA foreign_keys=OFF")
             try:
-                if schema_version(conn) <= index:
-                    for statement in _statements(script):
-                        conn.execute(statement)
-                    conn.execute("PRAGMA user_version = %d" % (index + 1))
-                conn.execute("COMMIT")
-            except sqlite3.Error:
-                conn.execute("ROLLBACK")
-                raise
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    if schema_version(conn) <= index:
+                        for statement in _statements(script):
+                            conn.execute(statement)
+                        conn.execute("PRAGMA user_version = %d" % (index + 1))
+                    conn.execute("COMMIT")
+                except sqlite3.Error:
+                    conn.execute("ROLLBACK")
+                    raise
+            finally:
+                if fk_off:
+                    conn.execute("PRAGMA foreign_keys=ON")
     finally:
         conn.isolation_level = previous
     return schema_version(conn)

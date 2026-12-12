@@ -6,6 +6,7 @@ import { TooltipProvider } from "./components/ui/tooltip";
 import { lazy, Suspense, type ReactNode } from "react";
 import { useInboxCounts } from "./api/inbox";
 import { Live } from "./pages/Live";
+import { PageSkeleton } from "./components/ui/skeleton";
 
 // Today is the landing page; every space (and Recharts with them) loads on first visit.
 const Today = lazy(() => import("./pages/Today").then((m) => ({ default: m.Today })));
@@ -22,7 +23,7 @@ const RunDetail = lazy(() => import("./pages/Runs").then((m) => ({ default: m.Ru
 const Risk = lazy(() => import("./pages/Risk").then((m) => ({ default: m.Risk })));
 const Proposals = lazy(() => import("./pages/Proposals").then((m) => ({ default: m.Proposals })));
 const Automations = lazy(() => import("./pages/Automations").then((m) => ({ default: m.Automations })));
-const L = ({ children }: { children: ReactNode }) => <Suspense fallback={<p className="p-6 text-xs text-muted-foreground">Loading…</p>}>{children}</Suspense>;
+const L = ({ children }: { children: ReactNode }) => <Suspense fallback={<PageSkeleton />}>{children}</Suspense>;
 
 const client = new QueryClient({ defaultOptions: { queries: { staleTime: 5_000, retry: 1, refetchOnWindowFocus: false } } });
 

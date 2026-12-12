@@ -49,7 +49,7 @@ describe("Memory controls", () => {
     fireEvent.click(getByRole("button", { name: "Preview" }));
     await findByText("old gotcha");
     expect(posts[0].body).toEqual({ action: "prune", older_than: 90 });
-    fireEvent.click(getByRole("button", { name: /Delete .* facts/ }));
+    fireEvent.click(getByRole("button", { name: /Delete .* facts?/ }));
     await waitFor(() => expect(posts[1]?.body).toEqual({ action: "prune", older_than: 90, apply: true }));
   });
 

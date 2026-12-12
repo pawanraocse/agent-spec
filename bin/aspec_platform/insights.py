@@ -215,6 +215,9 @@ def _skill_category(name: str) -> tuple[str, str]:
         return "Architecture & Specs", "architecture"
     if any(k in nl for k in ("blast-radius", "query-graph", "index-project", "investigate", "testing", "validation", "doctor")):
         return "Analysis & Safety", "analysis"
+    if not nl.startswith("agent-spec"):
+        # Skills from other packages share ~/.cursor/skills; keep them apart from this harness.
+        return "Other installed skills", "other"
     return "Platform Tools", "platform"
 
 
@@ -270,7 +273,38 @@ def session_detail(conn, session_id: str, project: str = None):
         "tokens_input, tokens_output, tokens_cache_read, workflow_id FROM requests "
         "WHERE session_id = ? ORDER BY ordinal", (session_id,)).fetchall()
     if not rows:
-        return None
+        from . import cursor_sessions
+        cs = cursor_sessions.get_cursor_session_detail(session_id, project=project)
+        if not cs:
+            return None
+        by_turn = {}
+        for m in cs.get("messages") or []:
+            tnum = int(m.get("turn") or 1)
+            if m.get("role") == "user":
+                by_turn[tnum] = (by_turn.get(tnum, "") + "\n" + (m.get("text") or "")).strip()
+        story = [{
+            "request_id": f"cs:{session_id}:{tnum}",
+            "ordinal": tnum,
+            "prompt": by_turn[tnum],
+            "started": None,
+            "status": "completed",
+            "skills": [],
+            "tools": [t.get("case") for t in (cs.get("tools") or [])[:20] if t.get("case")],
+            "subagents": [],
+            "workflow_id": None,
+            "tokens_total": 0,
+        } for tnum in sorted(by_turn)]
+        return {
+            "session_id": session_id,
+            "started": None,
+            "turns": len(story),
+            "tokens": cs.get("contextTokensUsed") or 0,
+            "savings": {},
+            "story": story,
+            "review": cs.get("evaluation"),
+            "flow": {"nodes": [], "edges": []},
+            "source": "cursor_store",
+        }
     story = []
     nodes = []
     edges = []

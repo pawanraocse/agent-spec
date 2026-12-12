@@ -111,7 +111,7 @@ itself against its own past output.
 
 Then write a dashboard panel (Project › Panels; schema in `docs/DASHBOARD.md`):
 `.agent-spec/metrics/panels/agent-spec-session-review/last-review.json` =
-`{"type": "kpi", "title": "Last review grade", "value": "<grade>", "hint": "<conversation_id>, <n> findings", "provenance": "ai_judged"}`.
+`{"type": "kpi", "title": "Last review grade", "value": "<grade>", "hint": "<n> finding(s) in conversation <first 8 chars of conversation_id>", "provenance": "ai_judged"}`.
 
 ## 4. Close the learning loop
 

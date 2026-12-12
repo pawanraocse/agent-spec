@@ -145,6 +145,29 @@ class TranscriptIngestTest(IngestCase):
         report = self.run_ingest("transcripts")["transcripts"]
         self.assertEqual((report["requests"], report["errors"]), (0, 0))
 
+    def test_untagged_prompts_take_nearest_tagged_time_not_mtime(self):
+        def user(text):
+            return json.dumps({"role": "user", "message": {"content": [{"type": "text", "text": text}]}})
+        tag = "<timestamp>Thursday, Oct 29, 2026, 5:46 PM (UTC+5:30)</timestamp>\n"
+        path = self.transcript("copied", "\n".join([
+            user("<user_query>before any tag</user_query>"),
+            user(tag + "<user_query>tagged</user_query>"),
+            user("<user_query>after the tag</user_query>"),
+        ]) + "\n")
+        os.utime(path, (0, 1_800_000_000))  # a copy date far from the real one
+        self.run_ingest("transcripts")
+        started = [r["started"] for r in self.rows(
+            "SELECT started FROM requests WHERE session_id = 'copied' ORDER BY ordinal")]
+        self.assertEqual(started, ["2026-10-29T12:16:00.000Z"] * 3)
+
+    def test_untagged_transcript_keeps_mtime(self):
+        path = self.transcript("bare", json.dumps(
+            {"role": "user", "message": {"content": [{"type": "text", "text": "no tag"}]}}) + "\n")
+        os.utime(path, (0, 1_800_000_000))
+        self.run_ingest("transcripts")
+        (row,) = self.rows("SELECT started FROM requests WHERE session_id = 'bare'")
+        self.assertTrue(row["started"].startswith("2027-01-15"))
+
     def test_default_root_uses_cursor_slug_rule(self):
         os.environ.pop("AGENT_SPEC_TRANSCRIPT_ROOT")
         root = ingest.transcript_root("/Users/a.b/dev/my.proj")

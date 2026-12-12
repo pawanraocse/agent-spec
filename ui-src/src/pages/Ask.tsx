@@ -16,7 +16,12 @@ export type Hit = {
 };
 export type AskResult = {
   query: string; mode: "keyword" | "hybrid"; hits: Hit[]; warnings: string[]; related?: { path: string; relation: string }[];
-  cursor_prompt?: string; answer?: { text: string; model: string; cited: number[]; uncited: boolean } | null;
+  cursor_prompt?: string; answer?: { text: string; model: string; cited: number[]; uncited: boolean; fallback_from?: string | null; invalid_cites?: number[] } | null;
+  answer_model?: AnswerModel;
+  graph?: { path: string; role: "match" | "neighbour"; dependents: number }[];
+};
+export type AnswerModel = {
+  provider: "auto" | "cursor" | "ollama" | "none"; cursor: boolean; cursor_model?: string | null; cursor_down?: string | null; ollama?: string | null;
 };
 export type IndexStatus = {
   ready: boolean; mode?: string; embedder?: string | null; by_kind: Record<string, { sources: number; chunks: number }>;
@@ -56,22 +61,106 @@ function Snippet({ text }: { text?: string }) {
   );
 }
 
-function HitRow({ h, n }: { h: Hit; n: number }) {
+/** Doc titles arrive as "file — file — heading" when the doc's H1 is its file name. */
+function cleanTitle(t: string): string {
+  return t.split(" — ").filter((part, i, all) => i === 0 || part !== all[i - 1]).join(" — ");
+}
+
+/** Answer prose with each [n] as a button that scrolls to source n; a number with no source is struck out. */
+function CitedText({ text, sources }: { text: string; sources: number }) {
+  const parts = text.split(/(\[\d+\])/g);
+  return (
+    <>
+      {parts.map((p, i) => {
+        const m = /^\[(\d+)\]$/.exec(p);
+        if (!m) return <span key={i}>{p}</span>;
+        const n = Number(m[1]);
+        if (n < 1 || n > sources) return <span key={i} className="font-mono text-danger line-through" title="Cites a source that was never given">{p}</span>;
+        return (
+          <button key={i} type="button" title={`Jump to source ${n}`}
+            onClick={() => document.getElementById(`src-${n}`)?.scrollIntoView({ behavior: "smooth", block: "center" })}
+            className="mx-0.5 rounded bg-primary/15 px-1 font-mono text-[11px] text-primary hover:bg-primary/25">{n}</button>
+        );
+      })}
+    </>
+  );
+}
+
+/** Measured facts about the answer's citations: how many sources it cites and whether any citation is invented.
+ *  It cannot say the answer is right; the reader checks that by clicking a citation. */
+function Grounding({ cited, total, invalid }: { cited: number; total: number; invalid: number }) {
+  const ok = cited > 0 && invalid === 0;
+  return (
+    <div className="flex flex-wrap items-center gap-3 border-t border-border px-4 py-2 text-[11px]">
+      <span className={ok ? "text-success" : invalid ? "text-danger" : "text-warning"}
+        title="Checks that each [n] names a source that was given; it does not judge whether the answer is right">
+        {ok ? "Every citation resolves to a source" : invalid ? "Cites sources that were never given" : "No citations"}</span>
+      <span className="text-muted-foreground">cites <Num p="measured">{cited}</Num> of <Num p="measured">{total}</Num> sources</span>
+      <span className={invalid ? "text-danger" : "text-muted-foreground"}><Num p="measured">{invalid}</Num> invented citations</span>
+      <span className="ml-auto text-muted-foreground">click a number to check its source</span>
+    </div>
+  );
+}
+
+const KIND_LABEL: Record<Kind, string> = { code: "code", doc: "docs", rule: "rules", memory: "memory", request: "past requests", review: "reviews" };
+
+/** What the harness put in front of the answer model, beyond the question: indexed passages by
+ *  kind, the Graphify map of the code, and the one rule it answers under. */
+function ModelSaw({ r }: { r: AskResult }) {
+  const byKind = r.hits.reduce<Partial<Record<Kind, number>>>((m, h) => ({ ...m, [h.kind]: (m[h.kind] ?? 0) + 1 }), {});
+  const fromGraph = r.hits.filter((h) => h.matched_by.some((m) => m.startsWith("graph:"))).length;
+  return (
+    <Card>
+      <CardHeader title="What the model was given" subtitle="Beyond your question: the project's own context, picked locally before the model ran." right={<Prov p="measured" />} />
+      <div className="grid gap-4 px-4 pb-4 md:grid-cols-3">
+        <div>
+          <div className="metric text-2xl font-semibold"><Num p="measured">{r.hits.length}</Num></div>
+          <div className="text-xs text-muted-foreground">numbered sources</div>
+          <div className="mt-2 flex flex-wrap gap-1">
+            {(Object.entries(byKind) as [Kind, number][]).map(([k, n]) => <Badge key={k}>{n} {KIND_LABEL[k]}</Badge>)}
+            {fromGraph ? <Badge tone="accent">{fromGraph} added by the graph</Badge> : null}
+          </div>
+        </div>
+        <div>
+          <div className="metric text-2xl font-semibold"><Num p="measured">{r.graph?.length ?? 0}</Num></div>
+          <div className="text-xs text-muted-foreground">files on the import-graph map</div>
+          <ul className="mt-2 space-y-0.5">
+            {(r.graph ?? []).slice(0, 4).map((g) => (
+              <li key={g.path} className="flex items-center gap-2 text-[11px]">
+                <span className={cn("rounded px-1 font-mono", g.role === "match" ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground")}>{g.role}</span>
+                <span className="truncate font-mono" title={`${g.path} · ${g.dependents} dependents`}>{g.path}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div>
+          <div className="text-xs font-medium">The rule it answers under</div>
+          <p className="mt-1 text-xs text-muted-foreground">Use only the numbered sources, cite every claim with [n], say so when the sources do not answer, never invent paths, functions or session events.</p>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+function HitRow({ h, n, cited }: { h: Hit; n: number; cited?: boolean }) {
   const Icon = ICON[h.kind] ?? FileText;
-  const target = h.kind === "request" ? `/requests/${encodeURIComponent(h.ref)}` : h.kind === "review" && h.session_id ? `/project/sessions/${encodeURIComponent(h.session_id)}` : null;
+  const [copied, setCopied] = useState(false);
+  const title = cleanTitle(h.title);
+  const target = h.kind === "request" ? `/requests/${encodeURIComponent(h.ref)}` : h.kind === "review" && h.session_id ? `/chats/${encodeURIComponent(h.session_id)}` : null;
   const where = h.kind === "request" || h.kind === "review" ? `${h.kind} ${h.ref}` : h.ref;
   return (
-    <li className="px-4 py-3">
+    <li id={`src-${n}`} className={cn("scroll-mt-4 px-4 py-3", cited && "border-l-2 border-primary bg-primary/5")}>
       <div className="flex items-center gap-2 text-xs">
-        <span className="w-6 shrink-0 font-mono text-muted-foreground">[{n}]</span>
+        <span className={cn("w-6 shrink-0 font-mono", cited ? "text-primary" : "text-muted-foreground")}>[{n}]</span>
         <Icon size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-        {target ? <Link to={target} className="truncate font-medium hover:text-primary hover:underline">{h.title}</Link> : <span className="truncate font-medium">{h.title}</span>}
+        {target ? <Link to={target} className="truncate font-medium hover:text-primary hover:underline" title={title}>{title}</Link> : <span className="truncate font-medium" title={title}>{title}</span>}
         <span className="ml-auto flex shrink-0 items-center gap-1">
           {h.matched_by.map((m) => <Badge key={m} tone={m === "semantic" ? "accent" : "primary"}>{m}</Badge>)}
         </span>
       </div>
       <div className="ml-8 mt-0.5 flex items-center gap-2">
-        <button type="button" className="truncate font-mono text-[10px] text-muted-foreground hover:text-foreground" title="Copy citation" onClick={() => copyText(where)}>{where}</button>
+        <button type="button" className="truncate font-mono text-[10px] text-muted-foreground hover:text-foreground" title="Copy citation" onClick={async () => { if (await copyText(where)) { setCopied(true); setTimeout(() => setCopied(false), 1200); } }}>{where}</button>
+        {copied ? <span className="text-[10px] text-success" role="status">copied</span> : null}
         {h.ts && (h.kind === "request" || h.kind === "review") ? <time dateTime={h.ts} className="text-[10px] text-muted-foreground">{relTime(h.ts)}</time> : null}
       </div>
       <div className="ml-8"><Snippet text={h.snippet} /></div>
@@ -79,9 +168,16 @@ function HitRow({ h, n }: { h: Hit; n: number }) {
   );
 }
 
+function noModelHint(m?: AnswerModel): string {
+  if (m?.provider === "none") return "No answer is generated here: AGENT_SPEC_LLM=none.";
+  if (!m?.cursor && !m?.ollama) return "No answer model found: install and log in to cursor-agent, or start a local Ollama chat model.";
+  return "The answer model did not respond; see the warning below.";
+}
+
 /** PI-005: ask the project. Retrieval over the local index is shown as Measured sources with
- *  citations; an answer appears only when a local model is configured, and is labelled. The
- *  default path hands the question and the sources to Cursor through /agent-spec-ask. */
+ *  citations. The answer comes from cursor-agent (read-only ask mode), else the local Ollama,
+ *  and is labelled with the model that wrote it and why Cursor was skipped. With no model
+ *  (AGENT_SPEC_LLM=none) the question and sources go to Cursor through /agent-spec-ask. */
 export function Ask() {
   const [params, setParams] = useSearchParams();
   const q = params.get("q") ?? "";
@@ -130,7 +226,7 @@ export function Ask() {
           {st?.ready ? (
             <>Local index: <Num p="measured">{total}</Num> passages from <Num p="measured">{Object.values(st.by_kind).reduce((a, b) => a + b.sources, 0)}</Num> sources ·
               {" "}<span className="font-medium">{st.mode === "hybrid" ? `keyword + semantic (${st.embedder})` : "keyword (BM25); semantic turns on by itself once the index has vectors and Ollama serves that model (agent-spec-live.py embeds them)"}</span>
-              {st.last ? <> · updated <time dateTime={st.last.ts}>{relTime(st.last.ts)}</time></> : null} · nothing leaves this machine</>
+              {st.last ? <> · updated <time dateTime={st.last.ts}>{relTime(st.last.ts)}</time></> : null} · the index stays on this machine; a cursor-agent answer sends the question and redacted sources to Cursor</>
           ) : status.isLoading ? "Loading index…" : "The index is empty. It builds in the background while the dashboard runs, or run: agent-spec-platform.py ingest index"}
         </p>
       </form>
@@ -145,7 +241,7 @@ export function Ask() {
           </ul>
         </Card>
       ) : result.isLoading ? (
-        <p className="text-xs text-muted-foreground">Searching…</p>
+        <p className="text-xs text-muted-foreground">Searching the index, then asking the answer model (cursor-agent can take up to a minute)…</p>
       ) : result.isError || !r ? (
         <Empty title="Search failed" hint={String(result.error ?? "")} />
       ) : (
@@ -153,15 +249,17 @@ export function Ask() {
           {r.answer ? (
             <Card>
               <CardHeader title="Answer" subtitle={<span className="font-mono">{r.answer.model} · from the sources below only</span>} right={<Prov p="ai_judged" />} />
-              <div className="whitespace-pre-wrap px-4 pb-4 text-sm leading-relaxed">{r.answer.text}</div>
+              {r.answer.fallback_from ? <p className="px-4 pb-2 text-xs text-warning">Fallback answer: {r.answer.fallback_from}</p> : null}
+              <div className="whitespace-pre-wrap px-4 pb-4 text-sm leading-relaxed"><CitedText text={r.answer.text} sources={r.hits.length} /></div>
               {r.answer.uncited ? <p className="px-4 pb-3 text-xs text-warning">The answer cites no source; treat it as unverified.</p> : null}
+              <Grounding cited={r.answer.cited.length} total={r.hits.length} invalid={r.answer.invalid_cites?.length ?? 0} />
             </Card>
           ) : r.hits.length ? (
             <Card>
               <div className="flex flex-wrap items-center gap-3 px-4 py-3">
                 <div className="min-w-0 flex-1 text-xs">
                   <div className="font-medium">Get a cited answer from Cursor</div>
-                  <p className="text-muted-foreground">Paste into Cursor: the agent reads these sources with <span className="font-mono">/agent-spec-ask</span> and answers with citations. No answer is generated here without a local model (<span className="font-mono">AGENT_SPEC_LLM=ollama:&lt;model&gt;</span>).</p>
+                  <p className="text-muted-foreground">Paste into Cursor: the agent reads these sources with <span className="font-mono">/agent-spec-ask</span> and answers with citations. {noModelHint(r.answer_model)}</p>
                 </div>
                 <Button size="sm" onClick={async () => { if (r.cursor_prompt && await copyText(r.cursor_prompt)) { setCopied(true); setTimeout(() => setCopied(false), 1500); } }}>
                   <Copy size={12} />{copied ? "Copied" : "Copy prompt for Cursor"}
@@ -170,12 +268,14 @@ export function Ask() {
             </Card>
           ) : null}
 
+          {r.answer ? <ModelSaw r={r} /> : null}
+
           {r.warnings.map((w) => <p key={w} className="text-xs text-warning">{w}</p>)}
 
           <Card>
             <CardHeader title="Sources" subtitle={<>Ranked by {r.mode === "hybrid" ? "reciprocal rank fusion of BM25 and embedding similarity" : "BM25 over text and split identifiers"}</>}
               right={<span className="flex items-center gap-2"><Num p="measured" className="text-xs">{r.hits.length}</Num><Prov p="measured" /></span>} />
-            {r.hits.length ? <ul className="divide-y divide-border">{r.hits.map((h, i) => <HitRow key={h.chunk_id} h={h} n={i + 1} />)}</ul> : (
+            {r.hits.length ? <ul className="divide-y divide-border">{r.hits.map((h, i) => <HitRow key={h.chunk_id} h={h} n={i + 1} cited={r.answer?.cited.includes(i + 1)} />)}</ul> : (
               <Empty title="Nothing matched" hint="Try different words, remove a filter, or widen the time range." />
             )}
           </Card>

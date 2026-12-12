@@ -63,8 +63,86 @@ def cursor_user_dir(env=None, platform=None, home=None, wsl=None):
     return None
 
 
+# Stores copied from another machine (e.g. a Mac's `~/Library/Application Support/Cursor/User`)
+# live under ~/.cursor/imported/<name>/User/ (or <name>/ directly). They are read exactly like the
+# local store; each conversation is tagged with the store's name.
+IMPORTS_ENV = "AGENT_SPEC_CURSOR_IMPORTS"
+_ACTIVE = threading.local()
+
+
+def imports_dir() -> str:
+    return os.environ.get(IMPORTS_ENV) or os.path.join(os.path.expanduser("~"), ".cursor", "imported")
+
+
+def imported_user_dirs() -> list:
+    """[(name, Cursor/User dir)] for every imported store holding `globalStorage/state.vscdb`."""
+    base, out = imports_dir(), []
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return out
+    for name in names:
+        for cand in (os.path.join(base, name, "User"), os.path.join(base, name)):
+            if os.path.isfile(os.path.join(cand, "globalStorage", "state.vscdb")):
+                out.append((name, cand))
+                break
+    return out
+
+
+def _store_label(user_dir: str) -> str:
+    m = re.match(r"^/mnt/[a-z]/Users/([^/]+)/AppData/Roaming/Cursor/User$", user_dir)
+    if m:
+        return "windows:" + m.group(1)
+    return "local"
+
+
+def local_user_dirs() -> list:
+    """Every candidate `Cursor/User` on this machine that holds a store, not only the first:
+    under WSL that is the Linux one (if any) and each Windows profile's.
+    AGENT_SPEC_CURSOR_USER_DIR names the one store to read, as it always did."""
+    out = []
+    cands = [os.environ[USER_DIR_ENV]] if os.environ.get(USER_DIR_ENV) else user_dir_candidates()
+    for cand in cands:
+        real = os.path.realpath(cand)
+        if os.path.isfile(os.path.join(real, "globalStorage", "state.vscdb")) and real not in out:
+            out.append(real)
+    return out
+
+
+def store_dirs() -> list:
+    """[(name, dir)]: every store on this machine ("local", "windows:<user>"), then every
+    imported one (its folder name under ~/.cursor/imported). Earlier stores win on
+    duplicate composer ids."""
+    out, seen = [], set()
+    for user_dir in local_user_dirs():
+        name = _store_label(user_dir)
+        if name in seen:
+            name = "%s:%d" % (name, len(out))
+        seen.add(name)
+        out.append((name, user_dir))
+    if os.environ.get(USER_DIR_ENV) and not os.environ.get(IMPORTS_ENV):
+        return out  # an explicit store means that store alone, unless imports are named too
+    return out + imported_user_dirs()
+
+
+class using_store:
+    """Point global_vscdb() / ws_storage() at one store for this thread while the block runs."""
+
+    def __init__(self, user_dir):
+        self.user_dir = user_dir
+
+    def __enter__(self):
+        self.prev = getattr(_ACTIVE, "dir", None)
+        _ACTIVE.dir = self.user_dir
+        return self
+
+    def __exit__(self, *exc):
+        _ACTIVE.dir = self.prev
+        return False
+
+
 def _store_path(*parts):
-    base = cursor_user_dir()
+    base = getattr(_ACTIVE, "dir", None) or cursor_user_dir()
     return os.path.join(base, *parts) if base else os.path.join("/nonexistent-cursor-store", *parts)
 
 
@@ -276,7 +354,7 @@ def _rows_from_kv(conn, ws_map) -> list:
     return [tuple(r) for r in rows]
 
 
-def get_cursor_workspaces():
+def get_cursor_workspaces(project: str | None = None):
     """Discover all workspaces and their composer sessions from Cursor local databases."""
     ws_map = {}
     ws_root = ws_storage()
@@ -352,9 +430,9 @@ def get_cursor_workspaces():
 
         result_workspaces = []
         # Current repo workspace first
-        cwd = os.getcwd()
+        cwd = os.path.abspath(project) if project else os.getcwd()
         sorted_ws = sorted(ws_map.values(), key=lambda w: (
-            0 if w["path"] == cwd else (1 if len(w["sessions"]) > 0 else 2),
+            0 if (w["path"] and os.path.abspath(w["path"]) == cwd) else (1 if len(w["sessions"]) > 0 else 2),
             -((w["sessions"][0].get("lastUpdatedAt") or 0) if w["sessions"] else 0)
         ))
 
@@ -380,11 +458,15 @@ def load_session_review(composer_id: str, project: str | None = None) -> dict | 
     """Load AI-judged review from .agent-spec/metrics/reviews/{composer_id}.json.
     Returns None if not reviewed (DEC-15 honest by construction).
     """
+    if not composer_id or not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$", composer_id):
+        return None
     proj = project or os.getcwd()
-    rev_dir = os.path.join(proj, ".agent-spec", "metrics", "reviews")
+    rev_dir = os.path.realpath(os.path.join(proj, ".agent-spec", "metrics", "reviews"))
     if not os.path.isdir(rev_dir):
         return None
-    rev_path = os.path.join(rev_dir, f"{composer_id}.json")
+    rev_path = os.path.realpath(os.path.join(rev_dir, f"{composer_id}.json"))
+    if not rev_path.startswith(rev_dir + os.sep):
+        return None
     if os.path.isfile(rev_path):
         try:
             with open(rev_path, "r", encoding="utf-8") as fh:
@@ -392,6 +474,62 @@ def load_session_review(composer_id: str, project: str | None = None) -> dict | 
         except Exception:
             return None
     return None
+
+
+def _bubble_rows(conn, composer_id: str) -> list:
+    """Every `bubbleId:<composer>:…` row via an indexed key range (a LIKE scan reads the whole
+    multi-GB table once per chat)."""
+    return conn.execute("SELECT key, value FROM cursorDiskKV WHERE key >= ? AND key < ?",
+                        (f"bubbleId:{composer_id}:", f"bubbleId:{composer_id};")).fetchall()
+
+
+def _ms(value) -> int:
+    if isinstance(value, (int, float)):
+        return int(value)
+    iso = _iso_ms(value) if value else None
+    return int(iso) if isinstance(iso, (int, float)) else 0
+
+
+def _ordered_bubbles(conn, composer_id: str, comp: dict, cap: int) -> list:
+    """Raw bubble dicts in conversation order, for both store layouts.
+
+    Older Cursor lists the order in `fullConversationHeadersOnly`. Current Cursor leaves that
+    empty and keys each turn's pieces under the prompt: `<prompt>` is the user message,
+    `<prompt>/s:N` the assistant's text and thinking, `<prompt>/t:N` a tool call with its
+    result. Turns are ordered by the prompt's time, pieces by their own start time.
+    """
+    headers = comp.get("fullConversationHeadersOnly") or [] if isinstance(comp, dict) else []
+    out = []
+    if headers:
+        for head in headers[:cap]:
+            bid = (head or {}).get("bubbleId")
+            if not bid:
+                continue
+            row = conn.execute("SELECT value FROM cursorDiskKV WHERE key = ?",
+                               (f"bubbleId:{composer_id}:{bid}",)).fetchone()
+            try:
+                b = json.loads(row[0]) if row and row[0] else None
+            except ValueError:
+                b = None
+            if isinstance(b, dict):
+                out.append(b)
+        return out
+    parsed, prompt_at = [], {}
+    for key, val in _bubble_rows(conn, composer_id):
+        try:
+            b = json.loads(val) if val else None
+        except ValueError:
+            continue
+        if not isinstance(b, dict):
+            continue
+        part = key[len("bubbleId:%s:" % composer_id):]
+        base, _, sub = part.partition("/")
+        at = _ms(b.get("startedAtMs") or b.get("createdAt"))
+        if not sub:
+            prompt_at[base] = at
+        parsed.append((base, 1 if sub else 0, at, part, b))
+    parsed.sort(key=lambda r: (prompt_at.get(r[0], r[2]), r[0], r[1], r[2], r[3]))
+    return [r[4] for r in parsed[:cap]]
 
 
 def _messages_from_bubbles(c, composer_id, comp_data, limit=300, cap=4000):
@@ -402,15 +540,7 @@ def _messages_from_bubbles(c, composer_id, comp_data, limit=300, cap=4000):
     except Exception:  # pragma: no cover - package import always works in the harness
         redact = str
     messages, tools, turn = [], [], 0
-    for head in (comp_data.get("fullConversationHeadersOnly") or [])[:limit]:
-        bid = (head or {}).get("bubbleId")
-        if not bid:
-            continue
-        row = c.execute("SELECT value FROM cursorDiskKV WHERE key = ?", (f"bubbleId:{composer_id}:{bid}",)).fetchone()
-        try:
-            b = json.loads(row[0]) if row and row[0] else {}
-        except Exception:
-            continue
+    for b in _ordered_bubbles(c, composer_id, comp_data, limit):
         tool = b.get("toolFormerData") or {}
         if isinstance(tool, dict) and tool.get("name"):
             params = tool.get("params") or tool.get("rawArgs") or ""
@@ -451,8 +581,23 @@ def _header_row(c, composer_id):
                                                 "totalLinesRemoved", "lastUpdatedAt")}))
 
 
-def get_cursor_session_detail(composer_id):
-    """Retrieve full structured dialogue, subagents, and automated evaluation for a session."""
+def get_cursor_session_detail(composer_id, project: str | None = None):
+    """Retrieve full structured dialogue, subagents, and automated evaluation for a session,
+    from the local store or, failing that, the first imported store that holds it."""
+    if getattr(_ACTIVE, "dir", None):
+        return _session_detail(composer_id, project)
+    for name, user_dir in store_dirs():
+        with using_store(user_dir):
+            out = _session_detail(composer_id, project)
+        if out is not None:
+            if isinstance(out, dict):
+                out.setdefault("store", name)
+            return out
+    return None
+
+
+def _session_detail(composer_id, project: str | None = None):
+    from .redact import redact
     conn = _connect_ro(global_vscdb())
     if not conn:
         return None
@@ -490,10 +635,9 @@ def get_cursor_session_detail(composer_id):
                 s_val = json.loads(sr[2]) if sr[2] else {}
                 
                 # Extract subagent prompt and response from cursorDiskKV
-                c.execute("SELECT key, value FROM cursorDiskKV WHERE key LIKE ? AND value LIKE \"%text%\"", (f"bubbleId:{sub_cid}:%",))
                 s_prompt = ""
                 s_response = ""
-                for bk, bv in c.fetchall():
+                for bk, bv in [r for r in _bubble_rows(c, sub_cid) if r[1] and "text" in str(r[1])]:
                     try:
                         bd = json.loads(bv)
                         if bd.get("type") == 1 and not s_prompt:
@@ -510,8 +654,8 @@ def get_cursor_session_detail(composer_id):
                     "type": sr[1] or "subagent",
                     "name": s_val.get("name") or "Subagent",
                     "status": s_val.get("status") or "completed",
-                    "prompt": s_prompt,
-                    "response": s_response,
+                    "prompt": redact(s_prompt),
+                    "response": redact(s_response),
                     "lastUpdatedAt": s_val.get("lastUpdatedAt") or 0
                 })
 
@@ -530,64 +674,60 @@ def get_cursor_session_detail(composer_id):
                         tools_executed.append({
                             "case": grp.get("toolCallCase"),
                             "status": grp.get("toolFormerStatus", "completed"),
-                            "path": grp.get("toolDisplayPath", "")
+                            "path": redact(str(grp.get("toolDisplayPath", "")))
                         })
             except Exception:
                 pass
 
-        # 5. Conversation Body
-        body_text = ""
-        s_conn = _connect_ro(search_db())
-        if s_conn:
-            try:
-                sc = s_conn.cursor()
-                sc.execute("""
-                    SELECT fts.body
-                    FROM conversations c
-                    JOIN conversation_fts fts ON fts.rowid = c.fts_rowid
-                    WHERE c.id = ?
-                """, (composer_id,))
-                sb_row = sc.fetchone()
-                if sb_row and sb_row[0]:
-                    body_text = sb_row[0]
-            finally:
-                s_conn.close()
-
-        # Parse messages into conversational turns
-        messages = []
-        if body_text:
-            raw_turns = re.split(r"(?m)^[^\n]*Cursor AI\n", body_text)
-            for idx, turn_chunk in enumerate(raw_turns):
-                chunk = turn_chunk.strip()
-                if not chunk:
-                    continue
-
-                if idx == 0:
-                    # First turn: user prompt starts it
-                    lines = chunk.split("\n", 1)
-                    user_text = lines[0].strip()
-                    ai_text = lines[1].strip() if len(lines) > 1 else ""
-                    if user_text:
-                        messages.append({"role": "user", "text": user_text, "turn": 1})
-                    if ai_text:
-                        messages.append({"role": "assistant", "text": ai_text, "turn": 1})
-                else:
-                    # Subsequent turns: first line is usually user prompt, remainder is assistant
-                    lines = chunk.split("\n", 1)
-                    user_text = lines[0].strip()
-                    ai_text = lines[1].strip() if len(lines) > 1 else ""
-
-                    if user_text and not user_text.startswith("<system_notification>"):
-                        messages.append({"role": "user", "text": user_text, "turn": idx + 1})
-                    if ai_text:
-                        messages.append({"role": "assistant", "text": ai_text, "turn": idx + 1})
-
+        # 5. Conversation Body: prefer structured bubbles (keeps multi-line prompts intact),
+        # fall back to conversation-search.db FTS text when bubbles are empty.
+        messages, bubble_tools = _messages_from_bubbles(c, composer_id, comp_data)
+        tools_executed = tools_executed or bubble_tools
         if not messages:
-            messages, bubble_tools = _messages_from_bubbles(c, composer_id, comp_data)
-            tools_executed = tools_executed or bubble_tools
+            body_text = ""
+            s_conn = _connect_ro(search_db())
+            if s_conn:
+                try:
+                    sc = s_conn.cursor()
+                    sc.execute("""
+                        SELECT fts.body
+                        FROM conversations c
+                        JOIN conversation_fts fts ON fts.rowid = c.fts_rowid
+                        WHERE c.id = ?
+                    """, (composer_id,))
+                    sb_row = sc.fetchone()
+                    if sb_row and sb_row[0]:
+                        body_text = sb_row[0]
+                finally:
+                    s_conn.close()
+
+            if body_text:
+                raw_turns = re.split(r"(?m)^[^\n]*Cursor AI\n", body_text)
+                for idx, turn_chunk in enumerate(raw_turns):
+                    chunk = turn_chunk.strip()
+                    if not chunk:
+                        continue
+
+                    if idx == 0:
+                        lines = chunk.split("\n", 1)
+                        user_text = lines[0].strip()
+                        ai_text = lines[1].strip() if len(lines) > 1 else ""
+                        if user_text:
+                            messages.append({"role": "user", "text": redact(user_text), "turn": 1})
+                        if ai_text:
+                            messages.append({"role": "assistant", "text": redact(ai_text), "turn": 1})
+                    else:
+                        lines = chunk.split("\n", 1)
+                        user_text = lines[0].strip()
+                        ai_text = lines[1].strip() if len(lines) > 1 else ""
+
+                        if user_text and not user_text.startswith("<system_notification>"):
+                            messages.append({"role": "user", "text": redact(user_text), "turn": idx + 1})
+                        if ai_text:
+                            messages.append({"role": "assistant", "text": redact(ai_text), "turn": idx + 1})
 
         # Load AI-judged review if available (honest by construction; None if unreviewed)
-        evaluation = load_session_review(composer_id)
+        evaluation = load_session_review(composer_id, project=project)
 
         return {
             "composerId": composer_id,
@@ -626,7 +766,92 @@ def _iso_ms(value):
     return None
 
 
+def _parse_breakdown(cats) -> dict:
+    """Parse Cursor `promptTokenBreakdown.categories` list -> {category_id: estimatedTokens}."""
+    if isinstance(cats, str):
+        try:
+            cats = json.loads(cats)
+        except (ValueError, TypeError):
+            return {}
+    if not isinstance(cats, list):
+        return {}
+    breakdown = {}
+    for c in cats:
+        if isinstance(c, dict) and isinstance(c.get("estimatedTokens"), int):
+            breakdown[str(c.get("id") or c.get("label"))] = c["estimatedTokens"]
+    return breakdown
+
+
+def _parse_bubble(b: dict, redact_fn, text_cap: int = 2000) -> dict:
+    """Normalize and redact one Cursor `bubbleId:*` dictionary."""
+    tf = b.get("toolFormerData") if isinstance(b.get("toolFormerData"), dict) else {}
+    tool = None
+    if tf.get("name"):
+        params = tf.get("params") or tf.get("rawArgs") or ""
+        result = tf.get("result")
+        tool = {
+            "name": str(tf["name"])[:64],
+            "status": str(tf.get("status") or "completed")[:32],
+            "params": redact_fn(str(params))[:300],
+            "params_bytes": len(str(params)),
+            "result_bytes": len(str(result or "")),
+            "result_preview": redact_fn(str(result or "").strip())[:240] if result else "",
+            "tool_call_id": tf.get("toolCallId"),
+        }
+    return {
+        "type": b.get("type"),
+        "created": _iso_ms(b.get("createdAt")),
+        "text": redact_fn((b.get("text") or "").strip())[:text_cap],
+        "text_chars": len(b.get("text") or ""),
+        "thinking_ms": b.get("thinkingDurationMs"),
+        "tool": tool,
+    }
+
+
+def _workspace_by_path() -> dict:
+    ws_map = {}
+    root = ws_storage()
+    if os.path.isdir(root):
+        for d in os.listdir(root):
+            try:
+                with open(os.path.join(root, d, "workspace.json"), encoding="utf-8") as fh:
+                    dt = json.load(fh)
+                ws_map[d] = {"path": folder_path(dt.get("folder") or dt.get("workspace") or "")}
+            except (OSError, ValueError):
+                continue
+    return ws_map
+
+
+def _resolve_composer_workspace(comp: dict, cid: str, ws_map: dict) -> str | None:
+    if ws_map:
+        owner = _workspace_composers(list(ws_map))
+        if owner.get(cid) and (ws_map.get(owner[cid]) or {}).get("path"):
+            return ws_map[owner[cid]]["path"]
+    for repo in comp.get("trackedGitRepos") or []:
+        if isinstance(repo, dict) and repo.get("repoPath"):
+            p = _unc_to_path(str(repo["repoPath"])).rstrip("/")
+            if p:
+                return p
+    return None
+
+
 def context_usage(path=None) -> dict:
+    """Cursor's context counters for every top-level chat, across the local and imported stores.
+    See _context_usage_one for the shape; `floor` is the local store's when it has one."""
+    if path or getattr(_ACTIVE, "dir", None):
+        return _context_usage_one(path)
+    merged, floor = {}, None
+    for name, user_dir in store_dirs():
+        with using_store(user_dir):
+            one = _context_usage_one(None)
+        for cid, row in (one.get("by_id") or {}).items():
+            merged.setdefault(cid, row)
+        if floor is None or (name == "local" and one.get("floor")):
+            floor = one.get("floor") if one.get("floor") is not None else floor
+    return {"by_id": merged, "floor": floor} if merged else {}
+
+
+def _context_usage_one(path=None) -> dict:
     """Cursor's own context counters for every top-level chat (context budget, exact).
 
     Returns {"by_id": {composer_id: {"used", "limit", "percent", "name", "updated",
@@ -661,13 +886,7 @@ def context_usage(path=None) -> dict:
     for cid, used, limit, pct, _subs, name, updated, cats in rows:
         if cid in children or not isinstance(used, int) or used <= 0:
             continue
-        breakdown = {}
-        try:
-            for c in json.loads(cats) if cats else []:
-                if isinstance(c, dict) and isinstance(c.get("estimatedTokens"), int):
-                    breakdown[str(c.get("id") or c.get("label"))] = c["estimatedTokens"]
-        except (ValueError, TypeError):
-            breakdown = {}
+        breakdown = _parse_breakdown(cats)
         by_id[cid] = {"used": used, "limit": limit if isinstance(limit, int) else None,
                       "percent": round(pct, 1) if isinstance(pct, (int, float)) else None,
                       "name": name if isinstance(name, str) else None,
@@ -676,7 +895,180 @@ def context_usage(path=None) -> dict:
     return {"by_id": by_id, "floor": min((v["used"] for v in by_id.values()), default=None)}
 
 
-def store_conversations(limit: int = 200, bubble_cap: int = 600) -> list:
+def composer_context_data(composer_id: str, path=None, bubble_cap: int = 600) -> dict | None:
+    """Context payload for one composer from `path`, else the first store (local, then imported)
+    that holds it. See _composer_context_one."""
+    if path or getattr(_ACTIVE, "dir", None):
+        return _composer_context_one(composer_id, path, bubble_cap)
+    for _name, user_dir in store_dirs():
+        with using_store(user_dir):
+            out = _composer_context_one(composer_id, None, bubble_cap)
+        if out is not None:
+            return out
+    return None
+
+
+def _composer_context_one(composer_id: str, path=None, bubble_cap: int = 600) -> dict | None:
+    """Detailed Cursor store context payload for one composer in a single DB open.
+
+    Returns breakdown categories, raw `promptContextUsageTree`, subagent flag,
+    machine fresh-chat floor, and ordered fallback bubbles (even when
+    `fullConversationHeadersOnly` is empty). Returns None when absent or unreadable.
+    """
+    from .redact import redact
+    if not composer_id:
+        return None
+    conn = _connect_ro(path or global_vscdb())
+    if not conn:
+        return None
+    try:
+        row = conn.execute("SELECT value FROM cursorDiskKV WHERE key = ?",
+                           (f"composerData:{composer_id}",)).fetchone()
+        if not row or not row[0]:
+            return None
+        try:
+            comp = json.loads(row[0])
+        except ValueError:
+            return None
+        if not isinstance(comp, dict):
+            return None
+
+        # Compute machine fresh-chat floor & subagent status from the same open DB.
+        sub_rows = conn.execute(
+            "SELECT substr(key, 14), json_extract(value, '$.contextTokensUsed'), "
+            "json_extract(value, '$.subagentComposerIds'), json_extract(value, '$.subagentTypeName'), "
+            "json_extract(value, '$.promptTokenBreakdown.categories') "
+            "FROM cursorDiskKV WHERE key LIKE 'composerData:%' AND json_valid(value)"
+        ).fetchall()
+        children = set()
+        for _cid, _u, subs, _st, _cats in sub_rows:
+            try:
+                children.update(json.loads(subs) if subs else [])
+            except (ValueError, TypeError):
+                continue
+        is_subagent = composer_id in children or bool(comp.get("isSubagent") or comp.get("subagentTypeName"))
+        floor_cands = []
+        for _cid, u, _subs, stype, cats in sub_rows:
+            if _cid in children or stype:
+                continue
+            if isinstance(u, int) and u > 0:
+                floor_cands.append(u)
+            bd = _parse_breakdown(cats)
+            if bd:
+                fixed = sum(v for k, v in bd.items()
+                            if k not in ("conversation", "summarized_conversation") and isinstance(v, int))
+                if fixed > 0:
+                    floor_cands.append(fixed)
+        m_floor = min(floor_cands) if floor_cands else None
+
+        pb = comp.get("promptTokenBreakdown") if isinstance(comp.get("promptTokenBreakdown"), dict) else {}
+        cats_raw = pb.get("categories") if isinstance(pb.get("categories"), list) else []
+        breakdown = _parse_breakdown(cats_raw)
+        tree = comp.get("promptContextUsageTree") if isinstance(comp.get("promptContextUsageTree"), dict) else None
+
+        # Only pull bubbles when the tree has no conversation/message nodes.
+        tree_nodes = (tree or {}).get("nodes") or []
+        has_conv_nodes = any(isinstance(n, dict) and n.get("kind") in
+                             ("user_message", "assistant_message", "tool_call_pair", "summary_message")
+                             for n in tree_nodes)
+        bubbles = []
+        if not has_conv_nodes:
+            bubbles = [_parse_bubble(b, redact, text_cap=500)
+                       for b in _ordered_bubbles(conn, composer_id, comp, bubble_cap)]
+
+        model_cfg = comp.get("modelConfig") if isinstance(comp.get("modelConfig"), dict) else {}
+        ws_map = _workspace_by_path() if path is None else {}
+        workspace = _resolve_composer_workspace(comp, composer_id, ws_map) if path is None else None
+        if not workspace:
+            for repo in comp.get("trackedGitRepos") or []:
+                if isinstance(repo, dict) and repo.get("repoPath"):
+                    workspace = _unc_to_path(str(repo["repoPath"])).rstrip("/") or None
+                    if workspace:
+                        break
+
+        used = pb.get("totalUsedTokens") if isinstance(pb.get("totalUsedTokens"), int) else comp.get("contextTokensUsed")
+        limit = pb.get("maxTokens") if isinstance(pb.get("maxTokens"), int) else comp.get("contextTokenLimit")
+        pct = comp.get("contextUsagePercent")
+        if pct is None and isinstance(used, int) and isinstance(limit, int) and limit > 0:
+            pct = round(100.0 * used / limit, 1)
+
+        return {
+            "composer_id": composer_id,
+            "name": comp.get("name") or "Untitled Session",
+            "workspace": workspace,
+            "model": model_cfg.get("modelName"),
+            "created": _iso_ms(comp.get("createdAt")),
+            "updated": _iso_ms(comp.get("lastUpdatedAt") or comp.get("createdAt")),
+            "used": used if isinstance(used, int) else 0,
+            "limit": limit if isinstance(limit, int) else None,
+            "percent": round(pct, 1) if isinstance(pct, (int, float)) else None,
+            "is_subagent": is_subagent,
+            "machine_floor": m_floor,
+            "breakdown": breakdown or None,
+            "categories_raw": cats_raw,
+            "tree": tree,
+            "bubbles": bubbles,
+        }
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
+def store_conversations(limit: int = 200, bubble_cap: int = 600, keep=None) -> list:
+    """Recent composers from the local store and every imported store, each tagged with
+    `store` ("local" or the import's folder name). A composer id seen in an earlier store
+    is not repeated. `keep(workspace) -> bool`, when given, filters before `limit` applies
+    and before any bubble is read, so a project's older chats are not cut by others."""
+    if getattr(_ACTIVE, "dir", None):
+        return _store_conversations_one(limit, bubble_cap, keep)
+    out, seen = [], set()
+    for name, user_dir in store_dirs():
+        with using_store(user_dir):
+            rows = _store_conversations_one(limit, bubble_cap, keep)
+        for conv in rows:
+            if conv["composer_id"] in seen:
+                continue
+            seen.add(conv["composer_id"])
+            conv["store"] = name
+            out.append(conv)
+    return out
+
+
+def _header_rows(conn, ws_map) -> list:
+    """Newest first. Current Cursor keeps a `composerHeaders` table with each chat's workspace
+    id; older stores only have `composerData:<id>` rows (see _rows_from_kv)."""
+    try:
+        return conn.execute("SELECT composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, "
+                            "subagentTypeName, value FROM composerHeaders ORDER BY lastUpdatedAt DESC").fetchall()
+    except sqlite3.OperationalError:
+        return _rows_from_kv(conn, ws_map)
+
+
+def _composer_workspace(comp: dict, wid, ws_map: dict) -> str | None:
+    """The folder a chat ran in: its workspaceStorage entry, else the chat's own
+    `workspaceIdentifier` (folder URI or .code-workspace path, present even when that
+    workspace's storage was not copied), else its first tracked git repo."""
+    path = (ws_map.get(wid) or {}).get("path") if wid else None
+    if path:
+        return path
+    ident = comp.get("workspaceIdentifier") if isinstance(comp, dict) else None
+    if isinstance(ident, dict):
+        for key in ("uri", "configPath"):
+            ref = ident.get(key)
+            if isinstance(ref, dict):
+                raw = ref.get("fsPath") or ref.get("path") or ref.get("external")
+                if raw:
+                    return folder_path(str(raw)) if "://" in str(raw) else str(raw)
+            elif isinstance(ref, str) and ref:
+                return folder_path(ref)
+    for repo in (comp.get("trackedGitRepos") or []) if isinstance(comp, dict) else []:
+        if isinstance(repo, dict) and repo.get("repoPath"):
+            return _unc_to_path(str(repo["repoPath"])).rstrip("/") or None
+    return None
+
+
+def _store_conversations_one(limit: int = 200, bubble_cap: int = 600, keep=None) -> list:
     """Every recent composer in Cursor's local store (unofficial, DV-010 history source).
 
     Returns dicts: {composer_id, name, workspace, model, mode, status, created, updated,
@@ -687,57 +1079,28 @@ def store_conversations(limit: int = 200, bubble_cap: int = 600) -> list:
     conn = _connect_ro(global_vscdb())
     if not conn:
         return []
-    ws_map = {}
-    root = ws_storage()
-    if os.path.isdir(root):
-        for d in os.listdir(root):
-            try:
-                with open(os.path.join(root, d, "workspace.json"), encoding="utf-8") as fh:
-                    dt = json.load(fh)
-                ws_map[d] = {"path": folder_path(dt.get("folder") or dt.get("workspace") or "")}
-            except (OSError, ValueError):
-                continue
+    ws_map = _workspace_by_path()
     try:
         try:
-            heads = _rows_from_kv(conn, ws_map)
+            heads = _header_rows(conn, ws_map)
         except sqlite3.OperationalError:
             return []
         out = []
-        for cid, wid, created, updated, _arch, _sub, sub_type, _val in heads[:limit]:
+        for cid, wid, created, updated, _arch, _sub, sub_type, _val in heads:
+            if len(out) >= limit:
+                break
             row = conn.execute("SELECT value FROM cursorDiskKV WHERE key = ?", (f"composerData:{cid}",)).fetchone()
             try:
                 comp = json.loads(row[0]) if row and row[0] else {}
             except ValueError:
                 comp = {}
-            bubbles = []
-            for head in (comp.get("fullConversationHeadersOnly") or [])[:bubble_cap]:
-                bid = (head or {}).get("bubbleId")
-                if not bid:
-                    continue
-                b_row = conn.execute("SELECT value FROM cursorDiskKV WHERE key = ?",
-                                     (f"bubbleId:{cid}:{bid}",)).fetchone()
-                try:
-                    b = json.loads(b_row[0]) if b_row and b_row[0] else None
-                except ValueError:
-                    b = None
-                if not isinstance(b, dict):
-                    continue
-                tf = b.get("toolFormerData") if isinstance(b.get("toolFormerData"), dict) else {}
-                tool = None
-                if tf.get("name"):
-                    params = tf.get("params") or tf.get("rawArgs") or ""
-                    result = tf.get("result")
-                    tool = {"name": str(tf["name"])[:64], "status": str(tf.get("status") or "completed")[:32],
-                            "params": redact(str(params))[:300],
-                            "params_bytes": len(str(params)), "result_bytes": len(str(result or "")),
-                            "tool_call_id": tf.get("toolCallId")}
-                bubbles.append({"type": b.get("type"), "created": _iso_ms(b.get("createdAt")),
-                                "text": redact((b.get("text") or "").strip())[:2000],
-                                "text_chars": len(b.get("text") or ""),
-                                "thinking_ms": b.get("thinkingDurationMs"), "tool": tool})
+            workspace = _composer_workspace(comp, wid, ws_map)
+            if keep is not None and not keep(workspace):
+                continue
+            bubbles = [_parse_bubble(b, redact, text_cap=2000) for b in _ordered_bubbles(conn, cid, comp, bubble_cap)]
             model = (comp.get("modelConfig") or {}).get("modelName") if isinstance(comp.get("modelConfig"), dict) else None
             out.append({"composer_id": cid, "name": comp.get("name") or "Untitled session",
-                        "workspace": (ws_map.get(wid) or {}).get("path") if wid else None,
+                        "workspace": workspace,
                         "model": model, "mode": comp.get("unifiedMode") or comp.get("forceMode"),
                         "status": comp.get("status"), "created": created, "updated": updated,
                         "subagent_ids": list(comp.get("subagentComposerIds") or []),

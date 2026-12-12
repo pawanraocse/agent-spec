@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { GitBranch, HardDrive, RefreshCw } from "lucide-react";
+import { Link } from "react-router-dom";
 import { apiGet, apiPost } from "../api/client";
 import { Num, Stat } from "../components/Num";
 import { Badge } from "../components/ui/badge";
 import { Card, CardHeader, Empty } from "../components/ui/card";
 import { fmtBytes, relTime } from "../lib/utils";
+import { PageSkeleton } from "../components/ui/skeleton";
 
 type GitState = { branch: string | null; head_sha: string; dirty: boolean | null; operation: string | null; conflicts: number };
 type Failure = { finished: string; error: string | null };
@@ -43,7 +45,7 @@ export function IndexHealth() {
     },
   });
   const d = q.data;
-  if (!d) return <p className="p-6 text-xs text-muted-foreground">{q.isError ? "Could not load index health." : "Loading…"}</p>;
+  if (!d) return q.isError ? <p className="p-6 text-xs text-danger">Could not load index health.</p> : <PageSkeleton label="Loading index health" />;
   const g = d.graph;
   const built = g.graph_git;
   return (
@@ -66,7 +68,10 @@ export function IndexHealth() {
       <Card>
         <CardHeader title="Knowledge graph" subtitle="What the graph was built from, against what git says now."
           right={
-            <div className="flex gap-2">
+            <div className="flex items-center gap-2">
+              <Link to="/project/graph" className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-primary hover:bg-muted">
+                Open Graphify Index →
+              </Link>
               {d.actions.includes("rebuild-graph") ? (
                 <button type="button" disabled={run.isPending} onClick={() => run.mutate("rebuild-graph")}
                   className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50">
@@ -95,8 +100,9 @@ export function IndexHealth() {
             <dt className="text-muted-foreground">Graph / cache</dt>
             <dd><Num p="measured">{fmtBytes(g.graph_bytes)}</Num> / <Num p="measured">{fmtBytes(g.cache_bytes)}</Num></dd></div>
           <div className="flex items-center gap-2"><dt className="text-muted-foreground">Last failure</dt>
-            <dd className={g.last_failure ? "text-danger" : ""} data-figure-exempt>
-              {g.last_failure ? <><time dateTime={g.last_failure.finished}>{relTime(g.last_failure.finished)}</time> — {g.last_failure.error}</> : "none recorded"}
+            {/* A failure older than the last good build is history, not an alarm. */}
+            <dd className={g.last_failure ? (g.finished && g.finished > g.last_failure.finished ? "text-muted-foreground" : "text-danger") : ""} data-figure-exempt>
+              {g.last_failure ? <><time dateTime={g.last_failure.finished}>{relTime(g.last_failure.finished)}</time> — {g.last_failure.error}{g.finished && g.finished > g.last_failure.finished ? <span className="text-success"> · builds succeeded since</span> : null}</> : "none recorded"}
             </dd></div>
         </dl>
         {run.data ? (

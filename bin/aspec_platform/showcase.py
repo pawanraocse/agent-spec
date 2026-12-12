@@ -12,7 +12,7 @@ import os
 import statistics
 from collections import defaultdict
 
-from . import common, impact, observe, rag_eval, retrieval, savings, traces
+from . import common, impact, observe, rag_eval, retrieval, traces
 
 RECENT = 150          # requests the per-request impact model runs over (it is O(spans))
 PROMPTS = 15
@@ -80,7 +80,10 @@ def overview(project: str, conn) -> dict:
     by_trace = defaultdict(list)
     for s in all_s:
         by_trace[s["trace_id"]].append(s)
-    recent = [t for t in all_t if t.get("status") != "demo_seed"][:RECENT]
+    # Same population as Today: no demo rows, no headless CLI runs (hook probes, benches).
+    real = [t for t in all_t if t.get("status") != "demo_seed" and t.get("origin") != "cli"]
+    recent = real[:RECENT]
+    display_ids = {t["trace_id"] for t in traces.dedup_display_traces(recent)[:PROMPTS]}
 
     rows = []
     totals = defaultdict(int)
@@ -115,7 +118,8 @@ def overview(project: str, conn) -> dict:
                          ("read_ranged", tools.get("read_ranged") or 0), ("graph", tools.get("graph") or 0),
                          ("subagents", tools.get("subagents") or 0)):
             totals[key] += val
-        rows.append({"trace_id": t["trace_id"], "session_id": t.get("session_id"), "prompt": (t.get("prompt") or "")[:160],
+        rows.append({"trace_id": t["trace_id"], "session_id": t.get("session_id"),
+                     "prompt": traces.clean_prompt(t.get("prompt") or "")[:160],
                      "model": t.get("model"), "status": t.get("status"), "start": t.get("start"),
                      "duration_ms": t.get("duration_ms"), "tools": t.get("tool_count") or 0,
                      "errors": t.get("error_count") or 0, "guard": t.get("guard_count") or 0,
@@ -150,16 +154,13 @@ def overview(project: str, conn) -> dict:
         d["tools"] += r["tools"]
     trend = [dict(day=k, **v) for k, v in sorted(days.items()) if k != "unknown"][-14:]
 
-    est = savings.savings(conn, {k: v[0] for k, v in savings.WEIGHTS.items()}) if conn is not None else None
-    quality = []
-    for rev in observe.reviews(project):
-        if isinstance(rev.get("score"), (int, float)):
-            quality.append(rev["score"])
+    revs = observe.reviews(project)
+    quality = [rev["score"] for rev in revs if isinstance(rev.get("score"), (int, float))]
     idx = retrieval.index_status(conn) if conn is not None else {"ready": False, "by_kind": {}}
     rag = rag_eval.latest(conn) if conn is not None else None
 
     return {
-        "requests": n,
+        "requests": n, "requests_total": len(real),
         "tokens": {
             "avoided": totals["avoided"], "plain_cursor": totals["plain"], "context_in": totals["context_in"],
             "reduction_pct": _pct(totals["avoided"], totals["plain"]),
@@ -167,7 +168,7 @@ def overview(project: str, conn) -> dict:
             # None, not 0%, when no response reported a cache figure (Ollama and Cursor hooks do not):
             # a measured 0% would claim the cache never hit.
             "cache_share_pct": _pct(totals["cache_read"], totals["billed_in"]) if totals["cache_reported"] else None,
-            "whole_file_estimate": est, "provenance": "estimated",
+            "provenance": "estimated",
         },
         "efficiency": {
             "tools_per_request": round(totals["tools"] / n, 2) if n else None,
@@ -182,7 +183,7 @@ def overview(project: str, conn) -> dict:
             "completed_pct": _pct(completed, n),
             "tool_error_pct": _pct(totals["errors"], totals["tools"]),
             "rules_pass_pct": _pct(rules_pass, rules_total), "rules_checked": rules_total,
-            "review_score_avg": round(statistics.mean(quality), 2) if quality else None, "reviews": len(quality),
+            "review_score_avg": round(statistics.mean(quality), 2) if quality else None, "reviews": len(revs),
             "provenance": "measured",
         },
         "rag": {"index": idx, "eval": rag, "history": rag_eval.history(conn) if conn is not None else [],
@@ -191,5 +192,5 @@ def overview(project: str, conn) -> dict:
         "skill_bench": bench(project, "skill-bench-results.jsonl", ("plain", "skill")),
         "by_model": by_model,
         "trend": trend,
-        "prompts": rows[:PROMPTS],
+        "prompts": [r for r in rows if r["trace_id"] in display_ids][:PROMPTS],
     }

@@ -78,6 +78,17 @@ def _file_bytes(project, attrs):
         return None
 
 
+def _store_args(target):
+    """The JSON arguments Cursor's local store records for a tool call, or {}."""
+    if not isinstance(target, str) or not target.startswith("{"):
+        return {}
+    try:
+        out = json.loads(target)
+    except ValueError:
+        return {}
+    return out if isinstance(out, dict) else {}
+
+
 def _category(span):
     if span.get("kind") in ("edit", "subagent"):
         return span["kind"]
@@ -109,7 +120,10 @@ def _tok(b):
 
 
 def tool_rows(project, spans):
-    """One dict per tool span: category, where it ran, bytes it put into a context, bytes avoided."""
+    """One dict per tool span: category, where it ran, bytes it put into a context, bytes avoided.
+    Cursor's local store keeps result text for shell and glob calls but not for file reads or
+    ripgrep, so a store request's figures are a lower bound; ranged-read savings need the hooks'
+    read_chars and stay 0 there."""
     median = median_file_bytes(project)
     owner = _subagent_of(spans)
     rows = []
@@ -123,15 +137,22 @@ def tool_rows(project, spans):
                "in_subagent": owner.get(s["span_id"]) is not None, "status": s.get("status"),
                "bytes": out_b, "avoided": 0, "basis": None}
         if cat == "read":
+            ranged = attrs.get("ranged") if isinstance(attrs.get("ranged"), bool) else None
+            store_args = _store_args(attrs.get("target"))
+            if store_args.get("targetFile"):
+                # Cursor's store keeps the read's arguments: offset or limit means a ranged read.
+                attrs = dict(attrs, target=store_args["targetFile"])
+                row["target"] = store_args["targetFile"]
+                if ranged is None:
+                    ranged = "offset" in store_args or "limit" in store_args
             size = _file_bytes(project, attrs)
             chars = _int(attrs.get("read_chars"))
-            # None = the source did not say (Cursor's store, older hook rows): neither ranged nor whole.
-            ranged = attrs.get("ranged") if isinstance(attrs.get("ranged"), bool) else None
+            # None = the source did not say (older hook rows): neither ranged nor whole.
             row.update(file_bytes=size, ranged=ranged is True, whole=ranged is False)
             row["bytes"] = chars if chars is not None else (size if ranged is False else None)
             if ranged and size is not None and chars is not None and size > chars:
                 row["avoided"], row["basis"] = size - chars, "rest of the file left unread"
-        elif cat == "graph" and median:
+        elif cat == "graph" and median and out_b is not None:
             row["avoided"] = max(0, median - (out_b or 0))
             row["basis"] = "one median file read (%d B) replaced by the query answer" % median
         rows.append(row)
@@ -220,6 +241,148 @@ def injected_facts(conn, lines):
     return sorted(out, key=lambda f: 0 if f["type"] == "constraint" else 1)
 
 
+def _split_bucket(total: int, raw_aspec: int, raw_other: int) -> tuple[int, int, int]:
+    """Allocate a Cursor-measured bucket across agent-spec, other workspace/installed items,
+    and Cursor built-ins without exceeding Cursor's total."""
+    aspec = min(total, max(0, raw_aspec))
+    other = min(max(0, total - aspec), max(0, raw_other))
+    cursor_builtin = max(0, total - aspec - other)
+    return aspec, other, cursor_builtin
+
+
+def _harness_breakdown(project: str, harness: dict, invoked_skills: list) -> dict | None:
+    """Estimate how much of Cursor's rules/skills/subagents buckets come from agent-spec
+    versus other workspace/installed items and Cursor built-ins (chars // 4 on disk)."""
+    if not harness:
+        return None
+    parts = {}
+
+    if isinstance(harness.get("rules"), int):
+        total = harness["rules"]
+        raw_aspec = raw_other = 0
+        rules_dir = os.path.join(project, ".cursor", "rules")
+        if os.path.isdir(rules_dir):
+            try:
+                for fn in sorted(os.listdir(rules_dir)):
+                    fp = os.path.join(rules_dir, fn)
+                    if not os.path.isfile(fp) or not fn.endswith(".mdc"):
+                        continue
+                    try:
+                        with open(fp, encoding="utf-8", errors="replace") as fh:
+                            txt = fh.read()
+                    except OSError:
+                        continue
+                    if "alwaysApply: false" in txt and "alwaysApply: true" not in txt:
+                        continue  # on-demand workflow rules aren't in the always-on prefix
+                    tok = len(txt) // BYTES_PER_TOKEN
+                    if fn.startswith("agent-spec"):
+                        raw_aspec += tok
+                    else:
+                        raw_other += tok
+            except OSError:
+                pass
+        agents_md = os.path.join(project, "AGENTS.md")
+        if os.path.isfile(agents_md):
+            try:
+                raw_other += os.path.getsize(agents_md) // BYTES_PER_TOKEN
+            except OSError:
+                pass
+        a_tok, o_tok, c_tok = _split_bucket(total, raw_aspec, raw_other)
+        parts["rules"] = {"total": total, "agent_spec": a_tok, "other_workspace": o_tok, "cursor_builtin": c_tok}
+
+    if isinstance(harness.get("skills"), int):
+        total = harness["skills"]
+        raw_aspec = raw_other = 0
+        aspec_cnt = other_cnt = 0
+        seen_skills = set()
+        for root in (os.path.join(project, ".cursor", "skills"), os.path.expanduser("~/.cursor/skills")):
+            if not os.path.isdir(root):
+                continue
+            try:
+                for d in sorted(os.listdir(root)):
+                    if d in seen_skills:
+                        continue
+                    md = os.path.join(root, d, "SKILL.md")
+                    if not os.path.isfile(md):
+                        continue
+                    seen_skills.add(d)
+                    try:
+                        with open(md, encoding="utf-8", errors="replace") as fh:
+                            txt = fh.read()
+                    except OSError:
+                        continue
+                    fm = txt.split("---", 2)[1] if txt.startswith("---") and txt.count("---") >= 2 else ""
+                    tok = len(fm) // BYTES_PER_TOKEN
+                    if d.startswith("agent-spec"):
+                        aspec_cnt += 1
+                        raw_aspec += tok
+                    else:
+                        other_cnt += 1
+                        raw_other += tok
+            except OSError:
+                pass
+        invoked_aspec = 0
+        for name in set(invoked_skills or []):
+            for root in (os.path.join(project, "skills"), os.path.join(project, ".cursor", "skills"), os.path.expanduser("~/.cursor/skills")):
+                md = os.path.join(root, name, "SKILL.md")
+                if os.path.isfile(md):
+                    try:
+                        tok = os.path.getsize(md) // BYTES_PER_TOKEN
+                    except OSError:
+                        tok = 0
+                    if name.startswith("agent-spec"):
+                        raw_aspec += tok
+                        invoked_aspec += tok
+                    else:
+                        raw_other += tok
+                    break
+        a_tok, o_tok, c_tok = _split_bucket(total, raw_aspec, raw_other)
+        parts["skills"] = {
+            "total": total, "agent_spec": a_tok, "other_installed": o_tok, "cursor_builtin": c_tok,
+            "agent_spec_count": aspec_cnt, "other_count": other_cnt, "invoked_body": min(a_tok, invoked_aspec),
+        }
+
+    if isinstance(harness.get("subagents"), int):
+        total = harness["subagents"]
+        raw_aspec = raw_other = 0
+        aspec_cnt = other_cnt = 0
+        agents_dir = os.path.join(project, ".cursor", "agents")
+        if os.path.isdir(agents_dir):
+            try:
+                for fn in sorted(os.listdir(agents_dir)):
+                    fp = os.path.join(agents_dir, fn)
+                    if not os.path.isfile(fp) or not fn.endswith(".md"):
+                        continue
+                    try:
+                        tok = os.path.getsize(fp) // BYTES_PER_TOKEN
+                    except OSError:
+                        continue
+                    if fn.startswith("agent-spec"):
+                        aspec_cnt += 1
+                        raw_aspec += tok
+                    else:
+                        other_cnt += 1
+                        raw_other += tok
+            except OSError:
+                pass
+        a_tok, o_tok, c_tok = _split_bucket(total, raw_aspec, raw_other)
+        parts["subagents"] = {
+            "total": total, "agent_spec": a_tok, "other_workspace": o_tok, "cursor_builtin": c_tok,
+            "agent_spec_count": aspec_cnt, "other_count": other_cnt,
+        }
+
+    aspec_total = sum(v["agent_spec"] for v in parts.values())
+    other_total = sum(v.get("other_workspace", 0) + v.get("other_installed", 0) for v in parts.values())
+    cursor_total = sum(v["cursor_builtin"] for v in parts.values())
+    return {
+        "categories": parts,
+        "agent_spec_total": aspec_total,
+        "other_total": other_total,
+        "cursor_total": cursor_total,
+        "provenance": "estimated",
+    }
+
+
 def for_request(project, conn, trace, spans, context=None) -> dict:
     rows = tool_rows(project, spans)
     main = [r for r in rows if not r["in_subagent"]]
@@ -237,7 +400,17 @@ def for_request(project, conn, trace, spans, context=None) -> dict:
     harness = {k: breakdown.get(k) for k in HARNESS_PARTS if isinstance(breakdown.get(k), int)}
     injection = injection_row(project, trace.get("session_id") or "")
     facts = injected_facts(conn, (injection or {}).get("facts"))
+    # Only the hooks record every tool-output size. Cursor's local store keeps result text for
+    # shell and glob calls but not file reads or ripgrep, so a per-request figure would be a
+    # false zero; the page says "not recorded" instead.
+    sizes_recorded = trace.get("source") == "hook"
+    rules = rule_checks(rows, spans)
+    if not sizes_recorded:
+        for r in rules:
+            if r["rule"] == "Tool output capped":
+                r.update({"pass": None, "detail": "output sizes not recorded for this request"})
     return {
+        "sizes_recorded": sizes_recorded,
         "bytes_per_token": BYTES_PER_TOKEN,
         "median_file_bytes": median_file_bytes(project),
         "tools": {
@@ -254,10 +427,11 @@ def for_request(project, conn, trace, spans, context=None) -> dict:
             "plain_cursor": _tok(ctx_bytes + total_avoided),
             "provenance": "estimated",
         },
-        "rules": rule_checks(rows, spans),
+        "rules": rules,
         "memory": {"facts": facts, "digest_bytes": _int((injection or {}).get("digest_bytes")),
                    "recorded": injection is not None, "provenance": "measured"},
         "harness": {"tokens": harness, "total": sum(harness.values()) if harness else None,
+                    "breakdown": _harness_breakdown(project, harness, trace.get("skills") or []),
                     "provenance": "measured" if harness else None},
         "graph_queries": [{"name": r["name"], "target": r["target"], "bytes": r["bytes"], "avoided": r["avoided"]}
                           for r in main if r["category"] in ("graph", "memory")][:20],

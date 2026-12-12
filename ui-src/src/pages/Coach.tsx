@@ -1,16 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { Copy, RotateCcw } from "lucide-react";
+import { RotateCcw } from "lucide-react";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis } from "recharts";
 import { apiGet } from "../api/client";
 import { Num, Prov, Stat } from "../components/Num";
 import { Badge } from "../components/ui/badge";
-import { Button } from "../components/ui/button";
 import { Card, CardHeader, Empty } from "../components/ui/card";
 import { useContextOverview, type ContextOverview } from "../api/traces";
 import { CONTEXT_CATEGORIES, CompositionBar } from "../features/ContextMeter";
 import { kindMeta } from "../features/kinds";
-import { copyText, fmtBytes, fmtMs, fmtTokens } from "../lib/utils";
+import { fmtBytes, fmtMs, fmtTokens, pl } from "../lib/utils";
+import { CopyButton } from "../components/CopyButton";
+import { Skeleton } from "../components/ui/skeleton";
 
 type LagRow = { key: string; count: number; failure_rate: number; p50_ms: number | null; p95_ms: number | null; total_ms: number; provenance: "measured" | "estimated" };
 type Lag = {
@@ -63,26 +64,26 @@ function ContextBudgetCard({ data }: { data: ContextOverview | undefined }) {
       <CardHeader
         title={<span className="flex items-center gap-2"><RotateCcw size={14} className="text-primary" />Context budget <Prov p="measured" /></span>}
         subtitle="Every model call re-sends the whole chat. Ranked by what each chat sends now; the line marks a fresh chat."
-        right={<Button size="sm" variant="outline" onClick={() => copyText("/agent-spec-compact")} title="Writes the state to disk; continue in a new chat"><Copy size={12} />Copy /agent-spec-compact</Button>}
+        right={<CopyButton variant="outline" text="/agent-spec-compact" title="Writes the state to disk; continue in a new chat">Copy /agent-spec-compact</CopyButton>}
       />
-      {!data ? <p className="p-4 text-xs text-muted-foreground">Loading…</p> : data.chats === 0 ? (
+      {!data ? <Skeleton lines={4} label="Loading context budget" /> : data.chats === 0 ? (
         <Empty title="No context readings yet" hint="Cursor writes each chat's context size to its local store as the chat runs. Nothing is shown until it has." />
       ) : (
         <div className="space-y-4 p-4">
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="rounded-lg border border-border bg-background px-3 py-2">
               <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Chats past break-even</p>
-              <p className={data.by_verdict.reset ? "text-xl font-semibold text-danger" : "text-xl font-semibold"}><Num p="measured">{data.by_verdict.reset}</Num><span className="text-sm text-muted-foreground"> / <Num p="measured">{data.chats}</Num></span></p>
+              <p className={data.by_verdict.reset ? "metric text-xl font-semibold text-danger" : "metric text-xl font-semibold"}><Num p="measured">{data.by_verdict.reset}</Num><span className="text-sm text-muted-foreground"> / <Num p="measured">{data.chats}</Num></span></p>
               <p className="text-[10px] text-muted-foreground">a new chat pays back in under <Num p="estimated">{data.breakeven_calls}</Num> calls</p>
             </div>
             <div className="rounded-lg border border-border bg-background px-3 py-2">
               <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Carried above a fresh chat</p>
-              <p className="text-xl font-semibold"><Num p="measured">{fmtTokens(data.carried_tokens)}</Num></p>
+              <p className="metric text-xl font-semibold"><Num p="measured">{fmtTokens(data.carried_tokens)}</Num></p>
               <p className="text-[10px] text-muted-foreground">tokens per call, summed over chats · fresh chat <Num p="measured">{fmtTokens(data.floor)}</Num></p>
             </div>
             <div className="rounded-lg border border-border bg-background px-3 py-2">
               <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Saved per call by resetting</p>
-              <p className="text-xl font-semibold text-success"><Num p="estimated">{fmtTokens(data.reset_saving_per_call)}</Num></p>
+              <p className="metric text-xl font-semibold text-success"><Num p="estimated">{fmtTokens(data.reset_saving_per_call)}</Num></p>
               <p className="text-[10px] text-muted-foreground">weighted tokens, chats past break-even only</p>
             </div>
           </div>
@@ -92,9 +93,7 @@ function ContextBudgetCard({ data }: { data: ContextOverview | undefined }) {
               const name = r.name || r.session_id.slice(0, 8);
               return (
                 <li key={r.session_id} className="grid grid-cols-[minmax(0,14rem)_1fr_auto] items-center gap-3 text-xs">
-                  {r.latest_trace_id ? (
-                    <Link to={`/requests/${encodeURIComponent(r.latest_trace_id)}`} className="truncate text-primary hover:underline" title={r.session_id}>{name}</Link>
-                  ) : <span className="truncate" title={r.session_id}>{name}</span>}
+                  <Link to={`/chats/${encodeURIComponent(r.session_id)}`} className="truncate text-primary hover:underline" title={`Open Context Explorer for ${r.session_id}`}>{name}</Link>
                   <CompositionBar b={b} height={8} />
                   <span className="flex items-center gap-2 whitespace-nowrap">
                     <Num p="measured" className="w-14 text-right font-medium">{fmtTokens(b.used)}</Num>
@@ -143,8 +142,9 @@ export function Coach() {
       <Card>
         <CardHeader
           title={<span className="flex items-center gap-2">Top issues <Prov p="ai_judged" /></span>}
-          subtitle={issues.data ? <>From <Num p="measured">{issues.data.reviewed_sessions}</Num> reviewed conversations · <Num p="measured">{issues.data.all_categories}</Num> issue classes</> : "Loading…"}
-          right={<Button size="sm" variant="outline" onClick={() => copyText(REVIEW_ALL)}><Copy size={12} />Copy review prompt</Button>}
+          subtitle={issues.data ? <>From <Num p="measured">{issues.data.reviewed_sessions}</Num> reviewed conversations · <Num p="measured">{issues.data.all_categories}</Num> issue classes{issues.data.issues.every((i) => i.trend.filter((t) => t.count > 0).length < 2)
+            ? " · weekly trends appear once a class is seen in two different weeks" : ""}</> : "Counting reviewed conversations…"}
+          right={<CopyButton variant="outline" text={REVIEW_ALL}>Copy review prompt</CopyButton>}
         />
         {issues.data && issues.data.issues.length === 0 ? (
           <Empty title="No reviews yet" hint="Nothing is invented here. Ask the agent to review recent conversations; findings land in .agent-spec/metrics/reviews/ and are grouped into the top three issues with their weekly trend." />
@@ -154,13 +154,13 @@ export function Coach() {
               <div key={i.category} className="flex flex-col rounded-lg border border-border bg-background p-3">
                 <div className="flex items-center gap-2">
                   <span data-figure-exempt className="flex h-5 w-5 items-center justify-center rounded-full bg-accent/15 text-[10px] font-bold text-accent">{n + 1}</span>
-                  <span className="truncate text-sm font-medium">{i.title || i.category}</span>
+                  <span className="line-clamp-2 text-sm font-medium" title={i.title || i.category}>{i.title || i.category}</span>
                 </div>
                 <div className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground">
                   <Badge tone={i.severity === "high" ? "danger" : "warning"}>{i.severity}</Badge>
-                  <span><Num p="ai_judged">{i.count}</Num> findings · <Num p="measured">{i.sessions}</Num> sessions</span>
+                  <span><Num p="ai_judged">{i.count}</Num> {pl(i.count, "finding")} · <Num p="measured">{i.sessions}</Num> {pl(i.sessions, "session")}</span>
                 </div>
-                <div className="mt-2 h-14">
+                {i.trend.filter((t) => t.count > 0).length < 2 ? null : <div className="mt-2 h-14" aria-label="Findings per week">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={i.trend}>
                       <XAxis dataKey="week" hide />
@@ -168,16 +168,19 @@ export function Coach() {
                       <Bar dataKey="count" fill="hsl(var(--accent))" radius={[2, 2, 0, 0]} isAnimationActive={false} />
                     </BarChart>
                   </ResponsiveContainer>
-                </div>
-                <ul className="mt-2 space-y-1 text-[11px]">
+                </div>}
+                <ul className="mt-auto space-y-1 pt-2 text-[11px]">
                   {i.examples.slice(0, 2).map((e, k) => (
                     <li key={k} className="truncate">
-                      {e.trace_id ? <Link className="text-primary hover:underline" to={`/requests/${encodeURIComponent(e.trace_id)}`}>{e.title}</Link> : e.title}
+                      {/* The first finding usually names the class itself; repeating it as a link adds nothing. */}
+                      {e.trace_id ? <Link className="text-primary hover:underline" to={`/requests/${encodeURIComponent(e.trace_id)}`} title={e.title}>
+                        {e.title === (i.title || i.category) ? "Open the request where it happened →" : e.title}</Link>
+                        : e.title === (i.title || i.category) ? null : e.title}
                     </li>
                   ))}
                 </ul>
                 {i.fix_prompt ? (
-                  <Button size="sm" variant="subtle" className="mt-auto self-start" onClick={() => copyText(i.fix_prompt)}><Copy size={11} />Copy fix prompt</Button>
+                  <CopyButton variant="subtle" iconSize={11} className="mt-2 self-start" text={i.fix_prompt}>Copy fix prompt</CopyButton>
                 ) : null}
               </div>
             ))}
@@ -188,7 +191,7 @@ export function Coach() {
       <div className="grid gap-5 lg:grid-cols-2">
         <Card>
           <CardHeader title={<span className="flex items-center gap-2">Latency by span kind <Prov p={prov} /></span>} subtitle="p50 / p95 over every request shown in Live" />
-          {l ? <LagTable rows={l.by_kind} title="Kind" /> : <p className="p-4 text-xs text-muted-foreground">Loading…</p>}
+          {l ? <LagTable rows={l.by_kind} title="Kind" /> : <Skeleton lines={5} label="Loading latency" />}
         </Card>
         <Card>
           <CardHeader title="Slowest spans" subtitle="Click to open the request at that span" />

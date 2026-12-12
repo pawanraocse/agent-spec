@@ -106,13 +106,15 @@ question ─► fts_query (quoted terms, identifiers split, stopwords out; user 
          ├► [AGENT_SPEC_EMBED set] cosine over chunk_vectors for the same filters
          └► reciprocal rank fusion (k = 60) ─► hits with ref = path:start-end | request <id> | review <id>
                                            ─► related files one import edge away (Graphify)
+                                           ─► Graphify `context --task`: its files appended as sources (never re-ranked) + its file map in the prompt
                                            ─► cursor_prompt: /agent-spec-ask + numbered sources
-                                           ─► [AGENT_SPEC_LLM set] local model answer, cited [n], labelled
+                                           ─► answer model (llm.py): cursor-agent, else local Ollama; cited [n], labelled
 ```
 
-Freshness without a manual step: the dashboard's background loop runs an incremental pass every
-60 s (a no-change pass over this repository takes 0.18 s), and `agent-spec-platform.py search`
-/ `ask` refresh before querying, so the Cursor agent always reads a current index.
+Freshness without a manual step: `serve` runs incremental **`ingest all`** in the background
+(about every 60 s; first pass right after bind). A no-change index-only pass over this
+repository takes ~0.18 s. `agent-spec-platform.py search` / `ask` refresh before querying,
+so the Cursor agent always reads a current index.
 
 ### 3.4 Privacy and safety
 
@@ -140,6 +142,7 @@ Freshness without a manual step: the dashboard's background loop runs an increme
 |---|---|---|
 | `AGENT_SPEC_INDEX` | `1` | `0` stops the dashboard's background index pass |
 | `AGENT_SPEC_EMBED` | unset | `ollama:<model>` (e.g. `ollama:nomic-embed-text`) enables hybrid retrieval |
-| `AGENT_SPEC_LLM` | unset | `ollama:<model>` lets the dashboard write a cited answer |
+| `AGENT_SPEC_LLM` | `auto` | Who writes Ask answers and turn explanations: `auto` = cursor-agent (read-only ask mode, redacted prompt), then the local Ollama; `cursor[:<model>]` pins the Cursor model; `ollama:<model>` stays local-only; `none` writes no answer |
+| `AGENT_SPEC_CURSOR_CLI` | auto-detected | Path to `cursor-agent`; empty disables Cursor answers |
 | `AGENT_SPEC_OLLAMA_URL` | `http://127.0.0.1:11434` | Local model endpoint (loopback enforced) |
 | `AGENT_SPEC_ALLOW_REMOTE_MODELS` | unset | `1` permits a non-loopback endpoint |

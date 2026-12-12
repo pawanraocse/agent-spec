@@ -34,7 +34,22 @@ export async function copyText(text: string): Promise<boolean> {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
-    return false;
+    // Clipboard API refused (permission, unfocused tab, non-secure origin): the legacy path
+    // still works in every browser the dashboard supports.
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
   }
 }
 
@@ -44,4 +59,9 @@ export function fmtTokens(n: number | null | undefined): string {
   if (Math.abs(n) >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (Math.abs(n) >= 10_000) return `${(n / 1000).toFixed(1)}k`;
   return n.toLocaleString("en-US");
+}
+
+/** The noun for a count: pl(1, "run") -> "run", pl(2, "run") -> "runs". */
+export function pl(n: number | null | undefined, one: string, many = `${one}s`): string {
+  return n === 1 ? one : many;
 }

@@ -127,12 +127,174 @@ def _read_jsonl(path):
 
 # ---- transcripts ---------------------------------------------------------------------------
 
+ALIAS_FILE = "transcript-slugs.txt"
+_SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$")
+ROOTS_ENV = "AGENT_SPEC_CURSOR_PROJECTS_DIRS"
+OWN, ALIASED, NAMED = "this project", "added", "matched by name"
+
+
+def cursor_projects_dir() -> str:
+    """This machine's own `~/.cursor/projects` (where `transcripts add` checks first)."""
+    return os.path.join(os.path.expanduser("~"), ".cursor", "projects")
+
+
+def cursor_projects_dirs() -> list:
+    """Every Cursor `projects` folder this machine can see, in priority order.
+
+    `~/.cursor/projects`, then each Windows profile's under WSL (`/mnt/c/Users/*/.cursor/projects`,
+    where Windows Cursor writes chats for a `\\\\wsl$` workspace), then a copy from any other
+    machine under `~/.cursor/imported/<name>/projects`. `AGENT_SPEC_CURSOR_PROJECTS_DIRS`
+    (os.pathsep-separated) replaces the list.
+    """
+    override = os.environ.get(ROOTS_ENV)
+    if override is not None:
+        cands = [p for p in override.split(os.pathsep) if p]
+    else:
+        home = os.path.expanduser("~")
+        cands = [cursor_projects_dir()]
+        cands += sorted(glob.glob("/mnt/[a-z]/Users/*/.cursor/projects"))
+        cands += sorted(glob.glob(os.path.join(home, ".cursor", "imported", "*", "projects")))
+    out = []
+    for path in cands:
+        real = os.path.realpath(path)
+        if os.path.isdir(real) and real not in out:
+            out.append(real)
+    return out
+
+
+def project_slug(project: str) -> str:
+    """Cursor's folder name for a workspace: drop the leading separator, `-` for `/` and `.`."""
+    return os.path.abspath(project).lstrip(os.sep).replace(os.sep, "-").replace(".", "-")
+
+
 def transcript_root(project: str) -> str:
     override = os.environ.get("AGENT_SPEC_TRANSCRIPT_ROOT")
     if override:
         return override
-    slug = os.path.abspath(project).lstrip(os.sep).replace(os.sep, "-").replace(".", "-")
-    return os.path.join(os.path.expanduser("~"), ".cursor", "projects", slug, "agent-transcripts")
+    return os.path.join(cursor_projects_dir(), project_slug(project), "agent-transcripts")
+
+
+def alias_path(project: str) -> str:
+    return os.path.join(common.agent_spec_dir(project), ALIAS_FILE)
+
+
+def valid_slug(slug: str) -> bool:
+    return bool(_SLUG.match(slug or "")) and slug not in (".", "..")
+
+
+def _read_alias_file(project: str) -> tuple:
+    """(added, excluded): bare slugs, and `!slug` lines that turn an automatic match off."""
+    added, excluded = [], []
+    try:
+        with open(alias_path(project), encoding="utf-8") as fh:
+            for line in fh:
+                entry = line.split("#", 1)[0].strip()
+                target = excluded if entry.startswith("!") else added
+                slug = entry.lstrip("!").strip()
+                if valid_slug(slug) and slug not in target:
+                    target.append(slug)
+    except OSError:
+        pass
+    return added, excluded
+
+
+def read_aliases(project: str) -> list:
+    """Extra Cursor project slugs whose transcripts belong to this project, one per line.
+
+    Blank lines and `#` comments are ignored; anything that is not a bare slug is dropped,
+    so an entry can never point outside a Cursor `projects` folder. `!slug` lines are
+    exclusions (see read_exclusions).
+    """
+    return _read_alias_file(project)[0]
+
+
+def read_exclusions(project: str) -> list:
+    return _read_alias_file(project)[1]
+
+
+def write_aliases(project: str, slugs: list, excluded: list | None = None) -> None:
+    if excluded is None:
+        excluded = read_exclusions(project)
+    body = ("# Cursor project folders (under any ~/.cursor/projects) and how they relate to this\n"
+            "# project. A bare slug adds a folder; `!slug` excludes one that matched automatically.\n"
+            "# Managed by `agent-spec-platform.py transcripts add|remove` and the dashboard.\n")
+    body += "".join(s + "\n" for s in slugs) + "".join("!" + s + "\n" for s in excluded)
+    path = alias_path(project)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(body)
+    os.replace(tmp, path)
+
+
+def _base_slug(project: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "-", os.path.basename(os.path.abspath(project)))
+
+
+def slug_state(project: str, slug: str, added=None, excluded=None) -> str | None:
+    """How a Cursor folder slug relates to this project, or None when it does not.
+
+    OWN: this workspace's path, from this machine or another host's view of it
+    (Windows Cursor names `\\\\wsl.localhost\\Ubuntu\\home\\me\\app` as
+    `wsl-localhost-Ubuntu-home-me-app`). ALIASED: listed in transcript-slugs.txt.
+    NAMED: another machine's folder whose name ends with this one's (a Mac's
+    `Users-me-dev-app`); read automatically, and `!slug` turns it off.
+    """
+    if added is None or excluded is None:
+        added, excluded = _read_alias_file(project)
+    own = project_slug(project)
+    if slug == own or slug.endswith("-" + own):
+        return OWN
+    if slug in added:
+        return ALIASED
+    if slug in excluded:
+        return None
+    base = _base_slug(project)
+    if base and (slug == base or slug.endswith("-" + base)):
+        return NAMED
+    return None
+
+
+def matched_folders(project: str) -> list:
+    """[(slug, agent-transcripts dir, state)] for every folder, in every Cursor projects
+    folder, that belongs to this project."""
+    added, excluded = _read_alias_file(project)
+    out = []
+    for base in cursor_projects_dirs():
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            continue
+        for slug in names:
+            state = slug_state(project, slug, added, excluded)
+            root = os.path.join(base, slug, "agent-transcripts")
+            if state and os.path.isdir(root):
+                out.append((slug, root, state))
+    return out
+
+
+def transcript_roots(project: str) -> list:
+    """Every agent-transcripts folder that belongs to this project, this machine's own first.
+
+    `AGENT_SPEC_TRANSCRIPT_ROOT` replaces the whole list, as it always replaced the root.
+    """
+    if os.environ.get("AGENT_SPEC_TRANSCRIPT_ROOT"):
+        return [transcript_root(project)]
+    roots = [transcript_root(project)]
+    for _slug, root, _state in matched_folders(project):
+        if root not in roots:
+            roots.append(root)
+    out = []
+    for root in roots:
+        real = os.path.realpath(root)
+        if real not in out:
+            out.append(real)
+    return out
+
+
+def suggest_aliases(project: str) -> list:
+    """Kept for callers of the earlier API: name matches are now read automatically."""
+    return []
 
 
 def discover(root: str) -> list:
@@ -164,6 +326,30 @@ def _forget_transcript(conn, path: str) -> None:
     conn.execute("DELETE FROM ingest_offsets WHERE source_path = ?", (path,))
 
 
+def forget_root(project: str, root: str) -> int:
+    """Drop every ingested transcript under `root` (an alias that was removed); returns files dropped."""
+    prefix = root.rstrip(os.sep) + os.sep
+    conn = db.open_ready(db.db_path(os.path.abspath(project)))
+    conn.isolation_level = None
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            paths = {r[0] for r in conn.execute("SELECT DISTINCT transcript_path FROM requests "
+                                                "WHERE transcript_path IS NOT NULL")
+                     if r[0].startswith(prefix)}
+            paths |= {r[0] for r in conn.execute("SELECT source_path FROM ingest_offsets")
+                      if (r[0] or "").startswith(prefix)}
+            for path in sorted(paths):
+                _forget_transcript(conn, path)
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.close()
+    return len(paths)
+
+
 class _Transcript:
     """Turns the new lines of one transcript into requests / steps / subagent_runs rows."""
 
@@ -180,6 +366,11 @@ class _Transcript:
             self.step_ordinal = conn.execute("SELECT COALESCE(MAX(ordinal) + 1, 0) FROM steps WHERE request_id = ?",
                                              (self.req,)).fetchone()[0]
         self.tokens_out = 0
+        # Only prompts that start a new chat carry Cursor's `<timestamp>` tag. A later prompt
+        # inherits the last tagged time, and prompts seen before the first tag are back-filled
+        # with it, so a transcript copied from another machine is not dated by its file mtime.
+        self.last_ts = None
+        self.untimed = []
 
     def flush(self):
         if self.req and self.tokens_out:
@@ -205,11 +396,20 @@ class _Transcript:
         self.req = common.sha1("%s:%d" % (self.path, line_no))
         found = _USER_QUERY.search(raw)
         body = found.group(1) if found else _TS_TAG.sub("", raw).strip()
+        stamped = _prompt_time(raw)
+        if stamped:
+            if self.untimed:
+                self.conn.execute("UPDATE requests SET started = ? WHERE request_id IN (%s)"
+                                  % ",".join("?" * len(self.untimed)), [stamped] + self.untimed)
+                self.untimed = []
+            self.last_ts = stamped
+        elif not self.last_ts:
+            self.untimed.append(self.req)
         self.conn.execute(
             "INSERT INTO requests (request_id, session_id, source, ordinal, prompt_redacted, started, "
             "tokens_input, tokens_estimated, transcript_path) VALUES (?,?,?,?,?,?,?,1,?)",
             (self.req, self.session, "ide", self.req_ordinal, common.clamp(redact(body), PROMPT_CAP),
-             _prompt_time(raw) or self.fallback_ts, len(raw) // 4, self.path))
+             stamped or self.last_ts or self.fallback_ts, len(raw) // 4, self.path))
         self.req_ordinal += 1
         self.step_ordinal = 0
         self.stats["requests"] += 1
@@ -360,10 +560,35 @@ def _link_children(conn, main_path, child_paths) -> None:
         conn.execute("UPDATE requests SET parent_request_id = ? WHERE request_id = ?", (parent_req, child_req))
 
 
+def _size(path: str) -> int:
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return -1
+
+
+def _unique_sessions(conn, found: list) -> list:
+    """One copy per session id. The same chat can sit in several Cursor projects folders
+    (copied to WSL and to Windows); the largest main file is the most complete, and rows
+    already ingested from a smaller copy are dropped so the chat is never counted twice."""
+    best = {}
+    for main, subs in found:
+        sid = os.path.basename(main)[:-len(".jsonl")]
+        if sid not in best or _size(main) > _size(best[sid][0]):
+            best[sid] = (main, subs)
+    keep = {main for main, _ in best.values()}
+    for main, subs in found:
+        if main not in keep:
+            for path in [main] + subs:
+                _forget_transcript(conn, path)
+    return [pair for pair in found if pair[0] in keep]
+
+
 def ingest_transcripts(conn, project) -> dict:
     stats = Counter({k: 0 for k in ("files", "requests", "steps", "subagent_runs", "unchanged",
                                     "rewritten", "skipped", "errors")})
-    for main, subs in discover(transcript_root(project)):
+    found = _unique_sessions(conn, [pair for root in transcript_roots(project) for pair in discover(root)])
+    for main, subs in found:
         for path in [main] + subs:
             if not os.path.isfile(path):
                 continue
@@ -759,7 +984,7 @@ def ingest_events(conn, project) -> dict:
                 # Ensure parent request exists
                 conn.execute(
                     "INSERT OR IGNORE INTO requests (request_id, session_id, ordinal, source, started, status, tokens_input, tokens_output, prompt_redacted) "
-                    "VALUES (?, ?, 0, 'hook_events', ?, 'completed', ?, ?, 'Hook event session')",
+                    "VALUES (?, ?, 0, 'ide', ?, 'completed', ?, ?, 'Hook event session')",
                     (req_id, session_id, ts, tin, tout),
                 )
                 stats["requests"] += 1
@@ -792,17 +1017,34 @@ def store_for_project(convs, project) -> list:
     """Cursor's local store is machine-wide. A project's dashboard keeps only the conversations
     whose workspace is this project (or a folder inside it), so one project never shows another's
     prompts. A conversation with no recorded workspace is left out. AGENT_SPEC_CURSOR_STORE=all
-    keeps every workspace."""
+    keeps every workspace.
+
+    A workspace on another machine (an imported store's `/Users/me/dev/app`) belongs to this
+    project by the same rule as its agent-transcripts folder (`slug_state`): same path from
+    another host, listed in `.agent-spec/transcript-slugs.txt`, or same folder name unless
+    excluded there."""
     root = os.path.realpath(project)
+    added, excluded = _read_alias_file(project)
     out = []
     for c in convs or []:
         ws = c.get("workspace") if isinstance(c, dict) else None
         if not ws:
             continue
         real = os.path.realpath(ws)
-        if real == root or real.startswith(root + os.sep):
+        if real == root or real.startswith(root + os.sep) or slug_state(project, _ws_slug(_ws_folder(ws)), added, excluded):
             out.append(c)
     return out
+
+
+def _ws_folder(path: str) -> str:
+    """`/x/app.code-workspace` names the workspace `app`, so match it like the folder `/x/app`."""
+    return path[:-len(".code-workspace")] if path.endswith(".code-workspace") else path
+
+
+def _ws_slug(path: str) -> str:
+    """Cursor's folder slug for a workspace path from any OS (`C:\\x\\y`, `/Users/a.b/y`)."""
+    path = path.replace("\\", "/")
+    return re.sub(r"[/.:]", "-", path.lstrip("/")).replace("--", "-")
 
 
 def ingest_traces(conn, project) -> dict:
@@ -819,9 +1061,11 @@ def ingest_traces(conn, project) -> dict:
     mode = os.environ.get("AGENT_SPEC_CURSOR_STORE", "1")
     if mode != "0":
         from . import cursor_sessions
-        convs = cursor_sessions.store_conversations()
-        if mode != "all":
-            convs = store_for_project(convs, project)
+        if mode == "all":
+            convs = cursor_sessions.store_conversations()
+        else:
+            convs = store_for_project(cursor_sessions.store_conversations(
+                keep=lambda ws: bool(ws) and bool(store_for_project([{"workspace": ws}], project))), project)
         s_traces, s_spans = tr.build_from_store(convs)
         tr.persist(conn, s_traces, s_spans, ["cursor_store"])
         stats["store_traces"] = len(s_traces)

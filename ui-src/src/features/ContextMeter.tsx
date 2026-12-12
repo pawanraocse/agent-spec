@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Check, Copy, Info, RotateCcw } from "lucide-react";
+import { Link } from "react-router-dom";
+import { ArrowUpRight, Check, Copy, Info, RotateCcw } from "lucide-react";
 import type { ContextBudget, ContextInfo } from "../api/traces";
 import { Num, Prov } from "../components/Num";
 import { Badge } from "../components/ui/badge";
@@ -108,8 +109,42 @@ function BilledBars({ points, generations, current }: { points: number[]; genera
   );
 }
 
+function MiniCompositionDonut({ b }: { b: ContextBudget }) {
+  const segs = segments(b);
+  const total = Math.max(1, segs.reduce((acc, s) => acc + Math.max(0, s.tokens), 0));
+  const r = 18;
+  const circ = 2 * Math.PI * r;
+  let offset = 0;
+  return (
+    <svg width="48" height="48" viewBox="0 0 48 48" role="img" aria-label={`Context composition donut: ${fmtTokens(b.used)} tokens`}>
+      <circle cx="24" cy="24" r={r} fill="none" stroke="hsl(var(--muted))" strokeWidth="7" />
+      {segs.map((s) => {
+        const dash = (Math.max(0, s.tokens) / total) * circ;
+        const el = (
+          <circle
+            key={s.id}
+            cx="24"
+            cy="24"
+            r={r}
+            fill="none"
+            stroke={s.color}
+            strokeWidth="7"
+            strokeDasharray={`${dash} ${circ - dash}`}
+            strokeDashoffset={-offset}
+            transform="rotate(-90 24 24)"
+          >
+            <title>{`${s.label}: ${fmtTokens(s.tokens)} tokens`}</title>
+          </circle>
+        );
+        offset += dash;
+        return el;
+      })}
+    </svg>
+  );
+}
+
 /** Full context card: verdict, composition, the reset arithmetic, and per-request billing. */
-export function ContextMeter({ ctx, currentGeneration }: { ctx: ContextInfo; currentGeneration?: string }) {
+export function ContextMeter({ ctx, currentGeneration, sessionId }: { ctx: ContextInfo; currentGeneration?: string; sessionId?: string }) {
   const b = ctx.budget;
   const billed = ctx.billed;
   const [why, setWhy] = useState(false);
@@ -131,22 +166,38 @@ export function ContextMeter({ ctx, currentGeneration }: { ctx: ContextInfo; cur
             </div>
             {b.nudged ? <Badge tone="warning">Hook nudged</Badge> : null}
             <Prov p="measured" />
+            {sessionId ? (
+              <Link
+                to={`/chats/${encodeURIComponent(sessionId)}`}
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2.5 text-xs font-medium hover:bg-muted"
+              >
+                Open Context Explorer
+                <ArrowUpRight size={12} />
+              </Link>
+            ) : null}
             {b.verdict === "reset" ? <CopyCompact /> : null}
           </div>
 
+          <div className="flex items-start gap-4">
+            <div className="shrink-0 pt-1">
+              <MiniCompositionDonut b={b} />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="mb-1.5 flex items-baseline justify-between text-xs">
+                <span className="text-muted-foreground">Every model call re-sends</span>
+                <span>
+                  <Num p="measured" className="text-base font-semibold">{b.used.toLocaleString("en-US")}</Num>
+                  <span className="text-muted-foreground"> tokens{b.limit ? <> of <Num p="measured">{fmtTokens(b.limit)}</Num> (<Num p="measured">{b.percent}</Num>%)</> : null}</span>
+                </span>
+              </div>
+              <CompositionBar b={b} height={14} />
+              <div className="mt-1 flex justify-between text-[10px] text-muted-foreground">
+                <span>fresh chat <Num p="measured">{fmtTokens(b.floor)}</Num></span>
+                <span><Num p="measured">{b.growth}</Num>× a fresh chat</span>
+              </div>
+            </div>
+          </div>
           <div>
-            <div className="mb-1.5 flex items-baseline justify-between text-xs">
-              <span className="text-muted-foreground">Every model call re-sends</span>
-              <span>
-                <Num p="measured" className="text-base font-semibold">{b.used.toLocaleString("en-US")}</Num>
-                <span className="text-muted-foreground"> tokens{b.limit ? <> of <Num p="measured">{fmtTokens(b.limit)}</Num> (<Num p="measured">{b.percent}</Num>%)</> : null}</span>
-              </span>
-            </div>
-            <CompositionBar b={b} height={14} />
-            <div className="mt-1 flex justify-between text-[10px] text-muted-foreground">
-              <span>fresh chat <Num p="measured">{fmtTokens(b.floor)}</Num></span>
-              <span><Num p="measured">{b.growth}</Num>× a fresh chat</span>
-            </div>
             <ul className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1 text-[11px] sm:grid-cols-3">
               {segments(b).map((s) => (
                 <li key={s.id} className="flex items-center gap-1.5">

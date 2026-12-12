@@ -28,7 +28,7 @@ export function Waterfall({ spans, provenance, selected, hovered, onSelect, onHo
         <span className="px-2">Span</span>
         <div className="relative">
           {ticks.map((t) => (
-            <span key={t} className="absolute -translate-x-1/2" style={{ left: `${t * 100}%` }}>
+            <span key={t} className={cn("absolute whitespace-nowrap", t === 0 ? "" : t === 1 ? "-translate-x-full" : "-translate-x-1/2")} style={{ left: `${t * 100}%` }}>
               <span data-provenance={provenance} className="tabular">{fmtMs(span * t)}</span>
             </span>
           ))}

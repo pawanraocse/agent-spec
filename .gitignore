@@ -1,3 +1,6 @@
+# Scratch plans and one-off notes (not product docs)
+temp/
+
 # Local / OS
 .DS_Store
 .idea/

@@ -13,6 +13,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -126,3 +127,27 @@ def chat_models(models: list) -> list:
 def supports(models: list, name: str, capability: str) -> bool:
     m = next((m for m in models if m["name"] == name), None)
     return bool(m and capability in (m.get("capabilities") or []))
+
+
+class OllamaError(RuntimeError):
+    pass
+
+
+def chat_json(url: str, body: dict, timeout: float = 25.0) -> dict:
+    """POST JSON to an allowed local Ollama endpoint and parse a JSON object response."""
+    if not allowed(url):
+        raise OllamaError("refusing non-loopback model endpoint %s (set AGENT_SPEC_ALLOW_REMOTE_MODELS=1 to allow)" % url)
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — URL checked above
+            data = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise OllamaError("%s: %s" % (url, exc)) from exc
+    if not isinstance(data, dict):
+        raise OllamaError("%s: expected a JSON object, got %s" % (url, type(data).__name__))
+    return data

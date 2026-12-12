@@ -259,12 +259,23 @@ def workspace_root(data) -> str:
     return os.getcwd()
 
 
+def _redact_value(redact, val, cap=400):
+    if isinstance(val, str):
+        return _clip(redact, val, cap)
+    if isinstance(val, dict):
+        return {k: _redact_value(redact, v, cap) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_redact_value(redact, v, cap) for v in val[:50]]
+    return val
+
+
 def _record(metrics: str, event: str, data: dict, redact) -> None:
     """DV-002: keep the latest raw payload per event type, free-text fields redacted."""
     safe = dict(data)
-    for key in ("prompt", "text", "summary", "task", "tool_output", "user_email"):
+    for key in ("prompt", "text", "summary", "task", "tool_output", "user_email",
+                "error_message", "tool_input", "edits"):
         if safe.get(key) is not None:
-            safe[key] = _clip(redact, safe[key], 400)
+            safe[key] = _redact_value(redact, safe[key], 400)
     out = os.path.join(metrics, "hook-payloads")
     os.makedirs(out, exist_ok=True)
     name = re.sub(r"[^A-Za-z]", "", event) or "unknown"

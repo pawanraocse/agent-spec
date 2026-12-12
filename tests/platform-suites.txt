@@ -55,3 +55,11 @@ test_mission
 test_cursor_bench
 test_groq_agent
 test_memory_view
+test_context_explorer
+test_transcript_aliases
+test_cursor_sessions
+test_demo_setup
+test_ensure
+test_gate_status_json
+test_mcp_filter
+test_cursor_imports

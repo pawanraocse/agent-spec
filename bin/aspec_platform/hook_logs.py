@@ -27,9 +27,14 @@ import importlib.util
 import json
 import os
 import re
+import threading
 import time
 
 from . import cursor_sessions
+
+_PARSE_LOCK = threading.Lock()
+_PARSE_CACHE: dict[str, tuple[tuple[int, int], list]] = {}
+_PARSE_CACHE_CAP = 256
 
 _BLOCK = re.compile(
     r"═+\n(?P<step>[A-Za-z]+)\n═+\nCommand: (?P<cmd>.*?) \((?P<ms>\d+)ms\) exit code: (?P<code>-?\d+|N/A)\s*\n\s*INPUT:\s*\n"
@@ -51,11 +56,16 @@ def log_files(user_dir: str | None = None) -> list:
     return sorted(set(out), key=lambda p: (os.path.getmtime(p), p))
 
 
-def parse_log(text: str) -> list:
+def parse_log(text: str, only_ours: bool = False) -> list:
     """Hook invocations in one log: step, command, ms, exit code, input, stderr, epoch."""
     stamps = [(m.start(), m.group(1)) for m in _TS.finditer(text)]
+    epochs: dict[str, int] = {}
     out, dec = [], json.JSONDecoder()
+    si, slen = 0, len(stamps)
     for m in _BLOCK.finditer(text):
+        cmd = m.group("cmd").strip()
+        if only_ours and _OURS not in cmd:
+            continue
         try:
             payload, end = dec.raw_decode(text, m.end())
         except ValueError:
@@ -66,19 +76,22 @@ def parse_log(text: str) -> list:
         stderr = ""
         if "STDERR:" in tail:
             stderr = tail.split("STDERR:", 1)[1].split("\n═", 1)[0].strip()
-        ts = None
-        for pos, stamp in stamps:
-            if pos > m.start():
-                break
-            ts = stamp
+        pos = m.start()
+        while si < slen and stamps[si][0] <= pos:
+            si += 1
+        ts = stamps[si - 1][1] if si > 0 else None
+        ep = epochs.get(ts) if ts else None
+        if ts and ep is None:
+            ep = calendar.timegm(time.strptime(ts, "%Y-%m-%dT%H:%M:%S"))
+            epochs[ts] = ep
         out.append({
             "step": m.group("step"),
-            "command": m.group("cmd").strip(),
+            "command": cmd,
             "ms": int(m.group("ms")),
             "exit_code": -1 if m.group("code") == "N/A" else int(m.group("code")),  # N/A: never ran
             "input": payload,
             "stderr": stderr,
-            "epoch": calendar.timegm(time.strptime(ts, "%Y-%m-%dT%H:%M:%S")) if ts else None,
+            "epoch": ep,
         })
     return out
 
@@ -92,16 +105,36 @@ def _belongs(payload: dict, project: str) -> bool:
     return False
 
 
+def _parsed_ours(path: str) -> list:
+    """Read and parse `path` for agent-spec invocations, cached by `(mtime_ns, size)`."""
+    real = os.path.realpath(path)
+    try:
+        st = os.stat(real)
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return []
+    with _PARSE_LOCK:
+        hit = _PARSE_CACHE.get(real)
+        if hit and hit[0] == stamp:
+            return hit[1]
+    try:
+        with open(real, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return []
+    entries = parse_log(text, only_ours=True) if _OURS in text else []
+    with _PARSE_LOCK:
+        if len(_PARSE_CACHE) >= _PARSE_CACHE_CAP:
+            _PARSE_CACHE.clear()
+        _PARSE_CACHE[real] = (stamp, entries)
+    return entries
+
+
 def harvest(project: str, files: list | None = None) -> list:
     """This project's invocations of agent-spec hooks across every log, oldest first."""
     out = []
     for path in log_files() if files is None else files:
-        try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                text = fh.read()
-        except OSError:
-            continue
-        out.extend(e for e in parse_log(text) if _OURS in e["command"] and _belongs(e["input"], project))
+        out.extend(e for e in _parsed_ours(path) if _belongs(e["input"], project))
     out.sort(key=lambda e: e["epoch"] or 0)
     return out
 
@@ -165,13 +198,45 @@ def registered_events(project: str) -> list:
         return []
 
 
+def _real_cursor(version) -> bool:
+    """A Cursor build wrote the row; the local stand-in (`ollama-agent/1.0`, `...-ollama`) did not."""
+    return bool(version) and "ollama" not in str(version)
+
+
+def recorded_events(project: str) -> set:
+    """Hook events the project's own hooks recorded from a real Cursor build (events.jsonl).
+
+    Cursor prunes its hook logs with old launches, so the logs alone forget hooks that fired;
+    a row the hook wrote, stamped with Cursor's version, proves the event fired too.
+    """
+    path = os.path.join(project, ".agent-spec", "metrics", "events.jsonl")
+    seen = set()
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if '"cursor_version"' not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("event") and _real_cursor(row.get("cursor_version")):
+                    seen.add(row["event"])
+    except OSError:
+        pass
+    return seen
+
+
 def coverage(entries: list, project: str) -> dict:
-    """Registered hook events versus events Cursor actually invoked for this project."""
+    """Registered hook events versus events Cursor actually invoked for this project: its hook
+    logs on this machine, plus the rows the hooks recorded from a real Cursor build."""
     registered = registered_events(project)
-    seen = {e["input"].get("hook_event_name") or e["step"] for e in entries}
+    logged = {e["input"].get("hook_event_name") or e["step"] for e in entries}
+    seen = logged | recorded_events(project)
     missing = [ev for ev in registered if ev not in seen]
     return {"registered": len(registered), "fired": len(registered) - len(missing),
-            "missing": missing, "hints": {ev: COVERAGE_HINTS.get(ev, _PROBE) for ev in missing}}
+            "missing": missing, "hints": {ev: COVERAGE_HINTS.get(ev, _PROBE) for ev in missing},
+            "from_records": sorted(ev for ev in registered if ev in seen and ev not in logged)}
 
 
 def latest_by_event(entries: list) -> dict:
@@ -245,7 +310,7 @@ def load_hook(project: str, package_root: str):
 
 # Differ between the live hook's row and a replay of it: a random id, ms vs s timestamps, the
 # source tag, and the Read extent, which stats the file at write time (relative to the cwd).
-_VOLATILE = ("id", "ts", "source", "file_bytes", "file_chars", "ranged")
+_VOLATILE = ("id", "ts", "source", "file_bytes", "file_chars", "read_chars", "ranged", "input_bytes", "output_bytes")
 
 
 def _row_key(row: dict) -> str:

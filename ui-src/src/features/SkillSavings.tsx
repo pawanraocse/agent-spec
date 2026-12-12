@@ -8,13 +8,13 @@ import { cn } from "../lib/utils";
 export type Lever = "graph" | "ranged_reads" | "subagents" | "writes";
 type Cost = { tokens: number; resend: number };
 export type SessionSavings = {
-  kept_out: number; resend_avoided: number; later_calls: number; by_lever: Record<Lever, number>;
+  kept_out: number; resend_avoided: number; later_calls: number; by_lever: Record<Lever, number>; unsized?: Partial<Record<Lever, number>>;
   skill_cost: Cost; net_kept_out: number; net_resend_avoided: number;
-  raw_code: { active: boolean; since_request: number | null; requests_on: number; requests: number; kept_out_while_on: number };
+  raw_code: { active: boolean; since_request: number | null; requests_on: number; requests: number; kept_out_while_on: number; skills?: string[] };
   error?: string;
 };
 export type SavingsOverview = {
-  kept_out: number; resend_avoided: number; skill_cost: Cost; net_kept_out: number; net_resend_avoided: number; by_lever: Record<Lever, number>; labels: Record<Lever, string>;
+  kept_out: number; resend_avoided: number; skill_cost: Cost; net_kept_out: number; net_resend_avoided: number; by_lever: Record<Lever, number>; labels: Record<Lever, string>; unsized?: Partial<Record<Lever, number>>;
   chats: number; chats_with_raw_code: number;
   skill_chats?: { chats: number; kept_out: number; resend_avoided: number; cost_resend: number; net: number; unmeasured?: number };
   compare: { raw_code: { requests: number; per_request: number | null }; plain: { requests: number; per_request: number | null };
@@ -33,7 +33,7 @@ const n = (v: number | null | undefined) => (v == null ? "—" : v.toLocaleStrin
 export const compact = (v: number) => (v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(1)}k` : String(v));
 
 /** One bar per lever on a shared zero baseline; label and value as text, hover for the exact count. */
-function Levers({ by, labels }: { by: Record<Lever, number>; labels?: Record<Lever, string> }) {
+function Levers({ by, labels, unsized }: { by: Record<Lever, number>; labels?: Record<Lever, string>; unsized?: Partial<Record<Lever, number>> }) {
   const max = Math.max(1, ...LEVERS.map((l) => by[l] || 0));
   return (
     <div className="space-y-1.5">
@@ -43,7 +43,9 @@ function Levers({ by, labels }: { by: Record<Lever, number>; labels?: Record<Lev
           <div className="h-2.5 flex-1 rounded-sm bg-muted/40">
             <div className="h-2.5 rounded-r-[4px] bg-primary" style={{ width: `${by[l] ? Math.max(1.5, (by[l] / max) * 100) : 0}%` }} />
           </div>
-          <Num p="estimated" className="w-16 shrink-0 text-right">{n(by[l])}</Num>
+          {!by[l] && unsized?.[l] ? (
+            <span className="w-16 shrink-0 text-right text-[10px] text-muted-foreground" title={`${unsized[l]} calls from Cursor's local store carry no size, so this lever cannot be priced for them`}>not sized</span>
+          ) : <Num p="estimated" className="w-16 shrink-0 text-right">{n(by[l])}</Num>}
         </div>
       ))}
     </div>
@@ -84,16 +86,16 @@ export function SessionSavingsCard({ s }: { s?: SessionSavings | null }) {
         subtitle={rc.active
           ? <>raw-code mode on since request #<Num p="measured">{rc.since_request}</Num> (<Num p="measured">{rc.requests_on}</Num> of <Num p="measured">{rc.requests}</Num> requests)</>
           : <>raw-code mode was not invoked in this chat; savings come from the always-on rules and hooks</>}
-        right={rc.active ? <Badge tone="success">/agent-spec-raw-code</Badge> : null}
+        right={rc.active ? <Badge tone="success">{rc.skills?.length ? rc.skills.map((k) => `/${k}`).join(", ") : "/agent-spec-raw-code"}</Badge> : null}
       />
       <div className="grid gap-4 px-4 pb-4 md:grid-cols-[220px_1fr]">
         <div className="space-y-2">
-          <div><div className="text-2xl font-semibold"><Num p="estimated">{n(s.kept_out)}</Num></div><div className="text-xs text-muted-foreground">tokens kept out of the context</div></div>
+          <div><div className="metric text-2xl font-semibold"><Num p="estimated">{n(s.kept_out)}</Num></div><div className="text-xs text-muted-foreground">tokens kept out of the context</div></div>
           <div><div className="text-lg font-semibold text-success"><Num p="estimated">{n(s.resend_avoided)}</Num></div>
             <div className="text-xs text-muted-foreground">not re-sent across the later model calls in this chat</div></div>
           {s.skill_cost.tokens > 0 && <Net net={s.net_resend_avoided} cost={s.skill_cost} />}
         </div>
-        <Levers by={s.by_lever} />
+        <Levers by={s.by_lever} unsized={s.unsized} />
       </div>
     </Card>
   );
@@ -120,8 +122,8 @@ export function SavingsHero({ o }: { o?: SavingsOverview | null }) {
       />
       <div className="grid gap-5 p-4 lg:grid-cols-[260px_1fr_280px]">
         <div className="space-y-3">
-          <div><div className="text-3xl font-semibold"><Num p="estimated">{compact(o.kept_out)}</Num></div><div className="text-xs text-muted-foreground">tokens kept out of chat contexts</div></div>
-          <div><div className="text-2xl font-semibold text-success"><Num p="estimated">{compact(o.resend_avoided)}</Num></div><div className="text-xs text-muted-foreground">re-sends avoided on later calls</div></div>
+          <div><div className="metric text-3xl font-semibold"><Num p="estimated">{compact(o.kept_out)}</Num></div><div className="text-xs text-muted-foreground">tokens kept out of chat contexts</div></div>
+          <div><div className="metric text-2xl font-semibold text-success"><Num p="estimated">{compact(o.resend_avoided)}</Num></div><div className="text-xs text-muted-foreground">re-sends avoided on later calls</div></div>
         </div>
         <Levers by={o.by_lever} labels={o.labels} />
         <div className="space-y-3">

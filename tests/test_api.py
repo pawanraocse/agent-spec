@@ -104,6 +104,143 @@ class ApiTest(ApiCase):
         self.assertIn("doctor", data)
         self.assertIn("active_jobs", data)
 
+    def test_graph_endpoints_work_without_database_and_validate_inputs(self):
+        import json as _json
+        gdir = os.path.join(self.project, ".agent-spec", "graph")
+        os.makedirs(gdir, exist_ok=True)
+        with open(os.path.join(self.project, "app.py"), "w", encoding="utf-8") as fh:
+            fh.write("def main():\n    return 1\n")
+        with open(os.path.join(gdir, "knowledge-graph.json"), "w", encoding="utf-8") as fh:
+            _json.dump({
+                "version": "5.3",
+                "stats": {"files": 1, "internal_edges": 0, "languages": {"python": 1}, "layers": {"util": 1}},
+                "nodes": [{"id": "app.py", "type": "file", "path": "app.py", "lang": "python", "layer": "util"}],
+                "edges": [],
+                "symbols": [{"id": "app.py::main", "type": "symbol", "kind": "function", "file": "app.py", "line": 1}],
+                "calls": [],
+                "external": [],
+            }, fh)
+
+        # Even when platform.db is missing, /api/graph* must remain available (read from disk)
+        os.remove(self.dbpath)
+        g = self.get_json("/api/graph?include=all")
+        self.assertTrue(g["built"])
+        self.assertEqual(g["symbols_count"], 1)
+        self.assertIn("pipeline", g)
+
+        s = self.get_json("/api/graph/search?q=main&kind=symbol")
+        self.assertEqual(len(s["hits"]), 1)
+        self.assertEqual(s["hits"][0]["file"], "app.py")
+
+        n = self.get_json("/api/graph/node?file=app.py")
+        self.assertEqual(n["node"]["id"], "app.py")
+        self.assertIn("token_proof", n)
+
+        self.assertEqual(self.request("/api/graph/search?kind=bad")[0], 400)
+        self.assertEqual(self.request("/api/graph/node")[0], 400)
+        self.assertEqual(self.request("/api/graph/node?file=missing.py")[0], 404)
+        self.assertEqual(self.request("/api/graph/search?q=app", method="POST")[0], 405)
+        self.assertEqual(self.request("/api/graph/search?q=app", token=False)[0], 401)
+
+    def test_today_and_cursor_workspaces_without_db(self):
+        os.remove(self.dbpath)
+        ws = self.get_json("/api/cursor/workspaces")
+        self.assertIn("workspaces", ws)
+        self.assertIn("total_sessions", ws)
+        today = self.get_json("/api/today")
+        self.assertIn("value", today)
+        self.assertIn("attention", today)
+
+    def test_session_detail_falls_back_to_cursor_store(self):
+        from unittest import mock
+        from aspec_platform import cursor_sessions
+
+        sample_cs = {
+            "composerId": "cs-fallback-1",
+            "contextTokensUsed": 1234,
+            "tools": [{"case": "read_file_v2", "status": "completed", "path": "a.py"}],
+            "messages": [
+                {"role": "user", "text": "hello cursor", "turn": 1},
+                {"role": "assistant", "text": "hi", "turn": 1},
+            ],
+            "evaluation": None,
+        }
+        with mock.patch.object(cursor_sessions, "get_cursor_session_detail", return_value=sample_cs):
+            res = self.get_json("/api/sessions/cs-fallback-1")
+        self.assertEqual(res["session_id"], "cs-fallback-1")
+        self.assertEqual(res["turns"], 1)
+        self.assertEqual(res["story"][0]["prompt"], "hello cursor")
+
+    def test_no_token_mode_allows_direct_loopback_but_keeps_host_and_origin_guards(self):
+        import http.client
+        import json
+        import threading
+
+        httpd, tok = self.serve.make_server(self.project, "127.0.0.1", 0, require_token=False)
+        self.assertIsNone(tok)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        t.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/")
+            r_idx = conn.getresponse()
+            idx_body = r_idx.read()
+            self.assertEqual(r_idx.status, 200)
+            self.assertNotIn(b'name="aspec-token"', idx_body)
+            self.assertIsNone(r_idx.getheader("Set-Cookie"))
+            conn.close()
+
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/api/runs")
+            r_api = conn.getresponse()
+            self.assertEqual(r_api.status, 200)
+            self.assertEqual([r["request_id"] for r in json.loads(r_api.read())["runs"]], ["R2", "R1"])
+            conn.close()
+
+            # DNS rebinding Host guard still rejects non-loopback Host
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.putrequest("GET", "/api/runs", skip_host=True)
+            conn.putheader("Host", "evil.example")
+            conn.endheaders()
+            self.assertEqual(conn.getresponse().status, 403)
+            conn.close()
+
+            # Cross-origin POST still rejected
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("POST", "/api/automations", body=b'{"id":"x","enabled":true}',
+                         headers={"Content-Type": "application/json", "Origin": "https://evil.example"})
+            self.assertEqual(conn.getresponse().status, 403)
+            conn.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_cli_serve_no_token_prints_clean_url(self):
+        import io
+        from unittest import mock
+
+        class FakeServer:
+            server_address = ("127.0.0.1", 8765)
+            def serve_forever(self):
+                raise KeyboardInterrupt()
+            def server_close(self):
+                pass
+
+        sys.path.insert(0, os.path.join(REPO_DIR, "bin"))
+        import importlib
+        cli = importlib.import_module("agent-spec-platform")
+        buf = io.StringIO()
+        with mock.patch.object(self.serve, "make_server", return_value=(FakeServer(), None)) as ms, \
+             mock.patch.object(self.serve, "start_platform_sync", return_value=None), \
+             mock.patch.object(self.serve, "ensure_db", return_value=None), \
+             mock.patch("sys.stdout", buf):
+            rc = cli.main(["serve", "--project", self.project, "--no-token"])
+        self.assertEqual(rc, 0)
+        ms.assert_called_once_with(self.project, "127.0.0.1", 8765, token=None, require_token=False)
+        self.assertIn("http://127.0.0.1:8765/", buf.getvalue())
+        self.assertNotIn("?token=", buf.getvalue())
+
 
 
 if __name__ == "__main__":

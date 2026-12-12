@@ -22,7 +22,7 @@ export function SkillEffectiveness() {
       <CardHeader title="Skill effectiveness"
         subtitle={<>Rates need <Num p="measured">{d.min_requests}</Num> requests; quality needs <Num p="measured">{d.min_reviewed}</Num> reviewed requests. “(no skill)” is the baseline.</>} />
       {d.skills.length === 0 ? <Empty title="No requests yet" hint="Rows appear once chats run in this project." /> : (
-        <table className="w-full text-xs">
+        <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-xs">
           <thead className="text-left text-muted-foreground">
             <tr>
               <th className="px-4 py-2 font-medium">Skill</th><th className="py-2 text-right font-medium">Requests</th>
@@ -44,7 +44,7 @@ export function SkillEffectiveness() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
       )}
     </Card>
   );

@@ -3,7 +3,8 @@
 Guards, in order, on every request: `Host` header must be loopback (DNS rebinding) -> 403;
 non-GET method -> 405; per-launch token (cookie or `X-Agent-Spec-Token` header; `?token=` only on
 `/` to seed the cookie) -> 401. The server binds 127.0.0.1 only and serves the v1 or v2 UI bundle
-file, so there is no filesystem path to traverse. Nothing here writes to the database.
+file, so there is no filesystem path to traverse. HTTP handlers are read-only; a background
+thread runs incremental ingest (see `start_platform_sync`).
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import agent_exec, automations, common, db, demo_seed, insights, observe, platform_data, retrieval, savings, showcase, skill_savings, audit_export, cursor_sessions, health, livetest_view, memory_view, mesh_view, mission, proposals, risk_view, session_compare, skill_effect, traces, views
+from . import agent_exec, automations, common, context_explorer_view, db, demo_seed, insights, observe, platform_data, retrieval, savings, showcase, skill_savings, audit_export, cursor_sessions, health, livetest_view, memory_view, mesh_view, mission, proposals, risk_view, session_compare, skill_effect, traces, transcript_sources, views
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(HERE, "ui")
@@ -31,15 +32,16 @@ COOKIE = "aspec_token"
 TOKEN_HEADER = "X-Agent-Spec-Token"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 CSP_V2 = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-          "connect-src 'self'; img-src 'self' data: blob:; worker-src 'self' blob:; "
+          "connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; "
           "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 TABLES = ("requests", "steps", "subagent_runs", "events", "gate_events", "tasks", "memory_facts",
           "fact_injections", "experiences", "graph_stats", "quarantine_events")
 MAX_LIMIT = 500
 RUN_ID = re.compile(r"^/api/runs/([^/]+)$")
 SESSION_ID = re.compile(r"^/api/sessions/([^/]+)$")
+SESSION_CONTEXT = re.compile(r"^/api/sessions/([^/]+)/context$")
+SESSION_EXPLAIN = re.compile(r"^/api/sessions/([^/]+)/explain-turn$")
 
-GRAPH_BLAST = re.compile(r"^/api/graph/blast$")
 RUN_EVENTS = re.compile(r"^/api/runs/([^/]+)/events$")
 AGENT_STREAM = re.compile(r"^/api/agent/jobs/([^/]+)/stream$")
 AGENT_CANCEL = re.compile(r"^/api/agent/jobs/([^/]+)/cancel$")
@@ -85,7 +87,8 @@ def _search_filters(params) -> dict:
 
 
 NOT_INDEXED = {"query": "", "mode": "keyword", "hits": [], "related": [], "answer": None,
-               "warnings": ["the project index is empty: run `agent-spec-platform.py ingest index`"]}
+               "warnings": ["the project index is empty: wait for background ingest or run "
+                            "`agent-spec-platform.py ingest index`"]}
 
 
 def _search(project, conn, q, ask=False):
@@ -127,7 +130,58 @@ PROJECT_ROUTES = {
     "/api/index": lambda project, conn, q: retrieval.index_status(conn) if conn is not None else {"ready": False, "by_kind": {}},
     "/api/signals": lambda project, conn, q: _signals(project, conn, q),
     "/api/livetest": lambda project, conn, q: livetest_view.overview(project),
+    "/api/graph": lambda project, conn, q: _graph_overview(project, conn, q),
+    "/api/graph/blast": lambda project, conn, q: _graph_blast(project, q),
+    "/api/graph/search": lambda project, conn, q: _graph_search(project, q),
+    "/api/graph/node": lambda project, conn, q: _graph_node(project, q),
+    "/api/transcripts": lambda project, conn, q: transcript_sources.overview(project, conn),
+    "/api/cursor/workspaces": lambda project, conn, q: cursor_sessions.get_cursor_workspaces(project=project),
 }
+
+
+def _int_param(q, key: str, default: int, low: int, high: int) -> int:
+    raw = _first(q, key)
+    if raw is None or raw == "":
+        return default
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(val, high))
+
+
+def _graph_overview(project, conn, q):
+    inc = _first(q, "include") or "imports"
+    if inc not in ("imports", "all"):
+        raise ApiError(400, "invalid include parameter")
+    return platform_data.api_graph(project, conn, include=inc)
+
+
+def _graph_blast(project, q):
+    return platform_data.api_graph_blast(project, _first(q, "file") or "", _int_param(q, "depth", 2, 1, 10))
+
+
+def _graph_search(project, q):
+    try:
+        return platform_data.api_graph_search(
+            project,
+            _first(q, "q") or "",
+            kind=_first(q, "kind") or "all",
+            mode=_first(q, "mode") or "find",
+            limit=_int_param(q, "limit", 30, 1, 50),
+        )
+    except ValueError as exc:
+        raise ApiError(400, str(exc))
+
+
+def _graph_node(project, q):
+    file_arg = (_first(q, "file") or "").strip()
+    if not file_arg:
+        raise ApiError(400, "file is required")
+    out = platform_data.api_graph_node(project, file_arg, depth=_int_param(q, "depth", 3, 1, 10))
+    if out is None:
+        raise ApiError(404, "node not found")
+    return out
 
 
 def _mesh_query(project, q):
@@ -305,14 +359,14 @@ def api_compare(project, conn, params):
         raise ApiError(404, str(exc))
 
 
-def api_cursor_workspaces(conn, params):
-    return cursor_sessions.get_cursor_workspaces()
+def api_cursor_workspaces(conn, params, project=None):
+    return cursor_sessions.get_cursor_workspaces(project=project)
 
 
-def api_cursor_session(conn, composer_id):
+def api_cursor_session(conn, composer_id, project=None):
     if not PATH_ID.match(composer_id or ""):
         raise ApiError(404, "cursor session not found")
-    detail = cursor_sessions.get_cursor_session_detail(composer_id)
+    detail = cursor_sessions.get_cursor_session_detail(composer_id, project=project)
     if not detail:
         raise ApiError(404, "cursor session not found")
     return detail
@@ -320,26 +374,25 @@ def api_cursor_session(conn, composer_id):
 
 ROUTES = {"/api/health": api_health, "/api/runs": api_runs, "/api/tasks": api_tasks,
           "/api/savings": api_savings, "/api/sessions": api_sessions,
-          "/api/home": api_home, "/api/gaps": api_gaps, "/api/skills": None,
-          "/api/cursor/workspaces": api_cursor_workspaces}
+          "/api/home": api_home, "/api/gaps": api_gaps, "/api/skills": None}
 
 
-CONSOLE_HINT = ("No agent backend: install cursor-agent, or start Ollama with a chat model "
-                "(ollama pull qwen3:4b). AGENT_SPEC_CONSOLE=1 enables the cursor-agent console explicitly.")
+CONSOLE_HINT = ("No agent backend found: install cursor-agent (curl https://cursor.com/install -fsS | bash) "
+                "or start Ollama with a chat model (ollama pull qwen3:4b). "
+                "Set AGENT_SPEC_CONSOLE=0 to disable the console.")
 
 
 def console_status() -> dict:
-    """The Agent Console is on when a local Ollama backend is available (no cost, nothing leaves
-    the machine) or when AGENT_SPEC_CONSOLE=1 enables cursor-agent (DEC-15). AGENT_SPEC_CONSOLE=0
-    turns it off."""
+    """The Agent Console is enabled whenever a local Ollama backend or cursor-agent is available
+    (Ollama preferred when reachable unless AGENT_SPEC_CONSOLE=1). AGENT_SPEC_CONSOLE=0 turns it off."""
     flag = os.environ.get("AGENT_SPEC_CONSOLE")
     b = agent_exec.backend()
-    enabled = flag != "0" and b["kind"] is not None and (flag == "1" or b["kind"] == "ollama")
+    enabled = flag != "0" and b["kind"] is not None
     return {"enabled": enabled, "backend": b["kind"], "models": b["models"], "default_model": b["default_model"],
-            "endpoint": b["url"], "hint": None if enabled else CONSOLE_HINT}
+            "model_labels": b.get("model_labels") or {}, "endpoint": b["url"], "hint": None if enabled else CONSOLE_HINT}
 
 
-def make_handler(project: str, token: str):
+def make_handler(project: str, token: str | None):
     job_registry = agent_exec.JobRegistry(project)
     class Handler(BaseHTTPRequestHandler):
         server_version = "agent-spec-dashboard"
@@ -357,6 +410,8 @@ def make_handler(project: str, token: str):
             return not port or port == str(self.server.server_address[1])
 
         def _token_ok(self, allow_query: bool, query) -> bool:
+            if not token:
+                return True
             candidates = [self.headers.get(TOKEN_HEADER) or ""]
             jar = SimpleCookie()
             try:
@@ -371,18 +426,22 @@ def make_handler(project: str, token: str):
 
         # ---- responses ----------------------------------------------------------------------
         def _send(self, status, body: bytes, ctype, extra=None):
-            self.send_response(status)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", _csp())
-            self.send_header("Referrer-Policy", "no-referrer")
-            for key, value in (extra or {}).items():
-                self.send_header(key, value)
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(body)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", _csp())
+                self.send_header("Referrer-Policy", "no-referrer")
+                for key, value in (extra or {}).items():
+                    self.send_header(key, value)
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def _json(self, status, payload):
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -400,7 +459,7 @@ def make_handler(project: str, token: str):
             self.send_header("Content-Security-Policy", _csp())
             self.end_headers()
 
-        ALLOW_POST = frozenset(("/api/agent/sessions", "/api/seed", "/api/automations", "/api/index-health", "/api/risk", "/api/proposals", "/api/mesh", "/api/livetest", "/api/memory"))
+        ALLOW_POST = frozenset(("/api/agent/sessions", "/api/seed", "/api/automations", "/api/index-health", "/api/risk", "/api/proposals", "/api/mesh", "/api/livetest", "/api/memory", "/api/transcripts"))
 
         def _read_body(self) -> bytes:
             length = int(self.headers.get("Content-Length") or "0")
@@ -423,15 +482,15 @@ def make_handler(project: str, token: str):
                 return self._json(403, {"error": "forbidden host"})
             parts = urlsplit(self.path)
             path = parts.path
-            if path not in self.ALLOW_POST and not AGENT_MSG.match(path) and not AGENT_CANCEL.match(path) and not WF_START.match(path):
+            if path not in self.ALLOW_POST and not AGENT_MSG.match(path) and not AGENT_CANCEL.match(path) and not WF_START.match(path) and not SESSION_EXPLAIN.match(path):
                 return self._reject_method()
             if not self._origin_ok():
                 return self._json(403, {"error": "forbidden origin"})
-            if not self.headers.get(TOKEN_HEADER):
+            if token and not self.headers.get(TOKEN_HEADER):
                 return self._json(401, {"error": "missing or invalid token"})
             if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
                 return self._json(415, {"error": "content-type must be application/json"})
-            if not hmac.compare_digest((self.headers.get(TOKEN_HEADER) or "").encode(), token.encode()):
+            if token and not hmac.compare_digest((self.headers.get(TOKEN_HEADER) or "").encode(), token.encode()):
                 return self._json(401, {"error": "missing or invalid token"})
             try:
                 raw = self._read_body()
@@ -456,13 +515,32 @@ def make_handler(project: str, token: str):
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
                 return self._json(200, dict(result, mesh=mesh_view.overview(project, None)))
+            if path == "/api/transcripts":
+                # Add or remove a ~/.cursor/projects folder (e.g. copied from another machine);
+                # add ingests its transcripts, remove drops them; logged in automation.jsonl.
+                try:
+                    result = transcript_sources.change(project, body)
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                return self._json(200, dict(result, sources=transcript_sources.overview(project, None)))
             if path == "/api/memory":
                 # Add, edit (supersede), forget or prune facts through agent-spec-memory.py; audited.
                 try:
                     result = memory_view.change(project, body)
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
-                return self._json(200, dict(result, memory=memory_view.overview(project, None)))
+                # The refreshed listing carries injection counts too, or the page's "Injected
+                # into chats" total drops to 0 after every add, edit or prune preview.
+                try:
+                    conn = self._open()
+                except ApiError:
+                    conn = None
+                try:
+                    listing = memory_view.overview(project, conn)
+                finally:
+                    if conn is not None:
+                        conn.close()
+                return self._json(200, dict(result, memory=listing))
             if path == "/api/proposals":
                 # PI-009: approve / reject / promote / deprecate one proposal; audited in proposals.jsonl.
                 try:
@@ -497,6 +575,27 @@ def make_handler(project: str, token: str):
             if path == "/api/seed":
                 action = body.get("action", "seed")
                 payload = demo_seed.remove(project) if action == "remove" else demo_seed.seed(project)
+                return self._json(200, payload)
+            if (ex := SESSION_EXPLAIN.match(path)):
+                sid = unquote(ex.group(1))
+                if not PATH_ID.match(sid):
+                    return self._json(400, {"error": "invalid session id"})
+                turn_val = body.get("turn")
+                if isinstance(turn_val, bool) or not isinstance(turn_val, int) or turn_val < 0 or turn_val > 500:
+                    return self._json(400, {"error": "turn must be an integer between 0 and 500"})
+                try:
+                    conn = self._open()
+                except (sqlite3.Error, ApiError):
+                    conn = None
+                try:
+                    payload = context_explorer_view.explain_turn(project, conn, sid, turn_val)
+                except ValueError as exc:
+                    return self._json(404, {"error": str(exc)})
+                finally:
+                    if conn is not None:
+                        conn.close()
+                if payload is None:
+                    return self._json(404, {"error": "session not found"})
                 return self._json(200, payload)
             if path == "/api/agent/sessions" or AGENT_MSG.match(path) or AGENT_CANCEL.match(path) or WF_START.match(path):
                 # H-044: starting a workflow launches cursor-agent too, so it obeys the same switch.
@@ -594,7 +693,8 @@ def make_handler(project: str, token: str):
             stream = AGENT_STREAM.match(path)
             if stream:
                 return self._agent_stream(stream.group(1))
-            if path in PROJECT_ROUTES or REQUEST_ID.match(path):
+            sc_match = SESSION_CONTEXT.match(path)
+            if path in PROJECT_ROUTES or REQUEST_ID.match(path) or sc_match:
                 try:
                     conn = self._open()
                 except (sqlite3.Error, ApiError):
@@ -605,6 +705,18 @@ def make_handler(project: str, token: str):
                             payload = PROJECT_ROUTES[path](project, conn, query)
                         except ApiError as exc:
                             return self._json(exc.status, {"error": exc.message})
+                    elif sc_match:
+                        sid = unquote(sc_match.group(1))
+                        if not PATH_ID.match(sid):
+                            return self._json(400, {"error": "invalid session id"})
+                        try:
+                            raw_cap = int(_first(query, "node_cap") or 1200)
+                        except (TypeError, ValueError):
+                            raw_cap = 1200
+                        node_cap = max(50, min(2000, raw_cap))
+                        payload = context_explorer_view.build(project, conn, sid, node_cap=node_cap)
+                        if payload is None:
+                            return self._json(404, {"error": "session not found"})
                     else:
                         payload = views.request_detail(project, conn, unquote(REQUEST_ID.match(path).group(1)))
                         if payload is None:
@@ -618,8 +730,8 @@ def make_handler(project: str, token: str):
             session = SESSION_ID.match(path)
             c_session = CURSOR_SESSION_ID.match(path)
             if (handler is None and run is None and session is None and c_session is None and path != "/api/skills"
-                    and path not in ("/api/graph", "/api/memory", "/api/experiences", "/api/gates", "/api/pricing", "/api/health/doctor", "/api/status_bar")
-                    and not GRAPH_BLAST.match(path) and not RUN_EVENTS.match(path)):
+                    and path not in ("/api/memory", "/api/experiences", "/api/gates", "/api/pricing", "/api/health/doctor", "/api/status_bar")
+                    and not RUN_EVENTS.match(path)):
                 return self._json(404, {"error": "not found"})
             try:
                 conn = self._open()
@@ -628,15 +740,6 @@ def make_handler(project: str, token: str):
                         payload = api_skills(conn, query, project)
                     elif path == "/api/status_bar":
                         payload = platform_data.api_status_bar(project, conn, job_registry.active_count())
-                    elif path == "/api/graph":
-                        payload = platform_data.api_graph(project, conn)
-                    elif GRAPH_BLAST.match(path):
-                        file_arg = _first(query, "file") or ""
-                        try:
-                            depth = int(_first(query, "depth") or "2")
-                        except (TypeError, ValueError):
-                            depth = 2
-                        payload = platform_data.api_graph_blast(project, file_arg, depth)
                     elif path == "/api/memory":
                         payload = memory_view.overview(project, conn)
                     elif path == "/api/experiences":
@@ -654,7 +757,7 @@ def make_handler(project: str, token: str):
                     elif session is not None:
                         payload = api_session_detail(conn, session.group(1), project)
                     elif c_session is not None:
-                        payload = api_cursor_session(conn, c_session.group(1))
+                        payload = api_cursor_session(conn, c_session.group(1), project=project)
                     elif path == "/api/gaps":
                         payload = {"gaps": insights.gaps(conn, limit=_limit(query, 200), project=project)}
                     elif handler is not None:
@@ -666,7 +769,8 @@ def make_handler(project: str, token: str):
             except ApiError as exc:
                 return self._json(exc.status, {"error": exc.message})
             except sqlite3.Error:
-                return self._json(503, {"error": "database unavailable; run: agent-spec-platform.py ingest"})
+                return self._json(503, {"error": "database unavailable; background ingest runs on "
+                                                 "serve — retry shortly or run ingest"})
             self._json(200, payload)
 
         def _agent_stream(self, job_id):
@@ -752,83 +856,99 @@ def make_handler(project: str, token: str):
                     body = fh.read()
             except OSError:
                 return self._json(404, {"error": "ui missing; build with: (cd ui-src && npm run build)"})
-            body = _inject_token_meta(body, token)
-            cookie = "%s=%s; HttpOnly; SameSite=Strict; Path=/" % (COOKIE, token)
-            self._send(200, body, "text/html; charset=utf-8", {"Set-Cookie": cookie})
+            if token:
+                body = _inject_token_meta(body, token)
+                cookie = "%s=%s; HttpOnly; SameSite=Strict; Path=/" % (COOKIE, token)
+                return self._send(200, body, "text/html; charset=utf-8", {"Set-Cookie": cookie})
+            self._send(200, body, "text/html; charset=utf-8")
 
     return Handler
 
 
-def make_server(project: str, host: str = "127.0.0.1", port: int = 8765, token=None):
+class _DashboardServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 128
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
+
+
+def make_server(project: str, host: str = "127.0.0.1", port: int = 8765, token=None, require_token: bool = True):
     """Return `(server, token)`. Refuses any bind address other than loopback."""
     if host not in LOOPBACK_HOSTS:
         raise ValueError("refusing to bind %r: the dashboard is loopback-only" % host)
-    token = token or secrets.token_urlsafe(32)
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(project, token))
-    server.daemon_threads = True
+    token = (token or secrets.token_urlsafe(32)) if require_token else None
+    server = _DashboardServer(("127.0.0.1", port), make_handler(project, token))
     return server, token
 
 
-def start_hook_log_backfill(project: str, every: float = 60.0):
-    """DV-002/DV-060: copy Cursor's hook-log payloads into events.jsonl in the background, so
-    sessions whose hooks could not start (e.g. a folder opened over \\\\wsl.localhost) still
-    appear as live traces. Fail-soft; `AGENT_SPEC_HOOK_LOG_BACKFILL=0` turns it off."""
-    if os.environ.get("AGENT_SPEC_HOOK_LOG_BACKFILL", "1") == "0":
-        return None
+def _ingest_failsoft(project: str, what: list[str]) -> None:
+    """Incremental ingest for the dashboard; errors must not stop the server."""
+    try:
+        from . import ingest
+        ingest.run(project, what)
+    except Exception:  # noqa: BLE001 — unreadable files or a busy db must never stop the server
+        pass
+
+
+def start_platform_sync(project: str, every: float = 60.0):
+    """Background loop: hook-log backfill + full incremental ingest (`ingest all`).
+
+    Live traces still tail `events.jsonl` over SSE; ingest persists the same data for SQL views
+    (memory, graph, Today, and so on) without a manual `agent-spec-platform.py ingest`.
+    `AGENT_SPEC_SERVE_INGEST=0` skips ingest (hook backfill only).
+    `AGENT_SPEC_HOOK_LOG_BACKFILL=0` skips hook backfill."""
     import threading
     from . import hook_logs
+
+    hook_on = os.environ.get("AGENT_SPEC_HOOK_LOG_BACKFILL", "1") != "0"
+    ingest_on = os.environ.get("AGENT_SPEC_SERVE_INGEST", "1") != "0"
+    if not hook_on and not ingest_on:
+        return None
 
     package = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     events = os.path.join(common.agent_spec_dir(project), "metrics", "events.jsonl")
 
-    def store_stamp():
-        from . import cursor_sessions
-        path = cursor_sessions.global_vscdb()
-        stamp = []
-        for suffix in ("", "-wal"):
-            try:
-                st = os.stat(path + suffix)
-                stamp.append((st.st_mtime_ns, st.st_size))
-            except OSError:
-                stamp.append(None)
-        return tuple(stamp)
-
     def loop():
-        hook = hook_logs.load_hook(project, package)
-        seen = None
+        hook = hook_logs.load_hook(project, package) if hook_on else None
+        first_pass = True
         while True:
+            if first_pass and ingest_on:
+                # Populate traces + memory immediately on bind so Today, Impact, and Chats
+                # show token savings and conversations before slower hook-log parsing & index.
+                _ingest_failsoft(project, ["traces", "memory", "events", "runs"])
+            # Warm doctor right away in its own thread; warm hook coverage right after backfill
+            # so hook_logs._PARSE_CACHE is populated once instead of parsed by two threads.
+            if first_pass:
+                platform_data.api_doctor(project, wait=False)
             if hook:
                 try:
                     hook_logs.backfill(hook_logs.harvest(project), events, hook)
                 except Exception:  # noqa: BLE001 — a log we cannot parse must never stop the server
                     pass
-            # Chats that never fired a hook live only in Cursor's local store; re-read it when
-            # it changes so the Sessions list shows a new chat without a manual `ingest`.
-            if os.environ.get("AGENT_SPEC_CURSOR_STORE", "1") != "0":
-                try:
-                    now = store_stamp()
-                    if now != seen:
-                        from . import ingest
-                        ingest.run(project, ["traces"])
-                        seen = now
-                except Exception:  # noqa: BLE001 — an unreadable store must never stop the server
-                    pass
-            # PI-002: keep the project index current (stamps make an unchanged pass cheap).
-            if os.environ.get("AGENT_SPEC_INDEX", "1") != "0":
-                try:
-                    from . import ingest
-                    ingest.run(project, ["index"])
-                except Exception:  # noqa: BLE001 — an unreadable store must never stop the server
-                    pass
+            if first_pass:
+                platform_data.warm_status(project)
+            first_pass = False
+            if ingest_on:
+                # Incremental only; `ingest --rebuild` stays an explicit CLI step (DEC-04).
+                _ingest_failsoft(project, ["all"])
             time.sleep(every)
 
-    t = threading.Thread(target=loop, name="hook-log-backfill", daemon=True)
+    t = threading.Thread(target=loop, name="platform-sync", daemon=True)
     t.start()
     return t
 
 
+def start_hook_log_backfill(project: str, every: float = 60.0):
+    """Alias for :func:`start_platform_sync` (hook backfill is one part of the loop)."""
+    return start_platform_sync(project, every)
+
+
 def ensure_db(project: str) -> None:
-    """Create or migrate the schema before the first request. The backfill thread's ingest
+    """Create or migrate the schema before the first request. The platform-sync ingest
     would create it too, but a page opened straight after `--register` raced it and read a
     database with no tables."""
     try:
@@ -840,15 +960,22 @@ def ensure_db(project: str) -> None:
 def main(args) -> int:
     project = common.find_project(getattr(args, "project", None))
     ensure_db(project)
-    start_hook_log_backfill(project)
-    token = getattr(args, "token", None) or os.environ.get("AGENT_SPEC_TOKEN")
+    start_platform_sync(project)
+    no_token = bool(getattr(args, "no_token", False))
+    token = None if no_token else (getattr(args, "token", None) or os.environ.get("AGENT_SPEC_TOKEN"))
     try:
-        server, token = make_server(project, args.host, args.port, token=token)
+        server, token = make_server(project, args.host, args.port, token=token, require_token=not no_token)
     except (OSError, ValueError) as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 1
-    url = "http://127.0.0.1:%d/?token=%s" % (server.server_address[1], token)
-    print("agent-spec dashboard (read-only, loopback): %s  (Ctrl-C to stop)" % url, flush=True)
+    port = server.server_address[1]
+    if token:
+        url = "http://127.0.0.1:%d/?token=%s" % (port, token)
+        mode = "read-only, loopback"
+    else:
+        url = "http://127.0.0.1:%d/" % port
+        mode = "loopback, no token"
+    print("agent-spec dashboard (%s): %s  (Ctrl-C to stop)" % (mode, url), flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

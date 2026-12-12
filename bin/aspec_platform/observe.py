@@ -207,8 +207,10 @@ def learning(project, conn=None, window: int = 10) -> dict:
         if i["kind"] == "experience":
             tiers[i["type"]] = tiers.get(i["type"], 0) + 1
     rec = recurrence(project, window)
-    return {"recurrence": rec, "window": window, "unlinked": sum(1 for i in items if not i["addresses"]),
-            "facts_total": sum(1 for i in items if i["kind"] == "fact"),
+    # Superseded, expired and deprecated facts are history: never read back, nothing to link.
+    live = [i for i in items if i["kind"] != "fact" or i["status"] == "active"]
+    return {"recurrence": rec, "window": window, "unlinked": sum(1 for i in live if not i["addresses"]),
+            "facts_total": sum(1 for i in live if i["kind"] == "fact"),
             "facts_by_month": [{"month": k, "count": v} for k, v in sorted(by_month.items())],
             "experience_tiers": tiers, "injections": injections[::-1],
             "reviewed_sessions": len(reviews(project))}
@@ -314,6 +316,7 @@ def catalog(project, conn=None) -> dict:
         for s in t.get("skills") or []:
             uses[s] = uses.get(s, 0) + 1
     for s in seen.values():
-        s["uses"] = uses.get(s["name"], 0) + uses.get(s["id"], 0)
+        # name and folder id are usually the same string: adding both doubled every count.
+        s["uses"] = uses.get(s["name"], 0) + (uses.get(s["id"], 0) if s["id"] != s["name"] else 0)
     return {"skills": sorted(seen.values(), key=lambda s: (s["category"], s["name"])),
             "self_described": sum(1 for s in seen.values() if s["self_described"])}

@@ -236,13 +236,20 @@ def transcript_queries(path) -> list:
 HARNESS_CLI = re.compile(r"(graphify-cli|agent-spec-memory)\.py\s+(--?[\w-]+|\w[\w-]*)?")
 SEARCH_TOOL = re.compile(r"^(grep|grep_search|glob|file_search|codebase_?search|semantic_?search|search)$", re.I)
 READ_TOOL_NAMES = ("read", "read_file", "readfile")
+# Cursor's local store names tools differently from the hooks (and versions them, `_v2`).
+STORE_TOOL_ALIAS = {"run_terminal_command": "shell", "ripgrep_raw_search": "grep", "glob_file_search": "glob"}
 
 
 def tool_category(name, target):
     """(category, display name) for one tool call. A shell call to graphify-cli or the memory
     CLI is a harness query, so it is named after the query ("graphify context") instead of
     "Shell"; otherwise the display name is None and the tool keeps its own name."""
-    lowered = (name or "").lower()
+    lowered = STORE_TOOL_ALIAS.get(re.sub(r"_v\d+$", "", (name or "").lower()), re.sub(r"_v\d+$", "", (name or "").lower()))
+    if lowered == "shell" and isinstance(target, str) and target.startswith("{"):
+        try:   # Cursor's store keeps the call's arguments as JSON; the command is what to classify
+            target = (json.loads(target) or {}).get("command") or target
+        except (ValueError, AttributeError):
+            pass
     if EDIT_TOOL.search(lowered):
         return "edit", None   # before search: `search_replace` is an edit
     if lowered in ("shell", "bash", "run_terminal_cmd", "terminal"):
@@ -269,6 +276,7 @@ def build_from_events(rows, source: str = "hook", now_ms=None):
     b = _Builder(source, "measured")
     sub_conv = {}   # subagent conversation id -> subagent span id
     sub_open = {}   # (trace, subagent_type) -> [open subagent span ids]
+    seen_tools = {} # (trace_id, event, tool_use_id) -> span_id (dedupe live + backfilled rows)
     conv_trace, conv_turn = {}, {}
     for idx, row in enumerate(rows):
         if not isinstance(row, dict):
@@ -300,7 +308,8 @@ def build_from_events(rows, source: str = "hook", now_ms=None):
         parent = in_sub or t["_parent"]
 
         if ev == "beforeSubmitPrompt":
-            t["prompt"] = row.get("prompt") or t["prompt"]
+            if row.get("prompt"):
+                t["prompt"] = redact.redact(str(row["prompt"]))
             root = b.spans[tid + "#root"]
             root["start_ms"] = min(root["start_ms"] or at, at)
             root["attributes"].update({"prompt_chars": row.get("prompt_chars"), "attachments": row.get("attachments")})
@@ -309,25 +318,41 @@ def build_from_events(rows, source: str = "hook", now_ms=None):
                 b.skill(t, m.group(1), at, "prompt")
         elif ev in ("postToolUse", "postToolUseFailure"):
             name = row.get("tool_name") or "tool"
-            m = SKILL_PATH.search(row.get("target") or "")
+            target = redact.redact(str(row["target"])) if row.get("target") is not None else None
+            err_msg = redact.redact(str(row["error_message"])) if row.get("error_message") is not None else None
+            m = SKILL_PATH.search(target or "")
             if m and name.lower().startswith("read"):
                 b.skill(t, m.group(1), start, "skill_read")
             kind = "edit" if EDIT_TOOL.search(name) else "tool"
-            category, label = tool_category(name, row.get("target"))
-            b.span(tid, sid, parent, kind, label or name, start, at, "error" if ev.endswith("Failure") else "ok", {
+            category, label = tool_category(name, target)
+            tuid = row.get("tool_use_id")
+            attrs = {
                 "tool_name": name, "category": category, "read_chars": row.get("read_chars"),
                 "file_bytes": row.get("file_bytes"),
-                "target": row.get("target"), "tool_use_id": row.get("tool_use_id"), "ranged": row.get("ranged"),
+                "target": target, "tool_use_id": tuid, "ranged": row.get("ranged"),
                 "bytes_in": row.get("input_bytes"), "bytes_out": row.get("output_bytes"),
                 "duration_ms": row.get("duration_ms"), "failure_type": row.get("failure_type"),
-                "error_message": row.get("error_message"), "is_interrupt": row.get("is_interrupt")})
+                "error_message": err_msg, "is_interrupt": row.get("is_interrupt")}
+            dedup_key = (tid, ev, tuid) if tuid else None
+            if dedup_key and dedup_key in seen_tools:
+                prev_span = b.spans[seen_tools[dedup_key]]
+                prev_attrs = prev_span["attributes"]
+                for k, v in attrs.items():
+                    if prev_attrs.get(k) is None and v is not None:
+                        prev_attrs[k] = v
+                continue
+            sp = b.span(tid, sid, parent, kind, label or name, start, at, "error" if ev.endswith("Failure") else "ok", attrs)
+            if dedup_key:
+                seen_tools[dedup_key] = sp["span_id"]
         elif ev == "guard":
+            target = redact.redact(str(row["target"])) if row.get("target") is not None else None
             b.span(tid, sid, parent, "guard", row.get("rule") or "guard", at, at, "blocked", {
-                "decision": row.get("decision"), "tool_name": row.get("tool_name"), "target": row.get("target"),
+                "decision": row.get("decision"), "tool_name": row.get("tool_name"), "target": target,
                 "tool_use_id": row.get("tool_use_id")})
         elif ev == "subagentStart":
+            task_txt = redact.redact(str(row["task"])) if row.get("task") is not None else None
             s = b.span(tid, sid, parent, "subagent", row.get("subagent_type") or "subagent", at, None, "running", {
-                "subagent_id": row.get("subagent_id"), "task": row.get("task"), "bytes_in": row.get("task_bytes"),
+                "subagent_id": row.get("subagent_id"), "task": task_txt, "bytes_in": row.get("task_bytes"),
                 "subagent_model": row.get("subagent_model"), "tool_call_id": row.get("tool_call_id"),
                 "is_parallel_worker": row.get("is_parallel_worker")})
             if row.get("subagent_id"):
@@ -335,10 +360,12 @@ def build_from_events(rows, source: str = "hook", now_ms=None):
             sub_open.setdefault((tid, row.get("subagent_type")), []).append(s["span_id"])
         elif ev == "subagentStop":
             queue = sub_open.get((tid, row.get("subagent_type"))) or []
-            task = row.get("task")
+            task = redact.redact(str(row["task"])) if row.get("task") is not None else None
             match = next((x for x in queue if b.spans[x]["attributes"].get("task") == task), queue[0] if queue else None)
-            attrs = {"summary": row.get("summary"), "bytes_out": row.get("summary_bytes"),
-                     "description": row.get("description"), "message_count": row.get("message_count"),
+            attrs = {"summary": redact.redact(str(row["summary"])) if row.get("summary") is not None else None,
+                     "bytes_out": row.get("summary_bytes"),
+                     "description": redact.redact(str(row["description"])) if row.get("description") is not None else None,
+                     "message_count": row.get("message_count"),
                      "tool_call_count": row.get("tool_call_count"), "loop_count": row.get("loop_count"),
                      "modified_files": row.get("modified_files"), "agent_transcript_path": row.get("agent_transcript_path"),
                      "duration_ms": row.get("duration_ms")}
@@ -360,8 +387,9 @@ def build_from_events(rows, source: str = "hook", now_ms=None):
                 "chars_removed": row.get("chars_removed")})
         elif ev == "afterAgentResponse":
             prev = t.get("_last") or b.spans[tid + "#root"]["start_ms"] or at
+            resp_txt = redact.redact(str(row["text"])) if row.get("text") is not None else None
             b.span(tid, sid, in_sub or tid + "#root", "response", "response", min(prev, at), at, "ok", {
-                "text": row.get("text"), "text_chars": row.get("text_chars"), "bytes_out": row.get("text_chars"),
+                "text": resp_txt, "text_chars": row.get("text_chars"), "bytes_out": row.get("text_chars"),
                 "timing": "gap since the previous step",
                 **{k: row[k] for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
                    if isinstance(row.get(k), int)}})
@@ -613,9 +641,52 @@ def _match(t, f):
     return True
 
 
+_SYS_NOTIF_FULL = re.compile(r"<system_notification>.*?</system_notification>\s*", re.S)
+_SYS_NOTIF_OPEN = re.compile(r"<system_notification>.*", re.S)
+_SYS_TITLE = re.compile(r"(?m)^title:\s*(.+)$")
+
+
+def clean_prompt(text: str | None) -> str:
+    """Strip Cursor <system_notification> XML wrappers for human-readable request lists."""
+    raw = str(text or "")
+    if "<system_notification>" not in raw:
+        return raw
+    stripped = _SYS_NOTIF_FULL.sub("", raw).strip()
+    if stripped and "<system_notification>" not in stripped:
+        return stripped
+    title_m = _SYS_TITLE.search(raw)
+    if title_m:
+        return "Task notification: " + title_m.group(1).strip()
+    stripped = _SYS_NOTIF_OPEN.sub("", raw).strip()
+    return stripped or "(system notification)"
+
+
+def dedup_display_traces(rows: list, skip_when_source_filtered: bool = False) -> list:
+    """Prefer hook/run traces over matching cursor_store turns for the same session+prompt."""
+    if skip_when_source_filtered:
+        return list(rows)
+    hook_keys = set()
+    for t in rows:
+        if t.get("source") != "cursor_store" and t.get("session_id"):
+            norm = re.sub(r"\s+", " ", clean_prompt(t.get("prompt"))).strip()[:120]
+            if norm:
+                hook_keys.add((t["session_id"], norm))
+    out = []
+    for t in rows:
+        if t.get("source") == "cursor_store" and t.get("session_id"):
+            norm = re.sub(r"\s+", " ", clean_prompt(t.get("prompt"))).strip()[:120]
+            if norm and (t["session_id"], norm) in hook_keys:
+                continue
+        if "<system_notification>" in (t.get("prompt") or ""):
+            t = dict(t, prompt=clean_prompt(t.get("prompt")))
+        out.append(t)
+    return out
+
+
 def list_requests(project, conn, filters, limit=50, offset=0):
     traces, _ = all_traces(project, conn)
-    rows = [t for t in traces if _match(t, filters)]
+    rows = dedup_display_traces([t for t in traces if _match(t, filters)],
+                                skip_when_source_filtered=bool(filters.get("source")))
     facets = {"sources": sorted({t["source"] for t in traces}),
               "skills": sorted({s for t in traces for s in t.get("skills") or []}),
               "statuses": sorted({t.get("status") or "" for t in traces}),

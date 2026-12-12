@@ -7,9 +7,9 @@ import { SessionSavingsCard, type SessionSavings } from "./SkillSavings";
 const fmt = (n: number | null | undefined) => (n == null ? "—" : n.toLocaleString());
 
 const HARNESS_LABEL: Record<string, { label: string; does: string }> = {
-  rules: { label: "Always-on rule", does: "Read and edit discipline: query before reading, ranged reads, targeted edits" },
-  skills: { label: "Skills", does: "The invoked skill's procedure, e.g. raw-code-full's token rules" },
-  subagents: { label: "Subagent definitions", does: "agent-spec-search / agent-spec-verify: sweeps run in a throwaway context" },
+  rules: { label: "Rules", does: "Workspace & agent-spec rules (e.g. .cursor/rules/*.mdc, AGENTS.md) plus Cursor built-in rules" },
+  skills: { label: "Skills", does: "Frontmatter index of all installed skills (~/.cursor/skills, agent-spec + others) plus invoked skill bodies & Cursor built-ins" },
+  subagents: { label: "Subagents", does: "Subagent specs under .cursor/agents/ plus Cursor built-in subagents (Explore, Plan, etc.)" },
 };
 
 function Bar({ label, value, max, tone }: { label: string; value: number; max: number; tone: string }) {
@@ -38,10 +38,18 @@ export function Impact({ impact, session, harnessOff }: { impact?: ImpactData | 
   return (
     <div className="grid max-w-5xl gap-4 lg:grid-cols-2">
       <SessionSavingsCard s={session} />
+      {impact.sizes_recorded === false ? (
+        <Card className="lg:col-span-2">
+          <CardHeader title="Tool output in this request vs plain Cursor" subtitle="Not recorded for this request" />
+          <p className="px-4 pb-4 text-sm text-muted-foreground">
+            This request was read from Cursor's local store. It lists every tool call, but keeps result text only for shell and glob calls, not for file reads or ripgrep searches, so the tokens this request kept out cannot be measured. Requests recorded by the agent-spec hooks carry every size.
+          </p>
+        </Card>
+      ) : (
       <Card className="lg:col-span-2">
         <CardHeader
-          title={<span className="flex items-center gap-2">Tool output in this chat vs plain Cursor <Prov p="estimated" /></span>}
-          subtitle="Tool results stay in the context and are re-sent on every later model call"
+          title={<span className="flex items-center gap-2">Tool output in this request vs plain Cursor <Prov p="estimated" /></span>}
+          subtitle="This request's tool results stay in the context and are re-sent on every later model call"
         />
         <div className="space-y-3 px-4 pb-4">
           <div className="text-2xl font-semibold"><Num p="estimated">{fmt(t.avoided)}</Num> <span className="text-base font-normal text-muted-foreground">tokens kept out of the chat (<Num p="estimated">{pct}%</Num>)</span></div>
@@ -55,6 +63,7 @@ export function Impact({ impact, session, harnessOff }: { impact?: ImpactData | 
           <p className="text-xs text-muted-foreground">Bytes ÷ <Num p="estimated">{impact.bytes_per_token}</Num> = tokens. Subagent output stays in the subagent's own context; a graph query is priced as the median indexed file it replaced; a ranged read as the part of the file it skipped.</p>
         </div>
       </Card>
+      )}
 
       <Card>
         <CardHeader title={<span className="flex items-center gap-2"><ShieldCheck className="h-4 w-4" /> raw-code-full rules <Prov p="measured" /></span>} subtitle={<><Num p="measured">{passed}</Num> of <Num p="measured">{applied.length}</Num> held in this request{applied.length < impact.rules.length ? " (others did not apply)" : ""}</>} />
@@ -104,18 +113,65 @@ export function Impact({ impact, session, harnessOff }: { impact?: ImpactData | 
       </Card>
 
       <Card>
-        <CardHeader title={<span className="flex items-center gap-2">What agent-spec adds to the prompt {impact.harness.provenance ? <Prov p="measured" /> : null}</span>}
-          subtitle="Compared with a plain Cursor chat (Cursor's own context breakdown)" />
-        <div className="px-4 pb-4">
+        <CardHeader title={<span className="flex items-center gap-2">Rules, skills &amp; subagents in prompt {impact.harness.provenance ? <Prov p="measured" /> : null}</span>}
+          subtitle="Cursor's fixed prompt categories — includes Cursor built-ins, other installed skills/rules, and agent-spec" />
+        <div className="px-4 pb-4 space-y-3">
           {impact.harness.total ? (
-            <ul className="space-y-2 text-sm">
-              {Object.entries(impact.harness.tokens).map(([k, v]) => (
-                <li key={k}><div className="flex justify-between"><span>{HARNESS_LABEL[k]?.label ?? k}</span><Num p="measured">{fmt(v)} tokens</Num></div>
-                  <div className="text-xs text-muted-foreground">{HARNESS_LABEL[k]?.does}</div></li>
-              ))}
-              <li className="flex justify-between border-t pt-2 font-medium"><span>Fixed cost per model call</span><Num p="measured">{fmt(impact.harness.total)} tokens</Num></li>
-              <li className="text-xs text-muted-foreground">Plus the session-start digest (stack, graph health, remembered facts, last session's open items) and the preToolUse guard (<Num p="measured">{impact.tools.guard_blocks}</Num> block{impact.tools.guard_blocks === 1 ? "" : "s"} here).</li>
-            </ul>
+            <>
+              {impact.harness.breakdown ? (() => {
+                const bd = impact.harness.breakdown;
+                const total = Math.max(impact.harness.total ?? 0, 1);
+                const pct = (n: number) => Math.max(0, Math.min(100, Math.round((n / total) * 100)));
+                const shares = [
+                  { key: "agent-spec", label: "agent-spec", tokens: bd.agent_spec_total, color: "bg-indigo-500" },
+                  { key: "other", label: "Other workspace / installed", tokens: bd.other_total, color: "bg-amber-500" },
+                  { key: "cursor", label: "Cursor built-ins (remainder)", tokens: bd.cursor_total, color: "bg-slate-400" },
+                ];
+                return (
+                  <div className="rounded border bg-muted/20 p-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
+                      <span className="flex items-center gap-1.5">Attribution split across this <Num p="measured">{fmt(impact.harness.total)}</Num>-token slice <Prov p="estimated" /></span>
+                      <span className="text-[11px] font-normal text-muted-foreground">Sized from files on disk; Cursor built-ins = remainder</span>
+                    </div>
+                    <div className="flex h-2 w-full overflow-hidden rounded bg-muted">
+                      {shares.filter((s) => s.tokens > 0).map((s) => (
+                        <div key={s.key} className={s.color} style={{ width: `${(s.tokens / total) * 100}%` }} />
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5 text-xs sm:grid-cols-3">
+                      {shares.map((s) => (
+                        <div key={s.key} className="flex items-center justify-between gap-2 rounded bg-background/60 px-2 py-1">
+                          <span className="flex items-center gap-1.5 truncate"><span className={`inline-block h-2 w-2 shrink-0 rounded-sm ${s.color}`} />{s.label}</span>
+                          <span className="shrink-0 tabular-nums"><Num p="estimated">{fmt(s.tokens)}</Num> (<Num p="estimated">{pct(s.tokens)}%</Num>)</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })() : null}
+              <ul className="space-y-2.5 text-sm">
+                {Object.entries(impact.harness.tokens).map(([k, v]) => {
+                  const cat = impact.harness.breakdown?.categories?.[k as "rules" | "skills" | "subagents"];
+                  const otherTok = cat ? ("other_installed" in cat ? cat.other_installed : cat.other_workspace) : null;
+                  return (
+                    <li key={k} className="space-y-1">
+                      <div className="flex justify-between"><span>{HARNESS_LABEL[k]?.label ?? k}</span><Num p="measured">{fmt(v)} tokens</Num></div>
+                      {cat ? (
+                        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                          <span>agent-spec: <Num p="estimated">{fmt(cat.agent_spec)}</Num>{"agent_spec_count" in cat ? <> (<Num p="estimated">{cat.agent_spec_count}</Num>)</> : null}</span>
+                          <span>other: <Num p="estimated">{fmt(otherTok)}</Num>{"other_count" in cat ? <> (<Num p="estimated">{cat.other_count}</Num>)</> : null}</span>
+                          <span>Cursor built-in: <Num p="estimated">{fmt(cat.cursor_builtin)}</Num></span>
+                          {"invoked_body" in cat && cat.invoked_body > 0 ? <span>invoked skill body: <Num p="estimated">{fmt(cat.invoked_body)}</Num></span> : null}
+                        </div>
+                      ) : null}
+                      <div className="text-xs text-muted-foreground">{HARNESS_LABEL[k]?.does}</div>
+                    </li>
+                  );
+                })}
+                <li className="flex justify-between border-t pt-2 font-medium"><span>Combined category total per model call</span><Num p="measured">{fmt(impact.harness.total)} tokens</Num></li>
+                <li className="text-xs text-muted-foreground">Only part of this is agent-spec — Cursor built-ins and your other rules/skills account for the rest, and static prefixes are typically prompt-cached across turns. Also runs session-start digest and preToolUse guard (<Num p="measured">{impact.tools.guard_blocks}</Num> block{impact.tools.guard_blocks === 1 ? "" : "s"} here).</li>
+              </ul>
+            </>
           ) : <p className="text-sm text-muted-foreground">Cursor reported no context breakdown for this chat.</p>}
         </div>
       </Card>

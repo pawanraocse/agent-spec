@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -45,11 +46,15 @@ class Project(unittest.TestCase):
         with open(os.path.join(self.project, ".agent-spec", "metrics", "events.jsonl"), "w") as fh:
             fh.write("\n".join(json.dumps(r) for r in rows) + "\n")
         self.env = {k: os.environ.get(k) for k in ("AGENT_SPEC_DB", "AGENT_SPEC_EMBED", "AGENT_SPEC_LLM",
-                                                   "AGENT_SPEC_OLLAMA_URL", "AGENT_SPEC_CURSOR_STORE")}
+                                                   "AGENT_SPEC_OLLAMA_URL", "AGENT_SPEC_CURSOR_STORE",
+                                                   "AGENT_SPEC_CURSOR_CLI")}
         os.environ["AGENT_SPEC_DB"] = os.path.join(self.tmp, "platform.db")
         os.environ["AGENT_SPEC_CURSOR_STORE"] = "0"
         for k in ("AGENT_SPEC_EMBED", "AGENT_SPEC_LLM", "AGENT_SPEC_OLLAMA_URL"):
             os.environ.pop(k, None)
+        # No real model answers in tests: a test opts in with AGENT_SPEC_LLM=ollama:fake.
+        os.environ["AGENT_SPEC_LLM"] = "none"
+        os.environ["AGENT_SPEC_CURSOR_CLI"] = ""
         traces._CACHE.clear()
 
     def tearDown(self):
@@ -299,7 +304,60 @@ class HybridTest(Project):
         self.assertEqual(out["answer"]["provenance"], "ai_judged")
         self.assertEqual(out["answer"]["model"], "ollama:fake")
         self.assertEqual(out["answer"]["cited"], [1])
+        self.assertEqual(out["answer"]["invalid_cites"], [])
+        self.assertEqual(out["answer_model"]["provider"], "ollama")
         self.assertIn("/api/chat", self.fake.calls)
+
+    def test_ask_reports_citations_to_sources_never_given(self):
+        os.environ["AGENT_SPEC_LLM"] = "ollama:fake"
+        self.index()
+        conn = self.conn()
+        with mock.patch.object(retrieval.llm, "complete",
+                               return_value={"text": "See [1] and [99].", "model": "ollama:fake", "fallback_from": None}):
+            out = retrieval.ask(conn, self.project, "where are traces built", {}, 5)
+        self.assertEqual(out["answer"]["cited"], [1])
+        self.assertEqual(out["answer"]["invalid_cites"], [99])
+        with open(os.path.join(self.project, ".agent-spec", "metrics", "asks.jsonl")) as fh:
+            row = json.loads(fh.readlines()[-1])
+        self.assertEqual((row["cited"], row["invalid"]), (1, 1))
+        self.assertNotIn("where are traces built", json.dumps(row), "the log keeps counts, never the question")
+
+    def test_ask_appends_graphify_files_and_sends_the_map(self):
+        os.environ["AGENT_SPEC_LLM"] = "ollama:fake"
+        self.index()
+        conn = self.conn()
+        graph = [{"path": "src/traces.py", "role": "match", "dependents": 3},
+                 {"path": "src/missing.py", "role": "neighbour", "dependents": 1}]
+        seen = {}
+
+        def fake_complete(system, user, **kw):
+            seen["user"] = user
+            return {"text": "See [1].", "model": "ollama:fake", "fallback_from": None}
+
+        with mock.patch.object(retrieval, "graph_context", return_value=graph), \
+                mock.patch.object(retrieval.llm, "complete", side_effect=fake_complete):
+            out = retrieval.ask(conn, self.project, "retention ninety days", {}, 2)
+        graph_hits = [h for h in out["hits"] if h["matched_by"][0].startswith("graph:")]
+        self.assertEqual([h["source"] for h in graph_hits], ["src/traces.py"], "unindexed files are skipped")
+        self.assertEqual(graph_hits[0]["matched_by"], ["graph:match"])
+        self.assertNotEqual(out["hits"][0]["source"], "src/traces.py", "graph files are appended, not re-ranked")
+        self.assertIn("src/traces.py (match, 3 dependents)", seen["user"])
+        self.assertEqual(out["graph"], graph)
+        with mock.patch.object(retrieval, "graph_context") as gc:
+            retrieval.ask(conn, self.project, "retention", {"kinds": ["doc"]}, 2)
+        gc.assert_not_called()
+
+    def test_graph_context_parses_graphify_cli(self):
+        self.assertEqual(retrieval.graph_context(self.project, "traces"), [], "no graph: no context")
+        os.makedirs(os.path.join(self.project, ".agent-spec", "graph"), exist_ok=True)
+        write(self.project, ".agent-spec/graph/knowledge-graph.json", "{}")
+        cli_out = ("=== context for: traces ===\nterms: trac   files: 2 of 9\n\n"
+                   "  src/traces.py\n      match | layer=unknown | service=- | dependents=23\n"
+                   "  src/app.py\n      neighbour | layer=util | service=- | dependents=0\n\nRead these.\n")
+        with mock.patch.object(retrieval.subprocess, "run", return_value=mock.Mock(stdout=cli_out)):
+            got = retrieval.graph_context(self.project, "traces")
+        self.assertEqual(got, [{"path": "src/traces.py", "role": "match", "dependents": 23},
+                               {"path": "src/app.py", "role": "neighbour", "dependents": 0}])
 
     def test_remote_endpoint_refused(self):
         os.environ["AGENT_SPEC_OLLAMA_URL"] = "http://example.com:11434"

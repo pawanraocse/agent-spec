@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -87,13 +88,20 @@ def _split_jsonl(path: str, cutoff: datetime):
 
 def _rewrite(path: str, lines: list, read_upto: int) -> None:
     """Replace `path` with `lines`, carrying over anything appended after `read_upto`."""
-    tmp = path + ".retain.tmp"
-    with open(tmp, "wb") as out:
-        out.writelines(lines)
-        with open(path, "rb") as src:
-            src.seek(read_upto)
-            shutil.copyfileobj(src, out)
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=".retain.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.writelines(lines)
+            with open(path, "rb") as src:
+                src.seek(read_upto)
+                shutil.copyfileobj(src, out)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def plan(project: str) -> list:

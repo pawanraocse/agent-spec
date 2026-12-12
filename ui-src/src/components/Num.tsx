@@ -23,9 +23,13 @@ export function Num({ children, p, className, title }: { children: React.ReactNo
   );
 }
 
+/** Provenance badge. Measured is the default and renders nothing (the status bar says so once);
+ *  only figures less certain than a measurement carry a badge. The number itself still carries
+ *  `data-provenance` through <Num>. */
 export function Prov({ p, className }: { p: Provenance; className?: string }) {
+  if (p === "measured") return null;
   return (
-    <span className={cn("inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ring-1 ring-inset", TONE[p], className)}>
+    <span className={cn("inline-flex shrink-0 items-center whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ring-1 ring-inset", TONE[p], className)}>
       {LABEL[p]}
     </span>
   );
@@ -43,12 +47,7 @@ export function Stat({ label, value, p, hint }: { label: string; value: React.Re
     <div className="rounded-lg border border-border bg-card px-4 py-3">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] uppercase tracking-wide text-muted-foreground">{label}</span>
-        {/* Measured is the norm, so it reads quietly; anything less certain keeps the loud badge. */}
-        {p === "measured" ? (
-          <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-muted-foreground" title="Measured from traces">
-            <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-success" />measured
-          </span>
-        ) : <Prov p={p} />}
+        <Prov p={p} />
       </div>
       <div className="mt-1 text-xl font-semibold">
         <Num p={p}>{value}</Num>

@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.dirname(TESTS_DIR)
@@ -39,6 +40,11 @@ class ApiCase(unittest.TestCase):
     def setUp(self):
         from aspec_platform import serve
         self.serve = serve
+        # No real answer model in API tests (cursor-agent or Ollama); a test opts in by setting
+        # AGENT_SPEC_LLM itself. patch.dict restores the caller's environment afterwards.
+        env = mock.patch.dict(os.environ, {"AGENT_SPEC_LLM": "none", "AGENT_SPEC_CURSOR_CLI": ""})
+        env.start()
+        self.addCleanup(env.stop)
         self.tmp = tempfile.mkdtemp()
         self.project = os.path.join(self.tmp, "proj")
         os.makedirs(os.path.join(self.project, ".agent-spec"))

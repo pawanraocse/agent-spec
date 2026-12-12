@@ -1,0 +1,53 @@
+{
+  "composer": {
+    "composerId": "conv-partial-fallback",
+    "name": "Mission control HLD review",
+    "createdAt": 1763895000000,
+    "lastUpdatedAt": 1763895600000,
+    "contextTokensUsed": 112852,
+    "contextTokenLimit": 200000,
+    "contextUsagePercent": 56.426,
+    "modelConfig": { "modelName": "kimi-k3" },
+    "trackedGitRepos": [{ "repoPath": "file:///workspace/dev" }],
+    "fullConversationHeadersOnly": [],
+    "promptTokenBreakdown": {
+      "totalUsedTokens": 112852,
+      "maxTokens": 200000,
+      "categories": [
+        { "id": "system_prompt", "label": "System prompt", "estimatedTokens": 994, "characterCount": 4131 },
+        { "id": "tools", "label": "Tool definitions", "estimatedTokens": 4877, "characterCount": 20274 },
+        { "id": "rules", "label": "Rules", "estimatedTokens": 14415, "characterCount": 59939 },
+        { "id": "skills", "label": "Skills", "estimatedTokens": 3837, "characterCount": 15953 },
+        { "id": "mcp", "label": "MCP & dynamic tools", "estimatedTokens": 1498, "characterCount": 6225 },
+        { "id": "subagents", "label": "Subagent definitions", "estimatedTokens": 1308, "characterCount": 5441 },
+        { "id": "summarized_conversation", "label": "Summarized conversation", "estimatedTokens": 0, "characterCount": 0 },
+        { "id": "conversation", "label": "Conversation", "estimatedTokens": 85923, "characterCount": 315715 }
+      ]
+    },
+    "promptContextUsageTree": {
+      "schemaVersion": 2,
+      "nodes": [
+        { "id": "tool:0", "parentId": "category:tools", "kind": "tool_definition", "label": "Shell", "categoryId": "tools", "estimatedTokens": 1222, "characterCount": 4886 },
+        { "id": "tool:1", "parentId": "category:tools", "kind": "tool_definition", "label": "Grep", "categoryId": "tools", "estimatedTokens": 818, "characterCount": 3271 }
+      ]
+    }
+  },
+  "bubbles": {
+    "bubbleId:conv-partial-fallback:b2": {
+      "type": 2,
+      "createdAt": "2026-11-23T10:00:05Z",
+      "text": "",
+      "toolFormerData": { "name": "Read", "status": "completed", "params": "{\"path\": \"src/app.py\", \"token\": \"sk-ant-api03-secretvalue12345\"}", "result": "long file content...", "toolCallId": "tc1" }
+    },
+    "bubbleId:conv-partial-fallback:b1": {
+      "type": 1,
+      "createdAt": "2026-11-23T10:00:01Z",
+      "text": "Review the HLD with secret sk-ant-api03-secretvalue12345"
+    },
+    "bubbleId:conv-partial-fallback:b3": {
+      "type": 2,
+      "createdAt": "2026-11-23T10:00:10Z",
+      "text": "Looks solid overall."
+    }
+  }
+}

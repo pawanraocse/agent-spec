@@ -14,6 +14,7 @@ import { Outcome } from "./Outcome";
 import { SpanInspector } from "./SpanInspector";
 import { timeBounds } from "./spanTree";
 import { Waterfall } from "./Waterfall";
+import { CopyButton } from "../components/CopyButton";
 
 const OrchestrationGraph = lazy(() => import("./OrchestrationGraph"));
 const SPEEDS = [1, 4, 16];
@@ -161,7 +162,7 @@ export function RequestView({ detail }: { detail: RequestDetail }) {
           )}
         </TabsContent>
         <TabsContent value="context" className="scrollbar-thin min-h-0 flex-1 overflow-auto px-5 py-4">
-          {detail.context ? <div className="max-w-3xl"><ContextMeter ctx={detail.context} currentGeneration={trace.trace_id} /></div> : (
+          {detail.context ? <div className="max-w-3xl"><ContextMeter ctx={detail.context} currentGeneration={trace.trace_id} sessionId={trace.session_id} /></div> : (
             <Empty title="No context data for this chat" hint="Cursor reports the context size in its local store, and token counts on afterAgentResponse; neither was found for this conversation." />
           )}
         </TabsContent>
@@ -209,7 +210,7 @@ export function RequestView({ detail }: { detail: RequestDetail }) {
                           if (s) setSel({ span: s, members: [s] });
                         }}>{f.span_id}</button>
                       ) : null}
-                      {f.fix_prompt ? <Button size="sm" variant="subtle" onClick={() => copyText(f.fix_prompt!)}><Copy size={11} />Copy fix prompt</Button> : null}
+                      {f.fix_prompt ? <CopyButton variant="subtle" iconSize={11} text={f.fix_prompt}>Copy fix prompt</CopyButton> : null}
                     </div>
                   </li>
                 ))}

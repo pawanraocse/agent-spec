@@ -12,6 +12,7 @@ Each source runs in its own try block, so one unreadable log never blanks the pa
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -223,16 +224,71 @@ def _value(project, conn, errors, all_t, all_s) -> dict:
         "requests_7d": sum(1 for t in real if (t.get("start") or "")[:10] >= week),
         "chats": len({t.get("session_id") for t in real}),
         "kept_out": sv.get("kept_out"), "resend_avoided": sv.get("resend_avoided"),
-        "by_lever": sv.get("by_lever") or {}, "labels": sv.get("labels") or {},
+        "by_lever": sv.get("by_lever") or {}, "labels": sv.get("labels") or {}, "unsized": sv.get("unsized") or {},
         "guard_blocks": sum(t.get("guard_count") or 0 for t in real),
         "tool_calls": sum(t.get("tool_count") or 0 for t in real),
         "subagents": sum(t.get("subagent_count") or 0 for t in real),
-        "facts": len(facts),
+        "facts": sum(1 for f in facts if isinstance(f, dict) and (f.get("status") or "active") == "active"),
         "facts_injected": sum(int(f.get("injections_count") or 0) for f in facts if isinstance(f, dict)),
         "automation_runs": totals.get("runs"), "automations_on": totals.get("enabled"),
         "automations_total": len(auto.get("automations") or []),
         "autopilot": _autopilot(auto.get("recent") or [], titles),
         "provenance": {"kept_out": "estimated", "resend_avoided": "estimated", "rest": "measured"},
+    }
+
+
+def _jsonl(path: str) -> list:
+    rows = []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    rows.append(row)
+    except OSError:
+        pass
+    return rows
+
+
+_INVENTED = re.compile(r"hallucinat|fabricat|invent|ungrounded", re.I)
+
+
+def _proof(project: str, value: dict) -> dict:
+    """Today's three claims, each from its own record: tokens (the savings model, estimated),
+    grounding (Ask's citation check, measured; review findings, AI-judged) and what the harness
+    puts in front of the model (sessionStart injections, measured)."""
+    from . import observe
+
+    metrics = os.path.join(common.agent_spec_dir(project), "metrics")
+    asks = _jsonl(os.path.join(metrics, "asks.jsonl"))
+    revs = observe.reviews(project)
+    inj = _jsonl(os.path.join(metrics, "injections.jsonl"))
+    digest = [int(r["digest_bytes"]) for r in inj if isinstance(r.get("digest_bytes"), int)]
+    facts = [len(r["facts"]) for r in inj if isinstance(r.get("facts"), list)]
+    return {
+        "tokens": {"kept_out": value.get("kept_out"), "resend_avoided": value.get("resend_avoided"),
+                   "graph": (value.get("by_lever") or {}).get("graph"), "provenance": "estimated"},
+        "grounding": {
+            "answers": len(asks),
+            "resolved": sum(1 for a in asks if a.get("cited") and not a.get("invalid")),
+            "invented": sum(int(a.get("invalid") or 0) for a in asks),
+            "uncited": sum(1 for a in asks if not a.get("cited")),
+            "reviews": len(revs),
+            "review_flags": sum(1 for r in revs for f in r["findings"]
+                                if _INVENTED.search("%s %s" % (f.get("category"), f.get("title")))),
+            "provenance": "measured",
+        },
+        "prompt": {
+            "chats": len({r.get("conversation_id") for r in inj if r.get("conversation_id")}),
+            "digest_tokens": round(sum(digest) / len(digest) / 4) if digest else None,
+            "facts_per_chat": round(sum(facts) / len(facts), 1) if facts else None,
+            "facts_injected": value.get("facts_injected"), "facts": value.get("facts"),
+            "graph_answers": sum(1 for a in asks if a.get("graph_files")),
+            "provenance": "measured",
+        },
     }
 
 
@@ -255,9 +311,11 @@ def _autopilot(rows: list, titles: dict, limit: int = 6) -> list:
 
 
 def _recent(all_t) -> list:
-    rows = sorted((t for t in all_t if t.get("prompt") and t.get("status") != "demo_seed" and t.get("origin") != "cli"),
-                  key=lambda t: t.get("start") or "", reverse=True)[:RECENT]
-    return [{"trace_id": t["trace_id"], "session_id": t.get("session_id"), "prompt": _short(t.get("prompt"), 140),
+    filtered = traces.dedup_display_traces(
+        [t for t in all_t if t.get("prompt") and t.get("status") != "demo_seed" and t.get("origin") != "cli"]
+    )
+    rows = sorted(filtered, key=lambda t: t.get("start") or "", reverse=True)[:RECENT]
+    return [{"trace_id": t["trace_id"], "session_id": t.get("session_id"), "prompt": _short(traces.clean_prompt(t.get("prompt")), 140),
              "status": t.get("status"), "start": t.get("start"), "duration_ms": t.get("duration_ms"),
              "skills": t.get("skills") or [], "tools": t.get("tool_count") or 0, "errors": t.get("error_count") or 0,
              "guard": t.get("guard_count") or 0, "subagents": t.get("subagent_count") or 0,
@@ -283,12 +341,14 @@ def overview(project: str, conn) -> dict:
     from . import health
     g = _guard(errors, "graph", lambda: health.graph_health(project), {}) or {}
     attention = _attention(project, conn, errors, all_t)
+    value = _value(project, conn, errors, all_t, all_s)
     return {
         "project": {"name": os.path.basename(os.path.abspath(project)), "branch": (g.get("head") or {}).get("branch"),
                     "sha": ((g.get("head") or {}).get("sha") or "")[:7] or None, "graph": g.get("state")},
         "attention": attention,
         "counts": {lvl: sum(1 for i in attention if i["level"] == lvl) for lvl in LEVELS},
-        "value": _value(project, conn, errors, all_t, all_s),
+        "value": value,
+        "proof": _guard(errors, "proof", lambda: _proof(project, value), None),
         "pulse": _pulse(all_t),
         "recent": _recent(all_t),
         "skills": _skills(all_t),

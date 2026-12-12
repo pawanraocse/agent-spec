@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 // DV-061: Live -> request -> inspector -> Coach -> Learning against fixture data.
 test("live request, inspector, coach and learning", async ({ page }) => {
   await page.goto("/?token=e2e"); // the token is accepted on the index only; it sets the cookie
-  await expect(page.getByRole("heading", { name: "Needs you" })).toBeVisible(); // Today, the landing page
+  await expect(page.getByRole("heading", { name: "Needs you" })).toBeVisible({ timeout: 20_000 }); // Today, the landing page
   await page.goto("/requests");
   await expect(page.getByText("why does the login test fail").first()).toBeVisible();
   await expect(page.getByRole("tab", { name: /Orchestration/ })).toBeVisible();
@@ -41,7 +41,7 @@ test("ask the project, then open the request's outcome", async ({ page }) => {
   await page.getByRole("link", { name: "Ask" }).click();
   await page.getByLabel("Ask about this project").fill("login test fail");
   await page.keyboard.press("Enter");
-  await expect(page.getByText("Sources")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
   await expect.poll(async () => page.getByText("Nothing matched").count(), { timeout: 10_000 }).toBe(0);
   const hit = page.getByRole("link", { name: /why does the login test fail/ }).first();
   await expect(hit).toBeVisible();
@@ -50,4 +50,42 @@ test("ask the project, then open the request's outcome", async ({ page }) => {
   await page.getByRole("tab", { name: /Outcome/ }).click();
   await expect(page.getByText("Measured signals")).toBeVisible();
   await expect(page.getByText("Verified after last edit")).toBeVisible();
+});
+
+test("graphify index explorer: instant search, token proof, and what/how pipeline", async ({ page }) => {
+  await page.goto("/?token=e2e");
+  await page.goto("/project/graph");
+  await expect(page.getByRole("tab", { name: "Explorer" })).toBeVisible();
+
+  const search = page.getByLabel("Search graph files, symbols, endpoints, topics or task context");
+  await search.fill("verify_token");
+  await expect(page.getByRole("option", { name: /verify_token/ }).first()).toBeVisible();
+  await page.getByRole("option", { name: /verify_token/ }).first().click();
+
+  await expect(page.getByText(/Token proof/i)).toBeVisible();
+  await expect(page.getByText(/% saved/i)).toBeVisible();
+
+  await page.getByRole("tab", { name: /What & How It's Indexed/i }).click();
+  await expect(page.getByText("How Graphify indexes this project")).toBeVisible();
+  await expect(page.getByText("Walk & Scope")).toBeVisible();
+});
+
+test("context explorer: donut, per-turn breakdown, interactive tree, and turn inspector", async ({ page }) => {
+  await page.goto("/?token=e2e");
+  await page.goto("/chats/conv-fixture-1");
+  await expect(page.getByRole("heading", { name: "Context Composition" })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole("heading", { name: "Per-Turn Context Footprint" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Context Tree" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Turn inspector/ })).toBeVisible();
+  await expect(page.getByText("Turn 1").first()).toBeVisible();
+
+  await page.getByRole("button", { name: /Collapse All/i }).click();
+  await page.getByRole("button", { name: /Expand All/i }).click();
+
+  await page.getByRole("button", { name: "Explain with AI" }).click();
+  await expect(page.getByText(/Ollama unavailable|Local AI explanation/i)).toBeVisible({ timeout: 10_000 });
+
+  await page.getByRole("button", { name: "Savings" }).click();
+  await page.getByRole("button", { name: "Context Explorer" }).click();
+  await expect(page.getByText(/why does the login test fail/).first()).toBeVisible();
 });

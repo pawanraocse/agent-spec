@@ -67,6 +67,33 @@ def cmd_ingest(args) -> int:
     return 0
 
 
+def cmd_transcripts(args) -> int:
+    """List every Cursor projects folder and its state; add or remove one (ingests or drops it)."""
+    from aspec_platform import transcript_sources
+    project = common.find_project(args.project)
+    if args.action in ("add", "remove"):
+        if not args.slugs:
+            print("error: name at least one slug", file=sys.stderr)
+            return 2
+        for slug in args.slugs:
+            try:
+                out = transcript_sources.change(project, {"action": args.action, "slug": slug})
+            except ValueError as exc:
+                print("error: %s: %s" % (slug, exc), file=sys.stderr)
+                return 2
+            print("%s %s  %s" % (args.action, slug, " ".join("%s=%s" % kv for kv in sorted(out["ingest"].items()))))
+    view = transcript_sources.overview(project, None)
+    for f in view["folders"]:
+        if f["state"] != "other" or args.all:
+            print("%-16s %4d  %s" % (f["state"], f["sessions"], os.path.join(f["location"], f["slug"])))
+    others = sum(1 for f in view["folders"] if f["state"] == "other")
+    if others and not args.all:
+        print("(%d other folders; --all lists them)" % others)
+    for st in view["stores"]:
+        print("store %-14s %s chats  %s" % (st["name"], st["chats"] if st["chats"] is not None else "?", st["path"]))
+    return 0
+
+
 def cmd_export(args) -> int:
     from aspec_platform import export
     project = common.find_project(args.project)
@@ -230,7 +257,7 @@ def cmd_rag_eval(args) -> int:
 
 
 def cmd_ask(args) -> int:
-    """PI-004: retrieval + citations; a local model answers only when AGENT_SPEC_LLM is set."""
+    """PI-004: retrieval + citations; cursor-agent, else the local Ollama, writes the answer (llm.py)."""
     from aspec_platform import retrieval
     project = common.find_project(args.project)
     conn = _index_conn(project, not args.no_refresh)
@@ -368,6 +395,13 @@ def main(argv=None) -> int:
     p.add_argument("--project")
     p.add_argument("--rebuild", action="store_true", help="drop and recreate the database first")
     p.set_defaults(fn=cmd_ingest)
+    p = sub.add_parser("transcripts",
+                       help="list transcript folders; add or remove ~/.cursor/projects slugs from another machine")
+    p.add_argument("action", nargs="?", choices=("list", "add", "remove"), default="list")
+    p.add_argument("slugs", nargs="*")
+    p.add_argument("--all", action="store_true", help="also list folders that are not this project's")
+    p.add_argument("--project")
+    p.set_defaults(fn=cmd_transcripts)
     p = sub.add_parser("export", help="write the proof pack (CSV/JSON metrics, no prompts or paths)")
     p.add_argument("--project")
     p.add_argument("--out", default="proof-pack")
@@ -392,7 +426,7 @@ def main(argv=None) -> int:
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_hooks)
     for name, fn, hlp in (("search", cmd_search, "hybrid search over the local project index"),
-                          ("ask", cmd_ask, "retrieve cited sources for a question (answer only with AGENT_SPEC_LLM)")):
+                          ("ask", cmd_ask, "retrieve cited sources and answer them (cursor-agent, else Ollama; AGENT_SPEC_LLM=none: sources only)")):
         p = sub.add_parser(name, help=hlp)
         p.add_argument("query", nargs="+")
         p.add_argument("--project")
@@ -438,6 +472,8 @@ def main(argv=None) -> int:
     p.add_argument("--project")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--no-token", action="store_true",
+                   help="disable the per-launch auth token on loopback (open http://127.0.0.1:PORT/ directly)")
     p.set_defaults(fn=cmd_serve)
     args = ap.parse_args(argv)
     try:

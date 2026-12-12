@@ -26,5 +26,16 @@ export async function apiPost<T>(path: string, body: unknown): Promise<T> {
     },
     body: JSON.stringify(body),
   });
-  return res.json() as Promise<T>;
+  const text = await res.text();
+  let parsed: unknown = null;
+  try {
+    parsed = text ? JSON.parse(text) : {};
+  } catch {
+    if (!res.ok) throw new Error(`${res.status} ${path}`);
+    throw new Error(`Invalid JSON from ${path}`);
+  }
+  if (!res.ok && parsed && typeof parsed === "object" && !("error" in parsed)) {
+    throw new Error(`${res.status} ${path}`);
+  }
+  return parsed as T;
 }

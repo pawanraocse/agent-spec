@@ -24,13 +24,13 @@ import os
 import re
 import sys
 
-TOP = ("bin", "docs", "skills", "agents", "hooks", "personas", "benchmarks",
-       "coding-standards", "output-styles", "templates", "core", "rules", "sdlc",
+TOP = ("bin", "docs", "skills", "agents", "hooks", "personas",
+       "coding-standards", "templates", "core", "rules", "sdlc",
        "memory", "pipeline", "context", "anti-hallucination")
 
 # Both patterns demand a left boundary. Without one, "skillsdirectory.com/skills/x"
 # matches as a repository path and "bin/agent-spec-gate.py" matches as a skill name.
-BOUNDARY = r"(?<![A-Za-z0-9_./-])"
+BOUNDARY = r"(?<![A-Za-z0-9_./<-])"
 PATH_RE = re.compile(
     BOUNDARY + r"(?:%s)/[A-Za-z0-9_.*<>-]+(?:/[A-Za-z0-9_.*<>-]+)*" % "|".join(TOP))
 SKILL_RE = re.compile(BOUNDARY + r"/(agent-spec(?:-[a-z0-9]+)*)(?![A-Za-z0-9_./-])")
@@ -49,8 +49,12 @@ def scan_files(root):
 
 def check(root):
     problems = []
-    skills_dir = os.path.join(root, "skills", "claude")
-    known_skills = set(os.listdir(skills_dir)) if os.path.isdir(skills_dir) else set()
+    skills_dir = os.path.join(root, "skills")
+    known_skills = {
+        d for d in os.listdir(skills_dir)
+        if os.path.isdir(os.path.join(skills_dir, d))
+        and os.path.isfile(os.path.join(skills_dir, d, "SKILL.md"))
+    } if os.path.isdir(skills_dir) else set()
 
     for path in sorted(scan_files(root)):
         rel = os.path.relpath(path, root)

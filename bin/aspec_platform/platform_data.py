@@ -5,11 +5,12 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from datetime import datetime, timezone
 
-from . import common
+from . import common, graph_view
 
 _GATES = [
     ("REQUIREMENTS", "/agent-spec-requirements", "01-REQUIREMENTS.md", []),
@@ -23,73 +24,33 @@ _GATES = [
     ("VALIDATION", "/agent-spec-validation", "08-VALIDATION.md", ["07-TEST-REPORT.md", "01-REQUIREMENTS.md"]),
 ]
 
-_doctor_cache: tuple[float, dict] | None = None
-
-
-def _graph_path(project: str) -> str:
-    return os.path.join(common.agent_spec_dir(project), "graph", "knowledge-graph.json")
+_doctor_cache: dict[str, tuple[float, dict]] = {}
+_doctor_refreshing: set[str] = set()
+_doctor_lock = threading.Lock()
 
 
 def load_graph(project: str) -> dict | None:
-    return common.read_json(_graph_path(project))
-
-
-def api_graph(project: str, conn) -> dict:
-    graph = load_graph(project) or {}
-    edges = [e for e in graph.get("edges", []) if e.get("type", "imports") == "imports"]
-    fan_in = Counter(e["target"] for e in edges)
-    nodes = []
-    for n in graph.get("nodes", []):
-        nid = n.get("id") or n.get("path", "")
-        nodes.append({
-            "id": nid,
-            "type": n.get("type", "file"),
-            "lang": n.get("lang"),
-            "layer": n.get("layer"),
-            "in_degree": fan_in.get(nid, 0),
-        })
-    stats = graph.get("stats") or {}
-    row = conn.execute("SELECT files, edges, cycles, age_s, ts FROM graph_stats ORDER BY ts DESC LIMIT 1").fetchone()
-    db_stats = dict(row) if row else {}
-    return {"nodes": nodes, "edges": edges, "stats": {**stats, **db_stats}}
+    return graph_view.load_graph(project)
 
 
 def match_graph_node(graph: dict, file_arg: str) -> str | None:
-    nodes = graph.get("nodes", [])
-    if not file_arg:
-        return None
-    key = file_arg.replace("\\", "/").lstrip("./")
-    by_id = {n.get("id", ""): n for n in nodes}
-    if key in by_id:
-        return key
-    ends = [n.get("id", "") for n in nodes if n.get("id", "").endswith(key)]
-    if len(ends) == 1:
-        return ends[0]
-    return None
+    return graph_view.match_graph_node(graph, file_arg)
+
+
+def api_graph(project: str, conn, include: str = "imports") -> dict:
+    return graph_view.overview(project, conn, include=include)
 
 
 def api_graph_blast(project: str, file_arg: str, depth: int = 2) -> dict:
-    graph = load_graph(project)
-    if not graph:
-        return {"target": file_arg, "direct_dependents": [], "transitive_count": 0, "blast_files": []}
-    node = match_graph_node(graph, file_arg)
-    if not node:
-        return {"target": file_arg, "direct_dependents": [], "transitive_count": 0, "blast_files": [], "error": "not_found"}
-    edges = [e for e in graph.get("edges", []) if e.get("type", "imports") == "imports"]
-    direct = sorted({e["source"] for e in edges if e["target"] == node})
-    seen, frontier = set(direct) | {node}, set(direct)
-    for _level in range(2, max(2, depth + 1)):
-        frontier = {e["source"] for e in edges if e["target"] in frontier} - seen
-        if not frontier:
-            break
-        seen |= frontier
-    blast = sorted(seen - {node})
-    return {
-        "target": node,
-        "direct_dependents": direct,
-        "transitive_count": len(blast),
-        "blast_files": blast,
-    }
+    return graph_view.blast_radius(project, file_arg, depth=depth)
+
+
+def api_graph_search(project: str, query: str, kind: str = "all", mode: str = "find", limit: int = 30) -> dict:
+    return graph_view.search(project, query, kind=kind, mode=mode, limit=limit)
+
+
+def api_graph_node(project: str, file_arg: str, depth: int = 3) -> dict | None:
+    return graph_view.node_detail(project, file_arg, depth=depth)
 
 
 def api_experiences(conn) -> dict:
@@ -191,16 +152,10 @@ def api_pricing(project: str) -> dict:
     return data
 
 
-def api_doctor(project: str) -> dict:
-    global _doctor_cache
-    now = time.time()
-    if _doctor_cache and now - _doctor_cache[0] < 60:
-        return _doctor_cache[1]
+def _run_doctor(project: str) -> dict:
     script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "agent-spec-doctor.py")
     if not os.path.isfile(script):
-        out = {"ok": False, "checks": [{"id": "doctor", "status": "FAIL", "message": "doctor script missing", "fix": ""}]}
-        _doctor_cache = (now, out)
-        return out
+        return {"ok": False, "checks": [{"id": "doctor", "status": "FAIL", "message": "doctor script missing", "fix": ""}]}
     try:
         proc = subprocess.run(
             [sys.executable, script, "--json"],
@@ -210,12 +165,38 @@ def api_doctor(project: str) -> dict:
             timeout=120,
         )
         if proc.returncode != 0 and not proc.stdout.strip():
-            out = {"ok": False, "checks": [{"id": "doctor", "status": "FAIL", "message": proc.stderr.strip()[:200], "fix": ""}]}
-        else:
-            out = json.loads(proc.stdout)
+            return {"ok": False, "checks": [{"id": "doctor", "status": "FAIL", "message": proc.stderr.strip()[:200], "fix": ""}]}
+        return json.loads(proc.stdout)
     except (subprocess.TimeoutExpired, ValueError, OSError) as exc:
-        out = {"ok": False, "checks": [{"id": "doctor", "status": "FAIL", "message": str(exc), "fix": ""}]}
-    _doctor_cache = (now, out)
+        return {"ok": False, "checks": [{"id": "doctor", "status": "FAIL", "message": str(exc), "fix": ""}]}
+
+
+def _refresh_doctor(project: str) -> None:
+    key = os.path.abspath(project)
+    try:
+        out = _run_doctor(project)
+        with _doctor_lock:
+            _doctor_cache[key] = (time.time(), out)
+    finally:
+        with _doctor_lock:
+            _doctor_refreshing.discard(key)
+
+
+def api_doctor(project: str, ttl: float = 60.0, wait: bool = True) -> dict:
+    key = os.path.abspath(project)
+    now = time.time()
+    with _doctor_lock:
+        hit = _doctor_cache.get(key)
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+        if hit or not wait:
+            if key not in _doctor_refreshing:
+                _doctor_refreshing.add(key)
+                threading.Thread(target=_refresh_doctor, args=(project,), daemon=True).start()
+            return hit[1] if hit else {"ok": True, "checks": [], "pending": True}
+    out = _run_doctor(project)
+    with _doctor_lock:
+        _doctor_cache[key] = (time.time(), out)
     return out
 
 
@@ -227,14 +208,10 @@ def count_demo_seed(conn) -> int:
 
 
 _HOOK_COVERAGE_CACHE: dict = {}
+_hook_cov_lock = threading.Lock()
 
 
-def _hook_coverage(project: str, ttl: float = 60.0) -> dict | None:
-    """Fired/registered hook events plus the known fix, cached: the status bar polls and the
-    Cursor log lives on a slow mount under WSL. None when the log cannot be read."""
-    hit = _HOOK_COVERAGE_CACHE.get(project)
-    if hit and time.time() - hit[0] < ttl:
-        return hit[1]
+def _compute_hook_coverage(project: str) -> dict | None:
     try:
         from . import hook_logs
         entries = hook_logs.harvest(project)
@@ -242,16 +219,63 @@ def _hook_coverage(project: str, ttl: float = 60.0) -> dict | None:
         diag = hook_logs.diagnose(entries)
         cov.update(failing_now=diag["failing_now"], failing_events=diag["failing_events"],
                    action_needed=diag["action_needed"], fix=diag["fix"], invocations=diag["invocations"])
+        return cov
     except Exception:
-        cov = None
-    _HOOK_COVERAGE_CACHE[project] = (time.time(), cov)
+        return None
+
+
+_hook_cov_refreshing: set = set()
+
+
+def _refresh_hook_coverage(project: str) -> None:
+    try:
+        cov = _compute_hook_coverage(project)
+        with _hook_cov_lock:
+            _HOOK_COVERAGE_CACHE[project] = (time.time(), cov)
+    finally:
+        with _hook_cov_lock:
+            _hook_cov_refreshing.discard(project)
+
+
+def _hook_coverage(project: str, ttl: float = 60.0, wait: bool = True) -> dict | None:
+    """Fired/registered hook events plus the known fix. The Cursor log can take seconds to
+    parse across windows, and the status bar is on every page, so stale values are served
+    while a background thread refreshes; when `wait=False`, even a cold cache refreshes
+    asynchronously without blocking the HTTP request."""
+    key = os.path.abspath(project)
+    with _hook_cov_lock:
+        hit = _HOOK_COVERAGE_CACHE.get(key)
+        if hit and time.time() - hit[0] < ttl:
+            return hit[1]
+        if hit or not wait:
+            if key not in _hook_cov_refreshing:
+                _hook_cov_refreshing.add(key)
+                threading.Thread(target=_refresh_hook_coverage, args=(key,), daemon=True).start()
+            return hit[1] if hit else None
+    cov = _compute_hook_coverage(key)
+    with _hook_cov_lock:
+        _HOOK_COVERAGE_CACHE[key] = (time.time(), cov)
     return cov
 
 
-def api_status_bar(project: str, conn, active_jobs: int = 0) -> dict:
-    # 1. Graph freshness
-    graph_row = conn.execute("SELECT ts, age_s FROM graph_stats ORDER BY ts DESC LIMIT 1").fetchone()
-    age_s = 0
+def warm_status(project: str) -> None:
+    """Kick off background warm-up for hook coverage and doctor checks so /api/today and
+    /api/status_bar respond immediately with populated data."""
+    _hook_coverage(project, wait=False)
+    api_doctor(project, wait=False)
+
+
+def api_status_bar(project: str, conn, active_jobs: int = 0, wait: bool = False) -> dict:
+    # 1. Graph freshness: the builder's own status file is the truth (graph_stats rows only
+    # move on ingest, so they read "14d old" right after a rebuild).
+    from . import health
+    try:
+        live_age = health.graph_health(project).get("age_s")
+    except Exception:
+        live_age = None
+    graph_row = None if live_age is not None else conn.execute(
+        "SELECT ts, age_s FROM graph_stats ORDER BY ts DESC LIMIT 1").fetchone()
+    age_s = live_age or 0
     if graph_row:
         base_age = graph_row["age_s"] or 0
         try:
@@ -295,11 +319,11 @@ def api_status_bar(project: str, conn, active_jobs: int = 0) -> dict:
         hooks_info["git_reindex"] = True  # Not a git repo, so not missing
 
     # 3. Which registered hooks Cursor actually ran (from its own hook log, not hooks.json)
-    hook_coverage = _hook_coverage(project)
+    hook_coverage = _hook_coverage(project, wait=wait)
 
     # 4. Doctor dot
-    doc = api_doctor(project)
-    doc_status = "ok"
+    doc = api_doctor(project, wait=wait)
+    doc_status = "checking" if doc.get("pending") else "ok"
     if not doc.get("ok"):
         checks = doc.get("checks", [])
         if any(c.get("status") == "FAIL" for c in checks):

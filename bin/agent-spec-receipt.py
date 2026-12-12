@@ -24,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 SCHEMA = 1
@@ -253,10 +254,17 @@ def upsert_daily(project, receipt):
         except OSError:
             pass
         kept.append(json.dumps(row))
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(kept) + "\n")
-        os.replace(tmp, path)
+        fd, tmp = tempfile.mkstemp(dir=metrics_dir(project), prefix=".daily.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(kept) + "\n")
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
         return path
     except OSError:
         return None
@@ -331,10 +339,17 @@ def stage_candidates(project, session_id, task, snippets):
                 "candidate": s,
                 "status": "pending"
             }, sort_keys=True))
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(kept) + "\n")
-        os.replace(tmp, path)
+        fd, tmp = tempfile.mkstemp(dir=mem_dir, prefix=".staged.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(kept) + "\n")
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
         return path
     except OSError:
         return None
@@ -353,9 +368,9 @@ def build_experience(project, receipt, session=None, transcript=None):
         redact = None
     path = find_transcript(load_tokens(), project, session, transcript)
     task, corrections, snippets = scan_prompts(path, return_snippets=True) if path else (None, 0, [])
-    if snippets and receipt.get("session_id"):
-        redacted_snippets = [redact(s)[:140] if redact else s[:140] for s in snippets]
-        stage_candidates(project, receipt["session_id"], redact(task) if (task and redact) else task, redacted_snippets)
+    if snippets and receipt.get("session_id") and redact:
+        redacted_snippets = [redact(s)[:140] for s in snippets]
+        stage_candidates(project, receipt["session_id"], redact(task) if task else "", redacted_snippets)
     t = receipt["tokens"]
     return {"schema": 1, "exp_id": "session:" + receipt["session_id"], "kind": "session", "ts": receipt["ts"],
             "task": redact(" ".join(task.split()))[:200] if (task and redact) else "",
@@ -382,10 +397,18 @@ def upsert_experience(project, line):
         except OSError:
             pass
         kept.append(json.dumps(line, sort_keys=True))
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(kept) + "\n")
-        os.replace(tmp, path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".exp.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(kept) + "\n")
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
         return path
     except OSError:
         return None

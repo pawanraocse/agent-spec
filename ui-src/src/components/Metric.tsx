@@ -50,7 +50,7 @@ export function Metric({
         <span title={formula}><Prov p={provenance} /></span>
       </div>
       <div className="mt-1 flex items-baseline justify-between gap-2">
-        <div className="text-xl font-semibold tabular-nums" data-provenance={provenance}>{value}</div>
+        <div className="metric text-xl font-semibold" data-provenance={provenance}>{value}</div>
         {sparkline ? <Sparkline data={sparkline} /> : null}
       </div>
       {provenance === "estimated" && formula ? (

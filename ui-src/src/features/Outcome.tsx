@@ -1,10 +1,10 @@
-import { CheckCircle2, CircleDashed, Copy, XCircle } from "lucide-react";
+import { CheckCircle2, CircleDashed, XCircle } from "lucide-react";
 import type { Quality, Signals, Span } from "../api/traces";
 import { Num, Prov } from "../components/Num";
 import { Badge } from "../components/ui/badge";
-import { Button } from "../components/ui/button";
 import { Card, CardHeader, Empty } from "../components/ui/card";
-import { copyText, fmtTokens } from "../lib/utils";
+import { fmtTokens, pl } from "../lib/utils";
+import { CopyButton } from "../components/CopyButton";
 
 const DIMENSIONS: [string, string][] = [
   ["relevance", "Relevance"], ["intent", "Intent adherence"], ["completeness", "Completeness"],
@@ -68,7 +68,7 @@ export function Outcome({ signals, quality, spans, onPick, reviewPrompt }: {
             <SpanLinks ids={signals.missing_path_errors.span_ids} spans={spans} onPick={onPick} />
           </Fact>
           <Fact label="Files edited" ok={edited.churn.length === 0}>
-            <Num p={p}>{edited.count}</Num> file(s)
+            <Num p={p}>{edited.count}</Num> {pl(edited.count, "file")}
             {edited.churn.length ? <span className="text-warning" data-figure-exempt> · edited 3+ times: {edited.churn.map((f) => f.split("/").pop()).join(", ")}</span> : null}
             {edited.files.length ? <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground" title={edited.files.join("\n")}>{edited.files.map((f) => f.split("/").slice(-2).join("/")).join(" · ")}</div> : null}
           </Fact>
@@ -101,7 +101,7 @@ export function Outcome({ signals, quality, spans, onPick, reviewPrompt }: {
         <CardHeader title="Outcome quality" subtitle={<span data-figure-exempt>Scored 1–5 by the session-review skill (rubric 2.1.0) from the signals and spans; blank means not assessable.</span>} right={<Prov p="ai_judged" />} />
         {!quality ? (
           <Empty title="Not scored yet" hint="Run the review in Cursor; it reads these signals and scores each dimension with evidence."
-            action={<Button size="sm" onClick={() => copyText(reviewPrompt)}><Copy size={12} />{reviewPrompt}</Button>} />
+            action={<CopyButton text={reviewPrompt} title={reviewPrompt}>Copy review prompt</CopyButton>} />
         ) : (
           <div className="space-y-3 p-4 text-xs">
             <div className="flex items-center gap-3">

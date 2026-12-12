@@ -34,4 +34,47 @@ with open(os.path.join(spec, "metrics", "reviews", "conv-fixture-1.json"), "w") 
 with open(os.path.join(spec, "memory", "facts", "f-slow.md"), "w") as fh:
     fh.write("---\nid: f-slow\ntype: constraint\nsubject: narrow test runs\ncreated: 2026-10-01\n"
              "addresses: slow_tool\n---\nRun one test file, not the suite.\n")
+
+# Seed sample code + Graphify index for /project/graph e2e & a11y checks.
+os.makedirs(os.path.join(root, "src"), exist_ok=True)
+with open(os.path.join(root, "src", "auth.py"), "w", encoding="utf-8") as fh:
+    fh.write("def verify_token(token):\n    return bool(token)\n" + ("# padding\n" * 40))
+with open(os.path.join(root, "src", "routes.py"), "w", encoding="utf-8") as fh:
+    fh.write("from src.auth import verify_token\n\n\ndef handle_login(req):\n    return verify_token(req)\n" + ("# route\n" * 40))
+gdir = os.path.join(spec, "graph")
+os.makedirs(gdir, exist_ok=True)
+with open(os.path.join(gdir, "knowledge-graph.json"), "w", encoding="utf-8") as fh:
+    json.dump({
+        "version": "5.3",
+        "stack": "Python (Fixture)",
+        "stats": {
+            "files": 2, "internal_edges": 1, "integration_edges": 1, "external_packages": 1,
+            "test_files": 0, "cycles": 0, "services": 1, "endpoints": 1, "topics": 1,
+            "layer_violations": 0, "languages": {"python": 2}, "layers": {"controller": 1, "service": 1},
+            "most_depended": [["src/auth.py", 1]], "top_external": [["json", 1]],
+        },
+        "services": {"src": "auth-svc"},
+        "layer_violations": [],
+        "topics": {"auth.verified": {"producers": ["src/auth.py"], "consumers": ["src/routes.py"]}},
+        "conventions": {"tests": "pytest"},
+        "nodes": [
+            {"id": "src/auth.py", "type": "file", "path": "src/auth.py", "lang": "python", "layer": "service", "service": "auth-svc", "endpoints": [], "routes": []},
+            {"id": "src/routes.py", "type": "file", "path": "src/routes.py", "lang": "python", "layer": "controller", "service": "auth-svc", "endpoints": ["/api/login"], "routes": ["POST /api/login"]},
+        ],
+        "edges": [
+            {"source": "src/routes.py", "target": "src/auth.py", "type": "imports"},
+            {"source": "src/auth.py", "target": "src/routes.py", "type": "message", "detail": "topic:auth.verified"},
+        ],
+        "symbols": [
+            {"id": "src/auth.py::verify_token", "type": "symbol", "kind": "function", "file": "src/auth.py", "line": 1},
+            {"id": "src/routes.py::handle_login", "type": "symbol", "kind": "function", "file": "src/routes.py", "line": 4},
+        ],
+        "calls": [
+            {"source": "src/routes.py::handle_login", "target": "src/auth.py::verify_token", "type": "calls"},
+        ],
+        "external": [["json", 1]],
+        "unresolved_imports": {},
+    }, fh)
+with open(os.path.join(gdir, ".status.json"), "w", encoding="utf-8") as fh:
+    json.dump({"state": "ok", "duration_ms": 12, "reparsed": 2, "files": 2}, fh)
 print(root)

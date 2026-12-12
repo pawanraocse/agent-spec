@@ -13,9 +13,9 @@ type Score = { hit1: number; hitk: number; mrr: number; semantic_weight?: number
 type Arm = { cases: number; correct: number; tokens_in: number; tokens_out: number; tools: number; ms: number };
 type ArmRow = { correct: boolean; tokens_in: number; tokens_out: number; tools: number; ms: number; request_id?: string; answer?: string };
 type Showcase = {
-  requests: number;
+  requests: number; requests_total?: number;
   tokens: { avoided: number; plain_cursor: number; context_in: number; reduction_pct: number | null; billed_in: number; billed_out: number;
-            cache_read: number; cache_share_pct: number | null; whole_file_estimate?: { saved_tokens: number; saved_usd: number; measured: { whole_file_reads: number } } | null };
+            cache_read: number; cache_share_pct: number | null };
   efficiency: { tools_per_request: number | null; graph_first_pct: number | null; ranged_read_pct: number | null; graph_queries: number;
                 subagents: number; guard_blocks: number; median_ms: number | null; p90_ms: number | null };
   accuracy: { completed_pct: number | null; tool_error_pct: number | null; rules_pass_pct: number | null; rules_checked: number;
@@ -52,7 +52,7 @@ function PairBar({ label, harness, bare, fmt, lowerIsBetter, names = ["harness",
       <div className="flex items-baseline justify-between text-xs">
         <span className="font-medium">{label}</span>
         {delta !== null && delta !== 0 && (
-          <span className={cn("tabular", better ? "text-success" : "text-warning")}>{delta > 0 ? "+" : ""}{delta}% vs {names[1]}</span>
+          <span className={cn("tabular", better ? "text-success" : "text-warning")}><Num p="measured">{delta > 0 ? `+${delta}` : delta}</Num>% vs {names[1]}</span>
         )}
       </div>
       {([[names[0], harness, "bg-primary"], [names[1], bare, "bg-muted-foreground/50"]] as const).map(([arm, v, tone]) => (
@@ -61,7 +61,7 @@ function PairBar({ label, harness, bare, fmt, lowerIsBetter, names = ["harness",
           <div className="h-3 flex-1 rounded-sm bg-muted/40">
             <div className={cn("h-3 rounded-r-[4px] transition-[width] group-hover:opacity-80", tone)} style={{ width: `${Math.max((v / max) * 100, 1.5)}%` }} />
           </div>
-          <span className="w-20 shrink-0 text-right text-[11px] tabular">{fmt(v)}</span>
+          <span className="w-20 shrink-0 text-right text-[11px] tabular"><Num p="measured">{fmt(v)}</Num></span>
         </div>
       ))}
     </div>
@@ -104,7 +104,7 @@ function Bench({ b, pair = ["harness", "bare"], title, what }: { b: BenchRun; pa
                       {x ? (
                         <span className="flex items-center gap-1.5">
                           {x.correct ? <CheckCircle2 size={13} className="text-success" aria-label="correct" /> : <XCircle size={13} className="text-danger" aria-label="wrong" />}
-                          <span className="tabular text-muted-foreground">{n(x.tokens_in)} tok · {x.tools} tools</span>
+                          <span className="tabular text-muted-foreground"><Num p="measured">{n(x.tokens_in)}</Num> tok · <Num p="measured">{x.tools}</Num> tools</span>
                           {x.request_id && <Link to={`/requests/${x.request_id}`} className="text-primary" aria-label="trace"><ExternalLink size={11} /></Link>}
                         </span>
                       ) : "—"}
@@ -130,37 +130,37 @@ function Rag({ rag }: { rag: Showcase["rag"] }) {
     <Card>
       <CardHeader
         title={<span className="flex items-center gap-1.5"><Search size={14} />RAG: measured retrieval accuracy</span>}
-        subtitle={ev ? <>{ev.cases} golden questions written by {ev.made_by.join(", ")} without naming the file; does search return it? hit@{ev.k} = in the top {ev.k} files.</> : "No eval yet."}
+        subtitle={ev ? <><Num p="measured">{ev.cases}</Num> golden questions written by {ev.made_by.join(", ")} without naming the file; does search return it? hit@<Num p="measured">{ev.k}</Num> = in the top <Num p="measured">{ev.k}</Num> files.</> : "No eval yet."}
         right={<Prov p="measured" />}
       />
       <div className="grid gap-4 p-4 lg:grid-cols-[1fr_260px]">
         {ev ? (
           <table className="w-full text-xs">
             <thead className="text-left text-muted-foreground">
-              <tr><th className="py-1 font-medium">Mode</th><th className="font-medium">hit@1</th><th className="font-medium">hit@{ev.k}</th><th className="font-medium">MRR</th></tr>
+              <tr><th className="py-1 font-medium">Mode</th><th className="font-medium">hit@<Num p="measured">{1}</Num></th><th className="font-medium">hit@<Num p="measured">{ev.k}</Num></th><th className="font-medium">MRR</th></tr>
             </thead>
             <tbody>
               {order.map((m) => (
                 <tr key={m} className={cn("border-t border-border", m === best && "font-semibold")}>
                   <td className="py-1.5">
-                    {m === "tuned" ? `tuned fusion (semantic ×${ev.modes[m].semantic_weight})` : m}
+                    {m === "tuned" ? <>tuned fusion (semantic ×<Num p="measured">{ev.modes[m].semantic_weight}</Num>)</> : m}
                     {m === best && <Badge tone="success" className="ml-2">best</Badge>}
                   </td>
-                  <td className="tabular">{p100(ev.modes[m].hit1)}</td>
-                  <td className="tabular">{p100(ev.modes[m].hitk)}</td>
-                  <td className="tabular">{ev.modes[m].mrr.toFixed(3)}</td>
+                  <td className="tabular"><Num p="measured">{p100(ev.modes[m].hit1)}</Num></td>
+                  <td className="tabular"><Num p="measured">{p100(ev.modes[m].hitk)}</Num></td>
+                  <td className="tabular"><Num p="measured">{ev.modes[m].mrr.toFixed(3)}</Num></td>
                 </tr>
               ))}
             </tbody>
           </table>
         ) : <Empty title="Run the RAG eval" hint={<code>agent-spec-platform.py rag-eval --build</code>} />}
         <div className="space-y-2 text-xs">
-          <div className="flex justify-between"><span className="text-muted-foreground">Indexed chunks</span><span className="tabular">{n(chunks)}</span></div>
-          <div className="flex justify-between"><span className="text-muted-foreground">Embedded</span><span className="tabular">{n(vectors)}</span></div>
+          <div className="flex justify-between"><span className="text-muted-foreground">Indexed chunks</span><span className="tabular"><Num p="measured">{n(chunks)}</Num></span></div>
+          <div className="flex justify-between"><span className="text-muted-foreground">Embedded</span><span className="tabular"><Num p="measured">{n(vectors)}</Num></span></div>
           <div className="flex justify-between"><span className="text-muted-foreground">Embedder</span><span className="truncate pl-2 font-mono">{rag.index.embedder ?? "off (keyword)"}</span></div>
-          <div className="flex justify-between"><span className="text-muted-foreground">Search uses</span><span>{rag.fusion?.tuned_at ? `semantic ×${rag.fusion.semantic_weight} (self-tuned)` : "plain RRF"}</span></div>
+          <div className="flex justify-between"><span className="text-muted-foreground">Search uses</span><span>{rag.fusion?.tuned_at ? <>semantic ×<Num p="measured">{rag.fusion.semantic_weight}</Num> (self-tuned)</> : "plain RRF"}</span></div>
           {Object.entries(rag.index.by_kind || {}).map(([k, v]) => (
-            <div key={k} className="flex justify-between text-muted-foreground"><span>· {k}</span><span className="tabular">{n(v.chunks)}</span></div>
+            <div key={k} className="flex justify-between text-muted-foreground"><span>· {k}</span><span className="tabular"><Num p="measured">{n(v.chunks)}</Num></span></div>
           ))}
         </div>
       </div>
@@ -172,10 +172,10 @@ function Rag({ rag }: { rag: Showcase["rag"] }) {
               const top = Math.max(...Object.values(h.modes).map((s) => s.mrr));
               return (
                 <li key={i} className="flex items-center gap-2" title={Object.entries(h.modes).map(([m, s]) => `${m}: MRR ${s.mrr}`).join(" · ")}>
-                  <span className="w-5 text-muted-foreground">{i + 1}.</span>
+                  <span className="w-5 text-muted-foreground" data-figure-exempt>{i + 1}.</span>
                   <div className="h-2.5 w-40 rounded-sm bg-muted/40"><div className="h-2.5 rounded-r-[4px] bg-primary" style={{ width: `${top * 100}%` }} /></div>
-                  <span className="w-12 tabular">{top.toFixed(3)}</span>
-                  <span className="truncate text-muted-foreground">{h.label} · {h.cases} cases</span>
+                  <span className="w-12 tabular"><Num p="measured">{top.toFixed(3)}</Num></span>
+                  <span className="truncate text-muted-foreground">{h.label} · <Num p="measured">{h.cases}</Num> cases</span>
                 </li>
               );
             })}
@@ -220,7 +220,9 @@ export function Showcase() {
         <div>
           <h1 className="text-xl font-semibold">What the harness changes</h1>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {d.requests} traced requests. Every number is labelled measured, estimated or AI-judged; nothing here is a mock.
+            {d.requests_total && d.requests_total > d.requests
+              ? <>Per-request figures cover the newest <Num p="measured">{d.requests}</Num> of <Num p="measured">{d.requests_total}</Num> requests; the savings total covers all of them.</>
+              : <><Num p="measured">{d.requests}</Num> requests.</>}{" "}Every number is labelled measured, estimated or AI-judged.
           </p>
         </div>
         <Link to="/console" className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90">
@@ -231,11 +233,11 @@ export function Showcase() {
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
         {t.cache_share_pct === null || t.cache_share_pct === undefined
           ? <Stat label="Requests completed" value={pct(a.completed_pct)} p="measured" hint="ended with a stop event" />
-          : <Stat label="Cache-read share" value={pct(t.cache_share_pct)} p="measured" hint="of billed input, re-sent at 0.1×" />}
-        <Stat label="Harness rules pass" value={pct(a.rules_pass_pct)} p="measured" hint={`${n(a.rules_checked)} checks`} />
+          : <Stat label="Cache-read share" value={pct(t.cache_share_pct)} p="measured" hint={<span data-figure-exempt>of billed input, re-sent at 0.1×</span>} />}
+        <Stat label="Harness rules pass" value={pct(a.rules_pass_pct)} p="measured" hint={<><Num p="measured">{n(a.rules_checked)}</Num> checks</>} />
         <Stat label="Ranged reads" value={pct(e.ranged_read_pct)} p="measured" hint="of file reads" />
-        <Stat label="Tool error rate" value={pct(a.tool_error_pct)} p="measured" hint={`${n(e.guard_blocks)} guard blocks`} />
-        <Stat label="Median request" value={fmtMs(e.median_ms)} p="measured" hint={`p90 ${fmtMs(e.p90_ms)}`} />
+        <Stat label="Tool error rate" value={pct(a.tool_error_pct)} p="measured" hint={<><Num p="measured">{n(e.guard_blocks)}</Num> guard blocks</>} />
+        <Stat label="Median request" value={fmtMs(e.median_ms)} p="measured" hint={<>p90 <Num p="measured">{fmtMs(e.p90_ms)}</Num></>} />
       </div>
 
       <SavingsHero o={sv.data} />
@@ -254,7 +256,7 @@ export function Showcase() {
 
       <div className="grid gap-5 lg:grid-cols-2">
         <Card>
-          <CardHeader title={<span className="flex items-center gap-1.5"><Cpu size={14} />By model</span>} subtitle="Local Ollama runs cost $0 and never leave the machine." right={<Prov p="measured" />} />
+          <CardHeader title={<span className="flex items-center gap-1.5"><Cpu size={14} />By model</span>} subtitle={<span data-figure-exempt>Local Ollama runs cost $0 and never leave the machine.</span>} right={<Prov p="measured" />} />
           <table className="w-full text-xs">
             <thead className="text-left text-muted-foreground">
               <tr><th className="px-4 py-2 font-medium">Model</th><th className="font-medium">Req</th><th className="font-medium">Tools/req</th><th className="font-medium">Avoided</th><th className="pr-4 font-medium">Median</th></tr>
@@ -263,26 +265,26 @@ export function Showcase() {
               {d.by_model.map((m) => (
                 <tr key={m.model} className="border-t border-border">
                   <td className="px-4 py-1.5 font-mono">{m.model}{m.local && <Badge tone="success" className="ml-2">local</Badge>}</td>
-                  <td className="tabular">{m.requests}</td>
-                  <td className="tabular">{m.tools_per_request}</td>
-                  <td className="tabular">{n(m.avoided)}</td>
-                  <td className="pr-4 tabular">{fmtMs(m.median_ms)}</td>
+                  <td className="tabular"><Num p="measured">{m.requests}</Num></td>
+                  <td className="tabular"><Num p="measured">{m.tools_per_request}</Num></td>
+                  <td className="tabular"><Num p="estimated">{n(m.avoided)}</Num></td>
+                  <td className="pr-4 tabular"><Num p="measured">{fmtMs(m.median_ms)}</Num></td>
                 </tr>
               ))}
             </tbody>
           </table>
         </Card>
         <Card>
-          <CardHeader title="Token ledger" subtitle="Billed counts come from the hooks; avoided is the impact model's estimate." />
+          <CardHeader title="Token ledger" subtitle={<>Newest <Num p="measured">{d.requests}</Num> requests. Billed counts come from the hooks; the rest is estimated. The all-time total is in the savings panel above.</>} />
           <div className="space-y-2 p-4 text-xs">
             {([
               ["Billed input", t.billed_in, "measured"], ["of which cache reads", t.cache_read, "measured"], ["Billed output", t.billed_out, "measured"],
               ["Context the harness let in", t.context_in, "estimated"], ["Plain-Cursor equivalent", t.plain_cursor, "estimated"],
-              ["Kept out by graph, ranged reads, subagents", t.avoided, "estimated"],
+              ["Kept out in these requests", t.avoided, "estimated"],
             ] as const).map(([label, v, p]) => (
               <div key={label} className="flex items-center justify-between gap-2 border-b border-border/50 pb-1.5">
                 <span className="text-muted-foreground">{label}</span>
-                <span className="flex items-center gap-2"><span className="tabular">{n(v)}</span><Prov p={p} /></span>
+                <span className="flex items-center gap-2"><span className="tabular"><Num p={p}>{n(v)}</Num></span><Prov p={p} /></span>
               </div>
             ))}
           </div>
@@ -303,10 +305,10 @@ export function Showcase() {
                     <Link to={`/requests/${r.trace_id}`} className="hover:text-primary hover:underline">{r.prompt || <span className="text-muted-foreground">(no prompt recorded)</span>}</Link>
                   </td>
                   <td className="whitespace-nowrap font-mono">{r.model}</td>
-                  <td className="tabular">{r.tools}{r.guard ? <span className="text-warning"> · {r.guard} blocked</span> : null}</td>
-                  <td className="tabular">{n(r.tokens_in)}</td>
-                  <td className="tabular">{n(r.avoided)}</td>
-                  <td className="whitespace-nowrap pr-4 tabular">{fmtMs(r.duration_ms)} · {relTime(r.start)}</td>
+                  <td className="tabular"><Num p="measured">{r.tools}</Num>{r.guard ? <span className="text-warning"> · <Num p="measured">{r.guard}</Num> blocked</span> : null}</td>
+                  <td className="tabular"><Num p="measured">{n(r.tokens_in)}</Num></td>
+                  <td className="tabular"><Num p="estimated">{n(r.avoided)}</Num></td>
+                  <td className="whitespace-nowrap pr-4 tabular"><Num p="measured">{fmtMs(r.duration_ms)}</Num> · <time dateTime={r.start}>{relTime(r.start)}</time></td>
                 </tr>
               ))}
             </tbody>

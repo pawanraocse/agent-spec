@@ -14,6 +14,7 @@ import ast
 import json
 import time
 import argparse
+import tempfile
 import subprocess
 
 # Cycle detection recurses to the depth of the longest import chain.
@@ -138,6 +139,25 @@ def detect_stack():
     # Polyglot repos keep every stack — a monorepo with a Java service and an
     # Angular front end is not "Java".
     return " + ".join(dict.fromkeys(found))
+
+
+LANG_STACK = {"python": "Python", "go": "Go", "rust": "Rust", "ruby": "Ruby", "php": "PHP",
+              "java": "Java", "kotlin": "Kotlin", "csharp": "C#", "scala": "Scala"}
+
+
+def with_dominant_language(stack, lang_counts):
+    """Lead with the language most files are written in when no manifest named it.
+
+    A Python repo with a React dashboard under `ui-src/` has only a package.json, so the
+    manifest probe alone reports "Node.js + React" for a codebase that is mostly Python.
+    """
+    if not lang_counts:
+        return stack
+    lang, count = max(lang_counts.items(), key=lambda kv: kv[1])
+    name = LANG_STACK.get(lang)
+    if not name or count * 2 < sum(lang_counts.values()) or name.lower() in stack.lower():
+        return stack
+    return name if stack == "Unknown" else "%s + %s" % (name, stack)
 
 
 def _py_imports(content):
@@ -918,13 +938,25 @@ def load_cache(rebuild):
     return cache.get("files", {})
 
 
+def _atomic_write_text(path, content):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def save_cache(entries):
     try:
-        tmp_path = CACHE_PATH + ".tmp"
-        with open(tmp_path, "w", encoding="utf-8") as fh:
-            # dumps() takes the C encoder in one shot; dump() streams through Python (H-043).
-            fh.write(json.dumps({"parser": PARSER_VERSION, "files": entries}, separators=(",", ":")))
-        os.replace(tmp_path, CACHE_PATH)
+        # dumps() takes the C encoder in one shot; dump() streams through Python (H-043).
+        _atomic_write_text(CACHE_PATH, json.dumps({"parser": PARSER_VERSION, "files": entries}, separators=(",", ":")))
     except OSError:
         pass
 
@@ -1101,10 +1133,11 @@ def parse_file(rel, cache):
 # happened to do.
 # ---------------------------------------------------------------------------
 CONVENTION_PROBES = [
-    ("test framework",     [("pytest", r'\bimport pytest|\bdef test_'), ("JUnit 5", r'org\.junit\.jupiter'),
+    ("test framework",     [("pytest", r'(?m)\bimport pytest|@pytest\.|^def test_'),
+                            ("unittest", r'\bimport unittest\b|unittest\.TestCase'), ("JUnit 5", r'org\.junit\.jupiter'),
                             ("JUnit 4", r'org\.junit\.Test'), ("Jest", r'\bdescribe\(|\bit\('),
                             ("Vitest", r'from [\'"]vitest'), ("Go testing", r'func Test\w+\(t \*testing')]),
-    ("dependency injection",[("Spring annotations", r'@Autowired|@Component|@Service\b'),
+    ("dependency injection",[("Spring annotations", r'@Autowired|@Component\b|@Service\b'),
                             ("constructor injection", r'constructor\s*\('), ("manual wiring", r'')]),
     ("error handling",     [("custom exception types", r'class \w*(Exception|Error)\b'),
                             ("Result/Either", r'\bResult<|\bEither<'), ("errors.New", r'errors\.New\(')]),
@@ -1115,19 +1148,38 @@ CONVENTION_PROBES = [
 ]
 
 
+# Markers that only mean something in one language family. Counted across every file, a
+# Python script that merely names `@Service` in a regex reads as "Spring annotations".
+PROBE_EXTS = {
+    "Spring annotations": (".java", ".kt"), "SLF4J": (".java", ".kt", ".scala"),
+    "JUnit 5": (".java", ".kt"), "JUnit 4": (".java", ".kt"),
+    "pytest": (".py",), "unittest": (".py",), "Python logging": (".py",), "type hints": (".py",),
+    "Jest": (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"), "Vitest": (".js", ".jsx", ".ts", ".tsx", ".mjs"),
+    "Go testing": (".go",), "errors.New": (".go",),
+}
+
+
 def detect_conventions(files, sample=60):
     """Count marker hits across a sample; report only what the code actually shows."""
     picked = files[:sample] if len(files) <= sample else files[::max(1, len(files) // sample)][:sample]
     blobs = []
     for rel in picked:
         try:
-            blobs.append(open(os.path.join(PROJECT_ROOT, rel), encoding="utf-8", errors="ignore").read())
+            blobs.append((os.path.splitext(rel)[1].lower(),
+                          open(os.path.join(PROJECT_ROOT, rel), encoding="utf-8", errors="ignore").read()))
         except OSError:
             pass
-    joined = "\n".join(blobs)
+    by_scope = {}
+
+    def text_for(name):
+        exts = PROBE_EXTS.get(name)
+        if exts not in by_scope:
+            by_scope[exts] = "\n".join(b for ext, b in blobs if exts is None or ext in exts)
+        return by_scope[exts]
+
     out = {}
     for topic, probes in CONVENTION_PROBES:
-        scored = [(name, len(re.findall(pattern, joined))) for name, pattern in probes if pattern]
+        scored = [(name, len(re.findall(pattern, text_for(name)))) for name, pattern in probes if pattern]
         scored = [s for s in scored if s[1] > 0]
         if scored:
             scored.sort(key=lambda x: -x[1])
@@ -1389,9 +1441,7 @@ def write_status(status):
     elif isinstance(prev, dict) and prev.get("last_failure"):
         status["last_failure"] = prev["last_failure"]
     os.makedirs(OUTPUT_DIR, exist_ok=True)
-    with open(path + ".tmp", "w", encoding="utf-8") as fh:
-        json.dump(status, fh)
-    os.replace(path + ".tmp", path)
+    _atomic_write_text(path, json.dumps(status))
     log_automation_outcome(status)
 
 
@@ -1557,6 +1607,7 @@ def main():
                     for rel, syms in symbols_by_file.items() for s in syms]
     call_edges = resolve_calls(symbols_by_file, adjacency)
 
+    stack = with_dominant_language(stack, {k: v for k, v in lang_counts.items() if k != "other"})
     fan_in = Counter(e["target"] for e in edges if e["type"] == "imports")
     fan_out = Counter(e["source"] for e in edges if e["type"] == "imports")
     connected = set(fan_in) | set(fan_out)
@@ -1613,10 +1664,7 @@ def main():
     }
     target_graph = os.path.join(OUTPUT_DIR, "knowledge-graph.json")
     if not graph_unchanged(target_graph, graph):
-        tmp_graph = target_graph + ".tmp"
-        with open(tmp_graph, "w", encoding="utf-8") as fh:
-            json.dump(graph, fh, indent=2)
-        os.replace(tmp_graph, target_graph)
+        _atomic_write_text(target_graph, json.dumps(graph, indent=2))
 
     if not args.out:
         write_project_index(stack, top_modules(files), stats,

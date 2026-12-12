@@ -25,6 +25,9 @@ STDERR_CAP = 64 * 1024
 HERE = os.path.dirname(os.path.abspath(__file__))
 OLLAMA_AGENT = os.path.normpath(os.path.join(HERE, "..", "agent-spec-ollama-agent.py"))
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$")
+_CURSOR_MODELS_TTL_S = 60.0
+_cursor_models_lock = threading.Lock()
+_cursor_models_cache: dict = {"cli": None, "at": 0.0, "models": [], "default": None, "labels": {}}
 
 
 def _cli_argv(cli: str, argv: list[str]) -> list[str]:
@@ -44,30 +47,79 @@ def backend() -> dict:
     if choice == "cursor" or (choice == "auto" and os.environ.get("AGENT_SPEC_CONSOLE") == "1"):
         cli = _cursor_cli()
         if cli:
-            return {"kind": "cursor-agent", "cli": cli, "models": [], "default_model": None, "url": None}
+            models, default, labels = _cursor_models(cli)
+            return {"kind": "cursor-agent", "cli": cli, "models": models, "default_model": default,
+                    "model_labels": labels, "url": None}
     if choice in ("auto", "ollama") and os.path.isfile(OLLAMA_AGENT):
         found = ollama.probe()
         names = [m["name"] for m in ollama.chat_models(found["models"])]
         if found["reachable"] and names:
             pinned = os.environ.get("AGENT_SPEC_OLLAMA_MODEL")
             default = next((n for n in (pinned, "qwen2.5-coder:7b", "qwen3:4b") if n in names), names[0])
-            return {"kind": "ollama", "cli": OLLAMA_AGENT, "models": names, "default_model": default, "url": found["url"]}
+            return {"kind": "ollama", "cli": OLLAMA_AGENT, "models": names, "default_model": default,
+                    "model_labels": {}, "url": found["url"]}
     if choice == "auto":
         cli = _cursor_cli()
         if cli:
-            return {"kind": "cursor-agent", "cli": cli, "models": [], "default_model": None, "url": None}
-    return {"kind": None, "cli": None, "models": [], "default_model": None, "url": None}
+            models, default, labels = _cursor_models(cli)
+            return {"kind": "cursor-agent", "cli": cli, "models": models, "default_model": default,
+                    "model_labels": labels, "url": None}
+    return {"kind": None, "cli": None, "models": [], "default_model": None, "model_labels": {}, "url": None}
 
 
 def _resolve_cli() -> str | None:
     return backend()["cli"]
 
 
-def _cursor_cli() -> str | None:
-    for name in ("cursor-agent", "agent"):
-        path = shutil.which(name)
-        if not path:
+def _parse_cursor_models(text: str) -> tuple[list[str], str, dict[str, str]]:
+    """Parse `cursor-agent --list-models` lines (`<id> - <label>`)."""
+    models: list[str] = []
+    labels: dict[str, str] = {}
+    default: str | None = None
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or " - " not in line:
             continue
+        mid, label = line.split(" - ", 1)
+        mid, label = mid.strip(), label.strip()
+        if not MODEL_RE.match(mid):
+            continue
+        if mid not in labels:
+            models.append(mid)
+        labels[mid] = label
+        if "(default)" in label.lower() and default is None:
+            default = mid
+    if not models:
+        return ["auto"], "auto", {"auto": "Auto (default)"}
+    return models, (default or ("auto" if "auto" in labels else models[0])), labels
+
+
+def _cursor_models(cli: str) -> tuple[list[str], str, dict[str, str]]:
+    now = time.monotonic()
+    with _cursor_models_lock:
+        if _cursor_models_cache["cli"] == cli and (now - _cursor_models_cache["at"]) < _CURSOR_MODELS_TTL_S:
+            return _cursor_models_cache["models"], _cursor_models_cache["default"], _cursor_models_cache["labels"]
+    try:
+        out = subprocess.check_output([cli, "--list-models"], text=True, stderr=subprocess.STDOUT, timeout=4)
+    except (subprocess.SubprocessError, OSError):
+        out = ""
+    models, default, labels = _parse_cursor_models(out)
+    with _cursor_models_lock:
+        _cursor_models_cache.update({"cli": cli, "at": now, "models": models, "default": default, "labels": labels})
+    return models, default, labels
+
+
+def _cursor_cli() -> str | None:
+    local_bin = os.path.join(os.path.expanduser("~"), ".local", "bin")
+    candidates = []
+    for name in ("cursor-agent", "agent"):
+        found = shutil.which(name)
+        if found:
+            candidates.append(found)
+        fallback = os.path.join(local_bin, name)
+        if fallback not in candidates and os.path.isfile(fallback) and os.access(fallback, os.X_OK):
+            candidates.append(fallback)
+    for path in candidates:
         try:
             out = subprocess.check_output([path, "--version"], text=True, stderr=subprocess.STDOUT, timeout=5)
         except (subprocess.SubprocessError, OSError):
@@ -203,6 +255,7 @@ class JobRegistry:
         return {"ok": True}
 
     def _write_db_event(self, job: Job):
+        conn = None
         try:
             conn = db.open_ready(db.db_path(self.project))
             conn.execute(
@@ -211,9 +264,14 @@ class JobRegistry:
                  json.dumps({"exit_code": job.exit_code})),
             )
             conn.commit()
-            conn.close()
         except Exception:
             pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     def iter_sse(self, job_id: str):
         job = self.get(job_id)
@@ -297,7 +355,7 @@ class JobRegistry:
                 "name": name,
                 "call_id": call_id,
                 "status": status,
-                "args": args,
+                "args": redact.redact_obj(args),
             }
             return "event: tool\ndata: %s\n\n" % json.dumps(tool_payload)
         chunk = obj.get("text") or obj.get("message") or obj.get("delta") or ""

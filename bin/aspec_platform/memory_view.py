@@ -158,6 +158,6 @@ def change(project: str, body: dict) -> dict:
     else:
         raise ValueError("action must be add, edit, forget or prune")
     result = next((l.strip() for l in out.splitlines() if l.strip()), "done")
-    ingest.run(project, ["memory"])  # the server never re-ingests on its own
+    ingest.run(project, ["memory"])  # immediate read-back; background sync also ingests memory
     proposals.audit(project, {"kind": "memory", "id": target, "decision": action, "result": result})
     return {"ok": True, "action": action, "result": result}

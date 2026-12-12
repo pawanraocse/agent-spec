@@ -356,7 +356,7 @@ def run_tool(workspace: str, name: str, args: dict) -> tuple:
         path = _inside(workspace, str(args.get("path") or ".")) or workspace
         proc = subprocess.run(["grep", "-rnI", "-E", "--exclude-dir=.git", "--exclude-dir=node_modules",
                                "--exclude-dir=dist", "--exclude-dir=__pycache__", "--exclude=*.min.js",
-                               str(args.get("pattern") or ""), path], capture_output=True, text=True, timeout=20)
+                               "--", str(args.get("pattern") or ""), path], capture_output=True, text=True, timeout=20)
         root = os.path.realpath(workspace) + os.sep
         lines = [ln.replace(root, "")[:GREP_LINE_CHARS] for ln in proc.stdout.splitlines()[:GREP_LINES]]
         return "Grep", args, "\n".join(lines) or "no matches", proc.returncode in (0, 1)

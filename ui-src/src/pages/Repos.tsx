@@ -6,6 +6,8 @@ import { Num, Stat } from "../components/Num";
 import { Badge } from "../components/ui/badge";
 import { Card, CardHeader, Empty } from "../components/ui/card";
 import { fmtTokens, relTime } from "../lib/utils";
+import { ConfirmButton } from "../components/ConfirmButton";
+import { PageSkeleton } from "../components/ui/skeleton";
 
 type Repo = {
   repo_id: string; path: string; exists: boolean; files: number; branch: string | null; head_sha: string | null;
@@ -34,7 +36,7 @@ export function Repos() {
     onSuccess: (data) => { if (data.mesh) { qc.setQueryData(["mesh"], data.mesh); setPath(""); setRid(""); } },
   });
   const d = q.data;
-  if (!d) return <p className="p-6 text-xs text-muted-foreground">{q.isError ? "Could not load the mesh." : "Loading…"}</p>;
+  if (!d) return q.isError ? <p className="p-6 text-xs text-danger">Could not load the mesh.</p> : <PageSkeleton label="Loading the mesh" />;
   const drifted = d.repos.filter((r) => r.drifted).length;
   return (
     <div className="space-y-5 p-6">
@@ -75,10 +77,10 @@ export function Repos() {
                   <td className="py-1.5 text-right"><Num p="measured">{r.files}</Num></td>
                   <td className="py-1.5 text-right">{r.usage ? <Num p="measured">{fmtTokens(r.usage.tokens)}</Num> : "—"}</td>
                   <td className="px-4 py-1.5 text-right">
-                    <button type="button" aria-label={`Remove ${r.repo_id}`} disabled={change.isPending}
-                      onClick={() => change.mutate({ action: "remove", repo_id: r.repo_id })} className="text-muted-foreground hover:text-danger disabled:opacity-50">
-                      <Trash2 size={13} aria-hidden />
-                    </button>
+                    <ConfirmButton disabled={change.isPending} title={`Remove ${r.repo_id} from the mesh`} confirmLabel="Remove?"
+                      onConfirm={() => change.mutate({ action: "remove", repo_id: r.repo_id })}>
+                      <Trash2 size={13} aria-hidden /><span className="sr-only">Remove {r.repo_id}</span>
+                    </ConfirmButton>
                   </td>
                 </tr>
               ))}

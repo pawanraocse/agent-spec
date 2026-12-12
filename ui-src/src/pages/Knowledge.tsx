@@ -6,7 +6,9 @@ import { Num } from "../components/Num";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardHeader, Empty } from "../components/ui/card";
-import { cn } from "../lib/utils";
+import { cn, pl } from "../lib/utils";
+import { InlineCode } from "../components/InlineCode";
+import { PageSkeleton } from "../components/ui/skeleton";
 
 export type FactItem = {
   fact_id: string;
@@ -110,7 +112,7 @@ function MemoryPanel() {
       && (!needle || `${f.subject} ${f.body ?? ""}`.toLowerCase().includes(needle)));
   }, [d, scope, type, text, retired]);
 
-  if (!d) return <p className="p-6 text-xs text-muted-foreground">{q.isError ? "Could not load memory." : "Loading…"}</p>;
+  if (!d) return q.isError ? <p className="p-6 text-xs text-danger">Could not load memory.</p> : <PageSkeleton label="Loading memory" />;
   const over = d.index ? d.index.bytes > d.index.limit : false;
   const pct = d.index ? Math.min(100, Math.round((d.index.bytes / d.index.limit) * 100)) : 0;
   const retiredCount = d.facts.filter((f) => (f.status || "active") !== "active").length;
@@ -120,13 +122,13 @@ function MemoryPanel() {
       <div className="grid gap-3 sm:grid-cols-3">
         <Card className="px-4 py-3">
           <div className="text-[11px] uppercase tracking-wide text-muted-foreground">Active facts</div>
-          <div className="mt-1 text-xl font-semibold"><Num p="measured">{d.active ?? d.facts.length}</Num></div>
+          <div className="metric mt-1 text-xl font-semibold"><Num p="measured">{d.active ?? d.facts.length}</Num></div>
           <div className="text-[11px] text-muted-foreground"><Num p="measured">{retiredCount}</Num> retired, kept on disk</div>
         </Card>
         <Card className="px-4 py-3">
           <div className="text-[11px] uppercase tracking-wide text-muted-foreground">Memory index</div>
-          <div className={cn("mt-1 text-xl font-semibold", over && "text-warning")}>
-            <Num p="measured">{d.index?.bytes ?? 0}</Num> <span className="text-xs font-normal text-muted-foreground">/ <Num p="measured">{d.index?.limit ?? 0}</Num> B</span>
+          <div className={cn("metric mt-1 text-xl font-semibold", over && "text-warning")}>
+            <Num p="measured">{(d.index?.bytes ?? 0).toLocaleString("en-US")}</Num> <span className="text-xs font-normal text-muted-foreground">/ <Num p="measured">{(d.index?.limit ?? 0).toLocaleString("en-US")}</Num> B</span>
           </div>
           <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted" role="meter" aria-label="Memory index size"
             aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
@@ -135,10 +137,12 @@ function MemoryPanel() {
         </Card>
         <Card className="px-4 py-3">
           <div className="text-[11px] uppercase tracking-wide text-muted-foreground">Injected into chats</div>
-          <div className="mt-1 text-xl font-semibold">
+          <div className="metric mt-1 text-xl font-semibold">
             <Num p="measured">{d.facts.reduce((n, f) => n + (f.injections_count ?? 0), 0)}</Num>
           </div>
-          <div className="text-[11px] text-muted-foreground">times the session-start digest carried a fact</div>
+          <div className="text-[11px] text-muted-foreground">
+            times the session-start digest carried a fact · <Num p="measured">{d.facts.filter((f) => (f.status ?? "active") === "active").reduce((n, f) => n + (f.injections_count ?? 0), 0)}</Num> for active facts
+          </div>
         </Card>
       </div>
 
@@ -157,7 +161,7 @@ function MemoryPanel() {
             preview.facts.length ? (
               <Button size="sm" variant="danger" disabled={change.isPending}
                 onClick={() => change.mutate({ action: "prune", older_than: preview.older_than, apply: true })}>
-                <Trash2 size={12} aria-hidden /> Delete <Num p="measured">{preview.facts.length}</Num> facts
+                <Trash2 size={12} aria-hidden /><span>Delete <Num p="measured">{preview.facts.length}</Num> {pl(preview.facts.length, "fact")}</span>
               </Button>
             ) : <span className="text-muted-foreground">Nothing that old.</span>
           ) : null}
@@ -193,7 +197,7 @@ function MemoryPanel() {
         <label className="flex items-center gap-1 text-muted-foreground">
           <input type="checkbox" checked={retired} onChange={(e) => setRetired(e.target.checked)} /> show retired
         </label>
-        <span className="ml-auto text-muted-foreground">Showing <Num p="measured">{shown.length}</Num> fact(s)</span>
+        <span className="ml-auto text-muted-foreground">Showing <Num p="measured">{shown.length}</Num> {pl(shown.length, "fact")}</span>
         <Button size="sm" onClick={() => { setAdding(true); setEditing(null); }}><Plus size={12} aria-hidden /> Add fact</Button>
       </div>
 
@@ -227,7 +231,7 @@ function MemoryPanel() {
                     {!active ? <Badge>{f.status}</Badge> : null}
                     {team ? <Badge tone="accent">team</Badge> : null}
                     <span className="ml-auto flex items-center gap-1">
-                      <span className="mr-2 font-mono text-muted-foreground"><Num p="measured">{f.injections_count ?? 0}</Num> injections</span>
+                      <span className="mr-2 font-mono text-muted-foreground"><Num p="measured">{f.injections_count ?? 0}</Num> {pl(f.injections_count ?? 0, "injection")}</span>
                       {!team && active ? (
                         <>
                           <Button size="sm" variant="ghost" aria-label={`Edit ${f.subject}`}
@@ -246,7 +250,7 @@ function MemoryPanel() {
                       ) : null}
                     </span>
                   </div>
-                  {f.body ? <p className="text-foreground/90" data-figure-exempt>{f.body}</p> : null}
+                  {f.body ? <p className="text-foreground/90" data-figure-exempt><InlineCode text={f.body} /></p> : null}
                   <div className="font-mono text-[10px] text-muted-foreground" data-figure-exempt>
                     {f.created ? `created ${f.created}` : null}{f.supersedes ? ` · replaces ${f.supersedes}` : null}
                     {team ? " · synced by merge-team; edit at its source" : null}
@@ -277,8 +281,8 @@ export function Knowledge() {
 
       <div className="flex gap-2 border-b border-border text-xs">
         {([
-          ["memory", "Bounded Memory", memory.data?.active ?? memory.data?.facts?.length ?? 0],
-          ["flywheel", "Flywheel Experiences", exp.data?.experiences?.length ?? 0],
+          ["memory", "Facts", memory.data?.active ?? memory.data?.facts?.length ?? 0],
+          ["flywheel", "Experiences", exp.data?.experiences?.length ?? 0],
         ] as const).map(([t, label, count]) => (
           <button key={t} type="button" onClick={() => setTab(t)}
             className={cn("border-b-2 pb-2.5 font-medium transition-colors",
@@ -302,11 +306,12 @@ export function Knowledge() {
             ) : (
               (exp.data?.experiences ?? []).map((e) => (
                 <div key={e.exp_id} className="space-y-1 p-3.5 hover:bg-muted/60">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-foreground" data-figure-exempt>{e.title}</span>
-                    <Badge tone="success">{e.tier || "trusted"}</Badge>
+                  <div className="flex items-start justify-between gap-3">
+                    {/* The title is the task's first line cut short: show the task once, clamped. */}
+                    <span className="line-clamp-2 font-medium text-foreground" title={e.task || e.title} data-figure-exempt>{e.task && e.task.startsWith((e.title || "").trim()) ? e.task : e.title}</span>
+                    <Badge tone={(e.tier || "trusted") === "trusted" ? "success" : "neutral"} className="shrink-0">{e.tier || "trusted"}</Badge>
                   </div>
-                  {e.task && <p className="text-muted-foreground" data-figure-exempt>{e.task}</p>}
+                  {e.task && !e.task.startsWith((e.title || "").trim()) ? <p className="line-clamp-2 text-muted-foreground" data-figure-exempt>{e.task}</p> : null}
                   <div className="flex items-center gap-3 pt-1 font-mono text-[10px] text-muted-foreground">
                     <span>Uses: <Num p="measured">{e.uses ?? 0}</Num></span>
                     <span>Successes: <Num p="measured">{e.successes ?? 0}</Num></span>

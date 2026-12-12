@@ -39,6 +39,23 @@ class ToolCategoryTest(unittest.TestCase):
         self.assertEqual(traces.tool_category("Read", "f"), ("read", None))
 
 
+class CursorStoreToolTest(unittest.TestCase):
+    """Cursor's local store names and versions tools differently from the hooks."""
+
+    def test_store_names_map_to_the_hook_categories(self):
+        self.assertEqual(traces.tool_category("read_file_v2", "{}"), ("read", None))
+        self.assertEqual(traces.tool_category("ripgrep_raw_search", ""), ("search", None))
+        self.assertEqual(traces.tool_category("glob_file_search", ""), ("search", None))
+        self.assertEqual(traces.tool_category("edit_file_v2", ""), ("edit", None))
+
+    def test_store_shell_classifies_the_json_command(self):
+        self.assertEqual(traces.tool_category("run_terminal_command_v2", '{"command":"rg -n foo"}'), ("search", None))
+        self.assertEqual(traces.tool_category("run_terminal_command_v2",
+                                              '{"command":"python3 .agent-spec/bin/graphify-cli.py context --task x"}'),
+                         ("graph", "graphify context"))
+        self.assertEqual(traces.tool_category("run_terminal_command_v2", '{"command":"git log"}'), ("shell", None))
+
+
 class ImpactTest(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()
@@ -85,6 +102,23 @@ class ImpactTest(unittest.TestCase):
         self.assertEqual(out["tokens"]["context_in"], 0)
         self.assertTrue(next(r for r in out["rules"] if r["rule"].startswith("No whole-file"))["pass"])
 
+    def test_store_read_arguments_decide_ranged_or_whole(self):
+        c = os.path.join(self.root, "c.py")
+        spans = [span("r1", "tool", "read_file_v2", target=json.dumps({"targetFile": c, "offset": 10, "limit": 40})),
+                 span("r2", "tool", "read_file_v2", target=json.dumps({"targetFile": c, "charsLimit": 1000000})),
+                 span("g", "tool", "ripgrep_raw_search", target="{}")]
+        out = impact.for_request(self.root, None, {"trace_id": "t", "session_id": "c", "source": "cursor_store"}, spans)
+        self.assertEqual((out["tools"]["read_ranged"], out["tools"]["read_whole"], out["tools"]["search"]), (1, 1, 1))
+        self.assertFalse(out["sizes_recorded"])
+        rules = {r["rule"]: r for r in out["rules"]}
+        self.assertFalse(rules["No whole-file reads in the main context"]["pass"])
+        self.assertFalse(rules["Query the graph before searching"]["pass"])
+        self.assertIsNone(rules["Tool output capped"]["pass"])   # the store keeps no read/search sizes
+
+    def test_hook_requests_record_sizes(self):
+        out = impact.for_request(self.root, None, {"trace_id": "t", "session_id": "c", "source": "hook"}, self.spans())
+        self.assertTrue(out["sizes_recorded"])
+
     def test_graph_rule_does_not_apply_without_a_search(self):
         spans = [span("e", "edit", "Write", target="a.py")]
         out = impact.for_request(self.root, None, {"trace_id": "t", "session_id": "c"}, spans)
@@ -113,6 +147,47 @@ class ImpactTest(unittest.TestCase):
         rules = {r["rule"]: r["pass"] for r in out["rules"]}
         self.assertTrue(rules["Query the graph before searching"])
         self.assertFalse(rules["No whole-file reads in the main context"])
+
+    def test_harness_breakdown_splits_agent_spec_other_and_cursor_builtins(self):
+        from unittest import mock
+
+        os.makedirs(os.path.join(self.root, ".cursor", "rules"))
+        os.makedirs(os.path.join(self.root, ".cursor", "agents"))
+        os.makedirs(os.path.join(self.root, ".cursor", "skills", "agent-spec-test"))
+        os.makedirs(os.path.join(self.root, ".cursor", "skills", "other-skill"))
+        with open(os.path.join(self.root, ".cursor", "rules", "agent-spec.mdc"), "w") as fh:
+            fh.write("---\nalwaysApply: true\n---\n" + ("r" * 400))
+        with open(os.path.join(self.root, ".cursor", "rules", "team-rule.mdc"), "w") as fh:
+            fh.write("---\nalwaysApply: true\n---\n" + ("t" * 200))
+        with open(os.path.join(self.root, ".cursor", "skills", "agent-spec-test", "SKILL.md"), "w") as fh:
+            fh.write("---\ndescription: " + ("s" * 200) + "\n---\n" + ("b" * 800))
+        with open(os.path.join(self.root, ".cursor", "skills", "other-skill", "SKILL.md"), "w") as fh:
+            fh.write("---\ndescription: " + ("o" * 400) + "\n---\nbody")
+        with open(os.path.join(self.root, ".cursor", "agents", "agent-spec-search.md"), "w") as fh:
+            fh.write("a" * 400)
+        with open(os.path.join(self.root, ".cursor", "agents", "custom-agent.md"), "w") as fh:
+            fh.write("c" * 200)
+
+        with mock.patch.dict(os.environ, {"HOME": self.root}):
+            out = impact.for_request(
+                self.root,
+                None,
+                {"trace_id": "t", "session_id": "c", "skills": ["agent-spec-test"]},
+                [],
+                context={"budget": {"breakdown": {"rules": 4313, "skills": 3957, "subagents": 1347}}},
+            )
+        bd = out["harness"]["breakdown"]
+        self.assertIsNotNone(bd)
+        self.assertEqual(out["harness"]["total"], 9617)
+        self.assertEqual(bd["agent_spec_total"] + bd["other_total"] + bd["cursor_total"], 9617)
+        self.assertGreater(bd["agent_spec_total"], 0)
+        self.assertGreater(bd["other_total"], 0)
+        self.assertGreater(bd["cursor_total"], 0)
+        self.assertEqual(bd["categories"]["skills"]["agent_spec_count"], 1)
+        self.assertEqual(bd["categories"]["skills"]["other_count"], 1)
+        self.assertGreater(bd["categories"]["skills"]["invoked_body"], 0)
+        self.assertEqual(bd["categories"]["subagents"]["agent_spec_count"], 1)
+        self.assertEqual(bd["categories"]["subagents"]["other_count"], 1)
 
 
 class IngestOrderTest(unittest.TestCase):

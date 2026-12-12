@@ -364,7 +364,73 @@ export const V2_ROUTES: Record<string, unknown> = {
    "edges": 108,
    "age_s": 0,
    "ts": "2026-11-13T08:36:54.000Z"
-  }
+  },
+  "built": true,
+  "state": "current",
+  "stack": "Python + TypeScript",
+  "services": { "bin": "agent-spec-cli", "ui-src": "dashboard-ui" },
+  "layer_violations": [],
+  "topics": { "graph.refresh": { "producers": ["hooks/cursor-event.py"], "consumers": ["hooks/cursor-session-end.py"] } },
+  "external": [["os", 78], ["sys", 78], ["json", 69]],
+  "cycles": [],
+  "orphans": ["bin/agent-spec-backlog.py"],
+  "orphan_count": 1,
+  "symbols_count": 1020,
+  "calls_count": 412,
+  "unresolved_count": 0,
+  "endpoints": [{ "route": "GET /api/graph", "file": "bin/aspec_platform/serve.py", "service": "agent-spec-cli" }],
+  "pipeline": {
+   "state": "current",
+   "built": true,
+   "finished": "2026-11-13T08:36:54",
+   "age_s": 0,
+   "duration_ms": 140,
+   "reparsed": 2,
+   "cached_hits": 107,
+   "cache_entries": 109,
+   "cache_bytes": 12400,
+   "graph_bytes": 68400,
+   "head": { "sha": "abc1234", "branch": "main" },
+   "graph_git": { "head_sha": "abc1234", "branch": "main" },
+   "error": null,
+   "last_failure": null,
+   "parser_breakdown": { "ast_files": 96, "regex_files": 44, "other_files": 0 },
+   "internal_resolution_pct": 81.2,
+   "security_note": "Structural index only: file paths, imports, signatures, routes and edges. Zero source code blobs stored.",
+   "stages": [
+    { "id": "walk", "title": "Walk & Scope", "detail": "Scans 22 extensions while pruning .gitignore & build artifacts.", "metric_label": "Files indexed", "metric_value": 109 },
+    { "id": "parse", "title": "Incremental Parse", "detail": "ast.parse for Python + regex for Java/Kotlin/TS/JS.", "metric_label": "Reparsed last run", "metric_value": 2 },
+    { "id": "wire", "title": "Resolve & Wire", "detail": "Resolves imports, HTTP endpoints & message topics.", "metric_label": "Internal edges", "metric_value": 203 },
+    { "id": "checks", "title": "Calls & Architecture", "detail": "Symbol calls, DFS cycles & layer checks.", "metric_label": "Symbols mapped", "metric_value": 1020 },
+    { "id": "hooks", "title": "Hooks & Refresh", "detail": "Git hooks + Cursor stop dirty refresh.", "metric_label": "Last build", "metric_value": "140 ms" }
+   ]
+  },
+  "roi": { "estimate": true, "graph_queries": 14, "whole_file_reads": 6, "whole_file_bytes": 42000, "saved_tokens": 9800, "saved_usd": 0.03 }
+ },
+ "/api/graph/search": {
+  "query": "backlog",
+  "kind": "all",
+  "mode": "find",
+  "hits": [
+   { "kind": "file", "id": "bin/agent-spec-backlog.py", "label": "agent-spec-backlog.py", "sublabel": "bin/agent-spec-backlog.py", "file": "bin/agent-spec-backlog.py", "lang": "python", "layer": "unknown", "in_degree": 0, "score": 80 },
+   { "kind": "symbol", "id": "bin/agent-spec-backlog.py::load_backlog", "label": "load_backlog", "sublabel": "bin/agent-spec-backlog.py:12", "file": "bin/agent-spec-backlog.py", "line": 12, "sym_kind": "function", "score": 60 }
+  ],
+  "counts_by_kind": { "file": 1, "symbol": 1, "endpoint": 0, "topic": 0 },
+  "truncated": false
+ },
+ "/api/graph/node": {
+  "node": { "id": "bin/agent-spec-backlog.py", "type": "file", "lang": "python", "layer": "unknown", "service": null, "endpoints": [], "routes": [], "http_calls": [], "produces": [], "consumes": [], "bytes": 7066 },
+  "imports": ["bin/aspec_platform/common.py"],
+  "direct_dependents": ["bin/agent-spec-digest.py"],
+  "blast_files": ["bin/agent-spec-digest.py"],
+  "transitive_count": 1,
+  "integration": [],
+  "ambiguous": [],
+  "symbols": [
+   { "id": "bin/agent-spec-backlog.py::load_backlog", "name": "load_backlog", "kind": "function", "line": 12, "callees": [], "callers": [] }
+  ],
+  "cli_command": "python3 ./.agent-spec/bin/graphify-cli.py query --file \"bin/agent-spec-backlog.py\" --depth 3",
+  "token_proof": { "target_bytes": 7066, "blast_raw_bytes": 24845, "files_in_scope": 2, "graphify_bytes": 220, "naive_tokens_est": 6211, "graphify_tokens_est": 55, "reduction_pct": 99.1 }
  },
  "/api/skills": {
   "skills": [
@@ -582,6 +648,76 @@ export const V2_ROUTES: Record<string, unknown> = {
    "raw_code": {"active": true, "since_request": 1, "requests_on": 1, "requests": 1, "kept_out_while_on": 9000}
   }
  },
+ "/api/sessions/conv-1/context": {
+  "session_id": "conv-1",
+  "header": {
+   "session_id": "conv-1",
+   "title": "why does login fail",
+   "repository": "app",
+   "workspace": "/p",
+   "model": "claude-4.5-sonnet",
+   "context_limit": 200000,
+   "tokens_used": 95000,
+   "percent_full": 47.5,
+   "fixed_tokens": 11000,
+   "is_subagent": false,
+   "verdict": "reset",
+   "verdict_note": null,
+   "breakeven_calls": 2,
+   "saving_per_call": 8400,
+   "source_label": "Cursor store (tree v2)"
+  },
+  "budget": {
+   "used": 95000, "floor": 11000, "limit": 200000, "percent": 47.5, "growth": 8.6,
+   "carried_tokens": 84000, "carry_per_call": 9500, "reset_once": 13750,
+   "saving_per_call": 8400, "breakeven_calls": 2, "reset_threshold_calls": 4,
+   "verdict": "reset", "floor_source": "this chat's fixed categories",
+   "breakdown": { "system_prompt": 1000, "tools": 3000, "rules": 4000, "skills": 1500, "mcp": 800, "subagents": 700, "summarized_conversation": 0, "conversation": 84000 },
+   "weights": { "read": 0.1, "write": 1.25 }, "provenance": "measured"
+  },
+  "categories": [
+   { "id": "system_prompt", "label": "System prompt", "description": "Core harness instructions", "fixed": true, "tokens": 1000, "chars": 4000, "pct_of_used": 1.1, "pct_of_window": 0.5, "provenance": "estimated", "estimator": "cursor_tree", "count": 1, "bloat": [], "children": [] },
+   { "id": "tools", "label": "Tool definitions", "description": "Built-in tool schemas", "fixed": true, "tokens": 3000, "chars": 12000, "pct_of_used": 3.2, "pct_of_window": 1.5, "provenance": "estimated", "estimator": "cursor_tree", "count": 1, "bloat": [], "children": [{ "id": "tool:Read", "kind": "tool_definition", "label": "Read", "tokens": 1200, "chars": 4800, "bloat": [], "children": [] }] },
+   { "id": "rules", "label": "Rules", "description": "Always-applied project and user rules", "fixed": true, "tokens": 4000, "chars": 16000, "pct_of_used": 4.2, "pct_of_window": 2.0, "provenance": "estimated", "estimator": "cursor_tree", "count": 1, "bloat": ["heavy_rule"], "children": [{ "id": "rule:0", "kind": "rule", "label": "agent-spec.mdc", "tokens": 4000, "chars": 16000, "bloat": ["heavy_rule"], "children": [] }] },
+   { "id": "skills", "label": "Skills", "description": "Loaded skill definitions", "fixed": true, "tokens": 1500, "chars": 6000, "pct_of_used": 1.6, "pct_of_window": 0.8, "provenance": "estimated", "estimator": "cursor_tree", "count": 1, "bloat": [], "children": [] },
+   { "id": "mcp", "label": "MCP & dynamic tools", "description": "MCP server tools", "fixed": true, "tokens": 800, "chars": 3200, "pct_of_used": 0.8, "pct_of_window": 0.4, "provenance": "estimated", "estimator": "cursor_tree", "count": 1, "bloat": [], "children": [] },
+   { "id": "subagents", "label": "Subagent definitions", "description": "Configured subagent definitions", "fixed": true, "tokens": 700, "chars": 2800, "pct_of_used": 0.7, "pct_of_window": 0.4, "provenance": "estimated", "estimator": "cursor_tree", "count": 1, "bloat": [], "children": [] },
+   { "id": "summarized_conversation", "label": "Summarized conversation", "description": "Compacted prior history", "fixed": false, "tokens": 0, "chars": 0, "pct_of_used": 0.0, "pct_of_window": 0.0, "provenance": "estimated", "estimator": "cursor_tree", "count": 0, "bloat": [], "children": [] },
+   {
+    "id": "conversation", "label": "Conversation", "description": "Turns, responses, and tool calls/results", "fixed": false, "tokens": 84000, "chars": 336000, "pct_of_used": 88.4, "pct_of_window": 42.0, "provenance": "estimated", "estimator": "chars_div_4", "count": 2, "bloat": ["heavy_turn", "whole_file_read"],
+    "children": [
+     {
+      "id": "turn:1", "turn": 1, "kind": "turn", "label": "Turn 1", "preview": "why does login fail", "tokens": 22000, "chars": 88000,
+      "prompt_tokens": 100, "assistant_tokens": 900, "tool_call_tokens": 200, "tool_result_tokens": 20800, "item_count": 2, "bloat": ["heavy_turn", "whole_file_read"],
+      "diagnosis": {
+       "top_offenders": [{ "label": "Read Tool", "kind": "tool_call_pair", "tokens": 21000 }],
+       "result_share_pct": 94.5, "resend_multiplier": 2, "bloat_flags": ["heavy_turn", "whole_file_read"],
+       "recommendations": ["Use graphify-cli.py or ranged reads instead of whole-file Read calls."],
+       "debug_prompt": "Analyze Turn 1 tool output bloat."
+      },
+      "children": [
+       { "id": "turn:1:u", "kind": "user_message", "label": "why does login fail", "tokens": 100, "chars": 400, "bloat": [] },
+       {
+        "id": "turn:1:tool:0", "kind": "tool_call_pair", "label": "Read Tool", "tool_name": "Read", "tokens": 21000, "chars": 84000, "bloat": ["whole_file_read"],
+        "children": [
+         { "id": "turn:1:tool:0:call", "kind": "tool_call", "label": "Call: login.py", "tokens": 200, "chars": 800, "bloat": [] },
+         { "id": "turn:1:tool:0:res", "kind": "tool_result", "label": "Result: 84KB output", "tokens": 20800, "chars": 83200, "bloat": ["heavy_tool_result"] }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "turns_chart": [
+   { "turn": 1, "label": "T1", "title": "Turn 1", "prompt_tokens": 100, "assistant_tokens": 900, "tool_call_tokens": 200, "tool_result_tokens": 20800, "total_tokens": 22000, "cumulative_tokens": 33000, "item_count": 2, "has_bloat": true, "provenance": "estimated", "estimator": "chars_div_4" }
+  ],
+  "billed": { "requests": 1, "input_total": 10200, "output_total": 5200, "cache_read_share": 0.1, "points": [10200] },
+  "total_nodes": 15,
+  "truncated": false,
+  "turns_estimator": "chars_div_4",
+  "provenance": "estimated"
+ },
  "/api/compare": {
   "a": {"session_id": "conv-1", "provenance": "measured", "requests": 2, "tool_calls": 3, "tool_failures": 1,
         "files_edited": 1, "requests_with_edits": 1, "verified_requests": 1, "guard_blocks": 0, "subagents": 1,
@@ -595,5 +731,40 @@ export const V2_ROUTES: Record<string, unknown> = {
   "delta": {"requests": 1, "tool_calls": 2, "tool_failures": 1, "files_edited": 1, "verified_requests": 1,
             "guard_blocks": 0, "subagents": 1, "compactions": 0, "rework_files": 0},
   "text": null
+ },
+ "/api/today": {
+  "project": {"name": "agent-spec", "branch": "main", "sha": "abc1234", "graph": "fresh"},
+  "attention": [],
+  "counts": {"blocked": 0, "broken": 0, "improve": 1},
+  "value": {
+   "requests": 3, "requests_7d": 3, "chats": 1, "kept_out": 8400, "resend_avoided": 16800,
+   "by_lever": {"graph": 5000, "ranged": 3400},
+   "labels": {"graph": "Graph queries", "ranged": "Ranged reads"},
+   "guard_blocks": 1, "tool_calls": 5, "subagents": 1, "facts": 4, "facts_injected": 2,
+   "automation_runs": 2, "automations_on": 3, "automations_total": 4,
+   "autopilot": [{"ts": "2026-11-21T10:00:00Z", "id": "graph", "label": "Graph refresh", "status": "ok", "reason": "clean", "ms": 42, "times": 2}]
+  },
+  "pulse": [{"day": "2026-11-21", "requests": 3, "tools": 5, "errors": 0, "guard": 1, "local": 1}],
+  "recent": [{"trace_id": "t-1", "session_id": "conv-1", "prompt": "fix bug", "status": "completed", "start": "2026-11-21T10:00:00Z",
+              "duration_ms": 1200, "skills": ["agent-spec-implement"], "tools": 3, "errors": 0, "guard": 1, "subagents": 1, "model": "claude", "origin": "ide"}],
+  "skills": [{"skill": "agent-spec-implement", "uses": 2, "last": "2026-11-21T10:00:00Z"}],
+  "errors": []
+ },
+ "/api/showcase": {
+  "requests": 3,
+  "tokens": {"avoided": 8400, "plain_cursor": 18400, "context_in": 10000, "reduction_pct": 45.7,
+             "billed_in": 9000, "billed_out": 400, "cache_read": 6000, "cache_share_pct": 66.7},
+  "efficiency": {"tools_per_request": 2.5, "graph_first_pct": 80, "ranged_read_pct": 100, "graph_queries": 3,
+                 "subagents": 1, "guard_blocks": 1, "median_ms": 1200, "p90_ms": 2400},
+  "accuracy": {"completed_pct": 100, "tool_error_pct": 0, "rules_pass_pct": 100, "rules_checked": 3,
+               "review_score_avg": 4.2, "reviews": 1},
+  "rag": {"index": {"ready": true, "mode": "keyword", "embedder": null, "by_kind": {"code": {"sources": 10, "chunks": 40}}},
+          "eval": {"ok": true, "ts": "2026-11-21T10:00:00Z", "k": 5, "cases": 10, "embedder": null, "made_by": ["author"],
+                   "modes": {"keyword": {"hit1": 0.7, "hitk": 0.9, "mrr": 0.812}}, "examples": []},
+          "history": [], "fusion": null},
+  "bench": null,
+  "by_model": [{"model": "claude", "requests": 3, "tokens_in": 9000, "tokens_out": 400, "avoided": 8400, "tools_per_request": 2.5, "median_ms": 1200, "local": false}],
+  "prompts": [{"trace_id": "t-1", "prompt": "fix bug", "model": "claude", "status": "completed", "start": "2026-11-21T10:00:00Z",
+               "duration_ms": 1200, "tools": 3, "tokens_in": 9000, "tokens_out": 400, "avoided": 8400, "guard": 1, "errors": 0}]
  }
 };

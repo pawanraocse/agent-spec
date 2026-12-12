@@ -6,6 +6,7 @@ import { Num, Stat } from "../components/Num";
 import { Badge } from "../components/ui/badge";
 import { Card, CardHeader, Empty } from "../components/ui/card";
 import { relTime } from "../lib/utils";
+import { PageSkeleton } from "../components/ui/skeleton";
 
 type Item = {
   kind: "fact" | "skill" | "experience"; id: string; title: string; body: string | null; evidence?: string | null;
@@ -32,7 +33,7 @@ export function Proposals() {
     onSuccess: (data) => { if (data.proposals) qc.setQueryData(["proposals"], data.proposals); },
   });
   const d = q.data;
-  if (!d) return <p className="p-6 text-xs text-muted-foreground">{q.isError ? "Could not load proposals." : "Loading…"}</p>;
+  if (!d) return q.isError ? <p className="p-6 text-xs text-danger">Could not load proposals.</p> : <PageSkeleton label="Loading proposals" />;
   return (
     <div className="space-y-5 p-6">
       <div className="grid gap-3 sm:grid-cols-3">

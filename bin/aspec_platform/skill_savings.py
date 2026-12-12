@@ -96,6 +96,7 @@ def for_session(project: str, conn, traces: list, spans_by_trace: dict) -> dict:
     # Every saving with its position in the chat, so later calls can be counted after it.
     events = []           # (request index, lever, bytes, calls left in that request after it)
     calls_per_request = []
+    unsized = {"ranged_reads": 0, "writes": 0}
     for i, t in enumerate(traces):
         spans = spans_by_trace.get(t["trace_id"], [])
         rows = impact.tool_rows(project, spans)
@@ -110,6 +111,8 @@ def for_session(project: str, conn, traces: list, spans_by_trace: dict) -> dict:
                 events.append((i, "graph", r["avoided"], left))
             elif r["category"] == "read" and r["avoided"]:
                 events.append((i, "ranged_reads", r["avoided"], left))
+            elif r["category"] == "read" and r["bytes"] is None:
+                unsized["ranged_reads"] += 1
         start = {s["span_id"]: s.get("start") or "" for s in spans}
         kept_by_sub = defaultdict(int)
         for r in rows:
@@ -125,7 +128,10 @@ def for_session(project: str, conn, traces: list, spans_by_trace: dict) -> dict:
         ids = [r["span_id"] for r in main]
         for s in spans:
             if s.get("kind") == "edit":
-                b = _edit_avoided(project, s.get("attributes") or {})
+                a = s.get("attributes") or {}
+                if not (a.get("chars_added") or a.get("chars_removed")):
+                    unsized["writes"] += 1
+                b = _edit_avoided(project, a)
                 if b:
                     pos = ids.index(s["span_id"]) if s["span_id"] in ids else len(ids) - 1
                     events.append((i, "writes", b, max(0, len(ids) - pos - 1)))
@@ -151,6 +157,7 @@ def for_session(project: str, conn, traces: list, spans_by_trace: dict) -> dict:
             cost_resend += tok * (later_calls[i] + calls_per_request[i])
     mode_on = [i for i, m in enumerate(modes) if m]
     kept_on = sum(sum(per_request[i].values()) for i in mode_on)
+    active_skills = sorted({name for t in traces for name in (t.get("skills") or []) if name in RAW_CODE})
     return {
         "kept_out": kept_out,
         "resend_avoided": resend,
@@ -162,8 +169,11 @@ def for_session(project: str, conn, traces: list, spans_by_trace: dict) -> dict:
         # can price the skill but cannot measure what it saved.
         "sizes_recorded": any(t.get("source") == "hook" for t in traces),
         "by_lever": by_lever,
+        # Calls the lever could not price because the source kept no size (Cursor's store).
+        "unsized": unsized,
         "raw_code": {"active": bool(mode_on), "since_request": (mode_on[0] + 1) if mode_on else None,
-                     "requests_on": len(mode_on), "requests": len(traces), "kept_out_while_on": kept_on},
+                     "requests_on": len(mode_on), "requests": len(traces), "kept_out_while_on": kept_on,
+                     "skills": active_skills},
         "requests": [{"trace_id": t["trace_id"], "raw_code": modes[i], "kept_out": sum(per_request[i].values()),
                       "by_lever": dict(per_request[i]), "later_calls": later_calls[i], "tools": calls_per_request[i],
                       "comparable": t.get("source") == "hook" and t.get("origin") != "local" and calls_per_request[i] > 0}
@@ -179,9 +189,13 @@ def overview(project: str, conn, traces: list, spans: list, limit: int = 12) -> 
         by_trace[s["trace_id"]].append(s)
     chats = defaultdict(list)
     for t in traces:
+        # Same population as Today and Impact: scripted CLI probes and demo seeds are not usage.
+        if t.get("origin") == "cli" or t.get("status") == "demo_seed":
+            continue
         if t.get("session_id"):
             chats[t["session_id"]].append(t)
     rows, totals = [], {k: 0 for k in LEVERS}
+    unsized = {"ranged_reads": 0, "writes": 0}
     resend = cost = cost_resend = 0
     # The skill's price belongs only to the chats that loaded it: always-on rules cost nothing extra.
     skill = {"chats": 0, "kept_out": 0, "resend_avoided": 0, "cost_resend": 0, "unmeasured": 0}
@@ -190,6 +204,8 @@ def overview(project: str, conn, traces: list, spans: list, limit: int = 12) -> 
         sv = for_session(project, conn, ts, by_trace)
         for k in LEVERS:
             totals[k] += sv["by_lever"][k]
+        for k in unsized:
+            unsized[k] += sv["unsized"][k]
         resend += sv["resend_avoided"]
         cost += sv["skill_cost"]["tokens"]
         cost_resend += sv["skill_cost"]["resend"]
@@ -218,7 +234,7 @@ def overview(project: str, conn, traces: list, spans: list, limit: int = 12) -> 
     on, off = groups["raw_code"]["per_request"], groups["plain"]["per_request"]
     rows.sort(key=lambda r: -r["kept_out"])
     return {
-        "kept_out": sum(totals.values()), "resend_avoided": resend, "by_lever": totals,
+        "kept_out": sum(totals.values()), "resend_avoided": resend, "by_lever": totals, "unsized": unsized,
         "skill_cost": {"tokens": cost, "resend": cost_resend},
         "net_kept_out": sum(totals.values()) - cost, "net_resend_avoided": resend - cost_resend,
         "skill_chats": dict(skill, net=skill["resend_avoided"] - skill["cost_resend"]),

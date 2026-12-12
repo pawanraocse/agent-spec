@@ -1,12 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { Copy } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { apiGet } from "../api/client";
 import { Num, Prov, Stat } from "../components/Num";
 import { Badge } from "../components/ui/badge";
-import { Button } from "../components/ui/button";
 import { Card, CardHeader, Empty } from "../components/ui/card";
-import { copyText } from "../lib/utils";
+import { CopyButton } from "../components/CopyButton";
 
 type Rec = {
   id: string; kind: string; subject: string; created: string; addresses: string[];
@@ -35,7 +33,7 @@ export function Learning() {
       </div>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="Memory facts" value={d?.facts_total ?? "—"} p="measured" />
-        <Stat label="Linked to a finding" value={d ? d.recurrence.length : "—"} p="measured" hint="facts with addresses:" />
+        <Stat label="Linked to a finding" value={d ? d.recurrence.length : "—"} p="measured" hint={<>facts with an <code>addresses:</code> line</>} />
         <Stat label="Reviewed sessions" value={d?.reviewed_sessions ?? "—"} p="measured" />
         <Stat label="Facts improving" value={d ? d.recurrence.filter((r) => r.verdict === "fewer").length : "—"} p="measured" hint="rate after < rate before" />
       </div>
@@ -45,7 +43,7 @@ export function Learning() {
           <Empty
             title={d && d.facts_total ? "No fact is linked to a finding class yet" : "No facts yet"}
             hint={<>A fact joins this chart when it names the review category it prevents (<code>addresses:</code>). The model chooses the category; the dashboard only counts. <Num p="measured">{d?.unlinked ?? 0}</Num> facts are unlinked.</>}
-            action={<Button size="sm" variant="outline" onClick={() => copyText(LINK_PROMPT)}><Copy size={12} />Copy linking prompt</Button>}
+            action={<CopyButton variant="outline" text={LINK_PROMPT}>Copy linking prompt</CopyButton>}
           />
         ) : (
           <div className="p-4">

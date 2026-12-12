@@ -4,7 +4,8 @@ import { apiGet, apiPost } from "../api/client";
 import { Num, Stat } from "../components/Num";
 import { Badge } from "../components/ui/badge";
 import { Card, CardHeader, Empty } from "../components/ui/card";
-import { cn, relTime } from "../lib/utils";
+import { cn, relTime, pl } from "../lib/utils";
+import { PageSkeleton } from "../components/ui/skeleton";
 
 type Run = { ts: string; name: string; status: string; reason?: string; duration_ms?: number; session?: string; source?: string };
 type Automation = {
@@ -26,7 +27,7 @@ function Switch({ on, disabled, label, onChange }: { on: boolean; disabled?: boo
     <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)}
       className={cn("relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50",
         on ? "bg-primary" : "bg-muted ring-1 ring-border")}>
-      <span className={cn("absolute top-0.5 h-4 w-4 rounded-full bg-background shadow transition-transform", on ? "translate-x-4" : "translate-x-0.5")} />
+      <span className={cn("absolute left-0 top-0.5 h-4 w-4 rounded-full bg-background shadow transition-transform", on ? "translate-x-4" : "translate-x-0.5")} />
     </button>
   );
 }
@@ -41,7 +42,7 @@ export function Automations() {
     onSuccess: (data) => { if (!data.error) qc.setQueryData(["automations"], data); },
   });
   const d = q.data;
-  if (!d) return <p className="p-6 text-xs text-muted-foreground">{q.isError ? "Could not load automations." : "Loading…"}</p>;
+  if (!d) return q.isError ? <p className="p-6 text-xs text-danger">Could not load automations.</p> : <PageSkeleton label="Loading automations" />;
   const t = d.totals;
   return (
     <div className="space-y-5 p-6">
@@ -66,7 +67,7 @@ export function Automations() {
                 </div>
                 <p className="mt-0.5 text-xs text-muted-foreground">When: {a.trigger}. Replaces {a.replaces}.</p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  <Num p="measured">{a.runs}</Num> runs · <Num p="measured">{a.succeeded}</Num> ok · <Num p="measured">{a.failed}</Num> failed{a.unknown ? <> · <span title="Launched in the background by an older hook that did not record how the run ended"><Num p="measured">{a.unknown}</Num> outcome not recorded</span></> : null}
+                  <Num p="measured">{a.runs}</Num> {pl(a.runs, "run")} · <Num p="measured">{a.succeeded}</Num> ok · <Num p="measured">{a.failed}</Num> failed{a.unknown ? <> · <span title="Launched in the background by an older hook that did not record how the run ended"><Num p="measured">{a.unknown}</Num> outcome not recorded</span></> : null}
                   {a.duration_ms_total != null ? <> · <Num p="measured">{a.duration_ms_total}</Num> ms total</> : null}
                   {a.last ? <> · last <time dateTime={a.last.ts}>{relTime(a.last.ts)}</time></> : null}
                 </p>

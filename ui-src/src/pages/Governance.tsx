@@ -1,9 +1,8 @@
 import { Card } from "../components/ui/card";
-import { Num } from "../components/Num";
+import { Num, Stat } from "../components/Num";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { apiGet } from "../api/client";
-import { Metric } from "../components/Metric";
 import {
   CheckCircle2,
 } from "lucide-react";
@@ -64,17 +63,19 @@ export function Governance() {
     }
   }, [searchParams]);
 
+  const [loadErrors, setLoadErrors] = useState<string[]>([]);
   useEffect(() => {
-    apiGet<any>("/api/gates").then(setGatesData).catch(console.error);
+    const fail = (what: string) => () => setLoadErrors((e) => [...e, what]);
+    apiGet<any>("/api/gates").then(setGatesData).catch(fail("SDLC gates"));
     apiGet<{ gaps: GapItem[] }>("/api/gaps?limit=100")
       .then((res) => setGapsData(res.gaps || []))
-      .catch(console.error);
+      .catch(fail("harness gaps"));
     apiGet<{ ok: boolean; checks: DoctorCheck[] }>("/api/health/doctor")
       .then(setDoctorData)
-      .catch(console.error);
+      .catch(fail("doctor checks"));
     apiGet<{ tasks: TaskRow[] }>("/api/tasks")
       .then((res) => setTasksData(res.tasks || []))
-      .catch(console.error);
+      .catch(fail("backlog"));
     apiGet<any>("/api/status_bar")
       .then(setStatusBarData)
       .catch(() => {});
@@ -100,35 +101,41 @@ export function Governance() {
         </p>
       </div>
 
+      {loadErrors.length ? (
+        <p role="alert" className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
+          Could not load {loadErrors.join(", ")}; the rest is shown.
+        </p>
+      ) : null}
+
       {/* KPI Cards */}
       <div className={`grid gap-3 ${pipelineActive ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
         {pipelineActive ? (
-          <Metric
-            label="SDLC Gate Rail"
+          <Stat
+            label="SDLC gates passed"
             value={`${gatePassCount} / 9`}
-            provenance="measured"
+            p="measured"
           />
         ) : null}
-        <Metric
-          label="Open Gaps Caught"
+        <Stat
+          label="Gaps caught"
           value={gapsData.length}
-          provenance="measured"
+          p="measured"
         />
-        <Metric
-          label="Doctor Health"
-          value={docFailCount === 0 ? "Green" : `${docFailCount} FAIL`}
-          provenance="measured"
+        <Stat
+          label="Doctor"
+          value={!doctorData ? "—" : docFailCount === 0 ? "All OK" : `${docFailCount} failing`}
+          p="measured"
         />
-        <Metric
-          label="Snapshot Size"
+        <Stat
+          label="Session snapshot"
           value={
             statusBarData?.snapshot?.size_bytes
               ? `${Math.round(statusBarData.snapshot.size_bytes / 1024)} KB`
               : "—"
           }
-          provenance="measured"
-          formula={
-            statusBarData?.snapshot?.rotation_due ? "Rotation due (>40 KB)" : "Normal size"
+          p="measured"
+          hint={
+            <span data-figure-exempt>{statusBarData?.snapshot?.rotation_due ? "Rotation due (over 40 KB)" : "Under the 40 KB rotation limit"}</span>
           }
         />
       </div>
@@ -136,9 +143,9 @@ export function Governance() {
       {/* Tabs */}
       <div className="flex gap-2 border-b border-border text-xs">
         {[
-          ["health", "Doctor Health & Snapshot"],
-          ["gaps", "Caught by Harness", gapsData.length],
-          ["guards", "Guard Log & Quarantine"],
+          ["health", "Doctor"],
+          ["gaps", "Caught by the harness", gapsData.length],
+          ["guards", "Guard log"],
           ...(pipelineActive || tab === "gates" ? [["gates", "SDLC pipeline"]] : []),
           ["tasks", "Backlog", tasksData.length],
         ].map(([t, label, count]) => (
@@ -161,7 +168,7 @@ export function Governance() {
       {tab === "gates" && (
         <div className="space-y-6">
           <Card className="p-5 space-y-4">
-            <h3 className="text-sm font-semibold text-foreground">9-Gate SDLC Governance Rail</h3>
+            <h3 className="text-sm font-semibold text-foreground">SDLC gates</h3>
             <div className="grid gap-3 sm:grid-cols-3">
               {(gatesData?.gates || []).map((g) => (
                 <div
@@ -194,7 +201,7 @@ export function Governance() {
           {/* REQ Trace */}
           {(gatesData?.req_trace || []).length > 0 && (
             <Card className="p-5 space-y-2 text-xs">
-              <h4 className="font-semibold text-foreground">Requirements Traceability</h4>
+              <h4 className="font-semibold text-foreground">Requirements traceability</h4>
               <div className="divide-y divide-border rounded-lg border border-border bg-background font-mono text-[11px]">
                 {gatesData?.req_trace?.map((req, i) => (
                   <div key={i} className="p-2 text-foreground/85">
@@ -218,7 +225,7 @@ export function Governance() {
           <Card className="divide-y divide-border text-xs">
             {gapsData.length === 0 ? (
               <div className="p-6 text-center text-muted-foreground">
-                Zero rule gaps detected. Full compliance with harness standards.
+                Nothing caught yet. A row appears when a rule flags a request: a failed step or run, a blocked secret path, a token spike.
               </div>
             ) : (
               gapsData.map((gap, idx) => (
@@ -280,33 +287,13 @@ export function Governance() {
       {/* TAB 4: Doctor Health & Snapshot (CP-037) */}
       {tab === "health" && (
         <div className="space-y-4">
-          <Card className="p-4 text-xs space-y-2">
-            <h3 className="font-semibold text-foreground">Session Snapshot & Health Lines</h3>
-            <div className="grid gap-3 sm:grid-cols-2 pt-1">
-              <div className="p-3 rounded-lg border border-border bg-background">
-                <span className="text-muted-foreground block mb-1">SESSION-SNAPSHOT.md Size</span>
-                <span className="font-mono font-semibold text-foreground">
-                  {statusBarData?.snapshot?.size_bytes
-                    ? `${(statusBarData.snapshot.size_bytes / 1024).toFixed(1)} KB`
-                    : "0 KB"}
-                </span>
-                <span className="block mt-1 text-[11px] text-muted-foreground">
-                  {statusBarData?.snapshot?.rotation_due
-                    ? "⚠️ Snapshot is >40 KB; rotation due via /agent-spec-snapshot"
-                    : "✓ Healthy size, no rotation needed"}
-                </span>
-              </div>
-              <div className="p-3 rounded-lg border border-border bg-background">
-                <span className="text-muted-foreground block mb-1">Local / Team Facts Scope</span>
-                <span className="font-mono font-semibold text-foreground">Merged & Linted</span>
-                <span className="block mt-1 text-[11px] text-muted-foreground">
-                  Verified with team-fact boundary compliance
-                </span>
-              </div>
-            </div>
-          </Card>
-
+          {statusBarData?.snapshot?.rotation_due ? (
+            <Card className="border-warning/40 p-3 text-xs text-warning">
+              SESSION-SNAPSHOT.md is over 40 KB: run <code>/agent-spec-snapshot</code> to rotate the old sections out.
+            </Card>
+          ) : null}
           <Card className="divide-y divide-border text-xs">
+            {!doctorData ? <div className="p-4 text-muted-foreground">Running doctor checks…</div> : null}
             {(doctorData?.checks || []).map((chk) => (
               <div key={chk.id} className="p-3.5 space-y-1 hover:bg-muted/60">
                 <div className="flex items-center justify-between">
@@ -317,6 +304,8 @@ export function Governance() {
                         ? "bg-success/20 text-success"
                         : chk.status === "WARN"
                         ? "bg-warning/20 text-warning"
+                        : chk.status === "INFO"
+                        ? "bg-muted text-muted-foreground"
                         : "bg-danger/20 text-danger"
                     }`}
                   >
@@ -334,7 +323,9 @@ export function Governance() {
       {/* TAB 5: Backlog & Tasks */}
       {tab === "tasks" && (
         <Card className="divide-y divide-border text-xs">
-          {tasksData.map((t) => (
+          {tasksData.length === 0 ? (
+            <div className="p-6 text-center text-muted-foreground">No open tasks. Rows come from the project's todo plan.</div>
+          ) : tasksData.map((t) => (
             <div key={t.task_id} className="flex items-center justify-between p-3 hover:bg-muted/60">
               <div className="flex items-center gap-3">
                 <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">

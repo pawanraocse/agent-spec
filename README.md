@@ -3,7 +3,7 @@
 **Cursor-only** agent framework — disciplined engineering on real codebases,
 with measured context discipline instead of vibe-coding.
 
-Version **2.0.0** (see [`VERSION`](VERSION)). Forked from
+Version **2.1.0** (see [`VERSION`](VERSION)). Forked from
 [agent-spec](https://github.com/pawanraocse/agent-spec); Claude Code, Gemini, and
 Antigravity surfaces are not shipped here. Commands stay `/agent-spec-*`.
 

@@ -1,0 +1,60 @@
+{
+  "composerId": "conv-v2-golden",
+  "name": "Auth service refactor",
+  "createdAt": 1763892000000,
+  "lastUpdatedAt": 1763892600000,
+  "contextTokensUsed": 68400,
+  "contextTokenLimit": 200000,
+  "contextUsagePercent": 34.2,
+  "modelConfig": { "modelName": "claude-sonnet-4-5" },
+  "trackedGitRepos": [{ "repoPath": "file:///workspace/orders-api" }],
+  "subagentComposerIds": ["conv-sub-1"],
+  "promptTokenBreakdown": {
+    "totalUsedTokens": 68400,
+    "maxTokens": 200000,
+    "categories": [
+      { "id": "system_prompt", "label": "System prompt", "estimatedTokens": 994, "characterCount": 4131 },
+      { "id": "tools", "label": "Tool definitions", "estimatedTokens": 3200, "characterCount": 12800 },
+      { "id": "rules", "label": "Rules", "estimatedTokens": 5400, "characterCount": 21600 },
+      { "id": "skills", "label": "Skills", "estimatedTokens": 1200, "characterCount": 4800 },
+      { "id": "mcp", "label": "MCP & dynamic tools", "estimatedTokens": 900, "characterCount": 3600 },
+      { "id": "subagents", "label": "Subagent definitions", "estimatedTokens": 706, "characterCount": 2824 },
+      { "id": "summarized_conversation", "label": "Summarized conversation", "estimatedTokens": 4000, "characterCount": 16000 },
+      { "id": "conversation", "label": "Conversation", "estimatedTokens": 52000, "characterCount": 208000 }
+    ]
+  },
+  "promptContextUsageTree": {
+    "schemaVersion": 2,
+    "nodes": [
+      { "id": "category:system_prompt", "kind": "category", "label": "System prompt", "categoryId": "system_prompt", "estimatedTokens": 994, "characterCount": 4131 },
+      { "id": "category:tools", "kind": "category", "label": "Tool definitions", "categoryId": "tools", "estimatedTokens": 3200, "characterCount": 12800 },
+      { "id": "tool:0", "parentId": "category:tools", "kind": "tool_definition", "label": "Read", "categoryId": "tools", "estimatedTokens": 1800, "characterCount": 7200 },
+      { "id": "tool:1", "parentId": "category:tools", "kind": "tool_definition", "label": "Grep", "categoryId": "tools", "estimatedTokens": 1400, "characterCount": 5600 },
+      { "id": "category:rules", "kind": "category", "label": "Rules", "categoryId": "rules", "estimatedTokens": 5400, "characterCount": 21600 },
+      { "id": "rule:0", "parentId": "category:rules", "kind": "rule", "label": "/workspace/orders-api/.cursor/rules/agent-spec.mdc", "categoryId": "rules", "estimatedTokens": 3200, "characterCount": 12800 },
+      { "id": "rule:1", "parentId": "category:rules", "kind": "rule", "label": "/workspace/orders-api/.cursor/rules/style.mdc", "categoryId": "rules", "estimatedTokens": 2200, "characterCount": 8800 },
+      { "id": "category:skills", "kind": "category", "label": "Skills", "categoryId": "skills", "estimatedTokens": 1200, "characterCount": 4800 },
+      { "id": "skill:0", "parentId": "category:skills", "kind": "skill", "label": "/workspace/orders-api/.cursor/skills/review/SKILL.md", "categoryId": "skills", "estimatedTokens": 700, "characterCount": 2800 },
+      { "id": "skill:1", "parentId": "category:skills", "kind": "skill", "label": "/Users/dev/.cursor/skills/agent-spec-ask/SKILL.md", "categoryId": "skills", "estimatedTokens": 500, "characterCount": 2000 },
+      { "id": "category:mcp", "kind": "category", "label": "MCP", "categoryId": "mcp", "estimatedTokens": 900, "characterCount": 3600 },
+      { "id": "mcp:0", "parentId": "category:mcp", "kind": "mcp_file_system_server", "label": "plugin-atlassian-atlassian", "categoryId": "mcp", "estimatedTokens": 600, "characterCount": 2400 },
+      { "id": "mcp:1", "parentId": "category:mcp", "kind": "mcp_server", "label": "github-mcp", "categoryId": "mcp", "estimatedTokens": 300, "characterCount": 1200 },
+      { "id": "category:subagents", "kind": "category", "label": "Subagent definitions", "categoryId": "subagents", "estimatedTokens": 706, "characterCount": 2824 },
+      { "id": "sub:0", "parentId": "category:subagents", "kind": "subagent_type", "label": "agent-spec-search", "categoryId": "subagents", "estimatedTokens": 706, "characterCount": 2824, "inlineContent": "- agent-spec-search: secret token sk-ant-secret1234567890" },
+      { "id": "category:summarized_conversation", "kind": "category", "label": "Summarized conversation", "categoryId": "summarized_conversation", "estimatedTokens": 4000, "characterCount": 16000 },
+      { "id": "sum:0", "parentId": "category:summarized_conversation", "kind": "summary_message", "label": "Compacted earlier context", "categoryId": "summarized_conversation", "estimatedTokens": 4000, "characterCount": 16000 },
+      { "id": "category:conversation", "kind": "category", "label": "Conversation", "categoryId": "conversation", "estimatedTokens": 52000, "characterCount": 208000 },
+      { "id": "message:0:ctx", "parentId": "category:conversation", "kind": "system_message", "label": "Before first user message", "categoryId": "conversation", "estimatedTokens": 120, "characterCount": 480, "source": { "messageIndex": 0 } },
+      { "id": "message:1:content", "parentId": "category:conversation", "kind": "user_message", "label": "Why does token validation fail?", "categoryId": "conversation", "estimatedTokens": 2400, "characterCount": 9600, "source": { "messageIndex": 1 } },
+      { "id": "tool_call_pair:2:t1", "parentId": "category:conversation", "kind": "tool_call_pair", "label": "Read Tool", "categoryId": "conversation", "estimatedTokens": 0, "characterCount": 0, "source": { "messageIndex": 2 } },
+      { "id": "tool_call_pair:2:t1:call", "parentId": "tool_call_pair:2:t1", "kind": "tool_call", "label": "Call", "categoryId": "conversation", "estimatedTokens": 80, "characterCount": 320, "source": { "messageIndex": 2 } },
+      { "id": "tool_call_pair:2:t1:result", "parentId": "tool_call_pair:2:t1", "kind": "tool_result", "label": "Result", "categoryId": "conversation", "estimatedTokens": 34000, "characterCount": 136000, "source": { "messageIndex": 3 } },
+      { "id": "message:4:text", "parentId": "category:conversation", "kind": "assistant_message", "label": "Agent Message", "categoryId": "conversation", "estimatedTokens": 1400, "characterCount": 5600, "source": { "messageIndex": 4 } },
+      { "id": "message:5:content", "parentId": "category:conversation", "kind": "user_message", "label": "Now narrow the fix and test it", "categoryId": "conversation", "estimatedTokens": 600, "characterCount": 2400, "source": { "messageIndex": 5 } },
+      { "id": "tool_call_pair:6:t2", "parentId": "category:conversation", "kind": "tool_call_pair", "label": "Grep Tool", "categoryId": "conversation", "estimatedTokens": 0, "characterCount": 0, "source": { "messageIndex": 6 } },
+      { "id": "tool_call_pair:6:t2:call", "parentId": "tool_call_pair:6:t2", "kind": "tool_call", "label": "Call", "categoryId": "conversation", "estimatedTokens": 50, "characterCount": 200, "source": { "messageIndex": 6 } },
+      { "id": "tool_call_pair:6:t2:result", "parentId": "tool_call_pair:6:t2", "kind": "tool_result", "label": "Result", "categoryId": "conversation", "estimatedTokens": 12450, "characterCount": 49800, "source": { "messageIndex": 7 } },
+      { "id": "message:8:text", "parentId": "category:conversation", "kind": "assistant_message", "label": "Agent Message", "categoryId": "conversation", "estimatedTokens": 900, "characterCount": 3600, "source": { "messageIndex": 8 } }
+    ]
+  }
+}

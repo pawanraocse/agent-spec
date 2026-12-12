@@ -91,6 +91,14 @@ class AgentExecTest(unittest.TestCase):
         self.assertEqual(r3.get("error"), "too_many_jobs")
         self._drain_jobs(reg)
 
+    def test_parse_cursor_models_extracts_ids_labels_and_default(self):
+        raw = "Available models\n\nauto - Auto (default)\nclaude-sonnet-5-5-high - Claude Sonnet 5.5 High\n"
+        models, default, labels = agent_exec._parse_cursor_models(raw)
+        self.assertEqual(models, ["auto", "claude-sonnet-5-5-high"])
+        self.assertEqual(default, "auto")
+        self.assertEqual(labels["claude-sonnet-5-5-high"], "Claude Sonnet 5.5 High")
+        self.assertEqual(agent_exec._parse_cursor_models("")[0], ["auto"])
+
 
 if __name__ == "__main__":
     unittest.main()

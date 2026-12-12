@@ -5,6 +5,7 @@ import { Num, Stat } from "../components/Num";
 import { Badge } from "../components/ui/badge";
 import { Card, CardHeader, Empty } from "../components/ui/card";
 import { relTime } from "../lib/utils";
+import { PageSkeleton } from "../components/ui/skeleton";
 
 type Pending = {
   key: string; tool: string; target: string; file?: string; tier: number; reasons: string[];
@@ -32,7 +33,7 @@ export function Risk() {
     onSuccess: (data) => { if (data.risk) qc.setQueryData(["risk"], data.risk); },
   });
   const d = q.data;
-  if (!d) return <p className="p-6 text-xs text-muted-foreground">{q.isError ? "Could not load the risk panel." : "Loading…"}</p>;
+  if (!d) return q.isError ? <p className="p-6 text-xs text-danger">Could not load the risk panel.</p> : <PageSkeleton label="Loading the risk panel" />;
   if (!d.enabled) return <Empty title="Risk gate not installed" hint="Re-run ./install.sh --register for this project to add agent-spec-risk.py." />;
   const c = d.counts;
   const ttlMin = Math.round((d.config?.approval_ttl_s ?? 1800) / 60);

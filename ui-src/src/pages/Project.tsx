@@ -1,11 +1,11 @@
-import { lazy, Suspense, useState } from "react";
+import { Component, lazy, Suspense, useState, type ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { apiGet } from "../api/client";
 import { Num, Prov } from "../components/Num";
 import { Badge } from "../components/ui/badge";
 import { Card, CardHeader } from "../components/ui/card";
-import { relTime } from "../lib/utils";
+import { relTime, pl } from "../lib/utils";
 import { Space, type SpaceTab } from "../components/Space";
 import { skillIcon, type Skill } from "../features/skillMeta";
 import { Governance } from "./Governance";
@@ -31,7 +31,7 @@ function Catalog() {
   return (
     <div className="space-y-5 p-6">
       <p className="text-xs text-muted-foreground">
-        <Num p="measured">{skills.length}</Num> skills, <Num p="measured">{used.length}</Num> used so far (counted from request traces).{" "}
+        <Num p="measured">{skills.length}</Num> skills installed (<Num p="measured">{skills.filter((s) => s.name.startsWith("agent-spec")).length}</Num> from agent-spec), <Num p="measured">{used.length}</Num> used so far (counted from request traces).{" "}
         {used.length && used.length < skills.length ? (
           <button type="button" className="text-primary hover:underline" onClick={() => setAll(!all)}>
             {all ? "Show only used skills" : `Show all ${skills.length}`}
@@ -40,7 +40,7 @@ function Catalog() {
       </p>
       <Panels />
       <SkillEffectiveness />
-      {[...groups.entries()].map(([cat, list]) => (
+      {[...groups.entries()].sort(([a], [b]) => Number(a === "Other installed skills") - Number(b === "Other installed skills")).map(([cat, list]) => (
         <section key={cat}>
           <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{cat}</h3>
           <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
@@ -50,7 +50,7 @@ function Catalog() {
                   {(() => { const I = skillIcon(s.icon); return I ? <I size={14} className="shrink-0 text-k-skill" aria-hidden /> : null; })()}
                   <span className="truncate text-sm font-medium">/{s.name}</span>
                   {s.is_workflow ? <Badge tone="accent">workflow</Badge> : null}
-                  <span className="ml-auto text-[11px] text-muted-foreground"><Num p="measured">{s.uses}</Num> uses</span>
+                  <span className="ml-auto text-[11px] text-muted-foreground"><Num p="measured">{s.uses}</Num> {pl(s.uses, "use")}</span>
                 </div>
                 <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{s.description}</p>
                 {s.emits.length || s.steps.length ? (
@@ -101,29 +101,50 @@ function Panels() {
 }
 
 const TABS: SpaceTab[] = [
-  { to: "skills", label: "Skills & workflows" },
-  { to: "graph", label: "Knowledge graph" },
-  { to: "memory", label: "Memory" },
-  { to: "repos", label: "Repos" },
-  { to: "index", label: "Search index" },
-  { to: "health", label: "Health" },
-  { to: "live", label: "Live tests" },
+  { to: "/project/skills", label: "Skills & workflows" },
+  { to: "/project/graph", label: "Graphify index" },
+  { to: "/project/memory", label: "Memory" },
+  { to: "/project/repos", label: "Repos" },
+  { to: "/project/index", label: "Search index" },
+  { to: "/project/health", label: "Health" },
+  { to: "/project/live", label: "Live tests" },
 ];
+
+class GraphErrorBoundary extends Component<{ children: ReactNode }, { err: string | null }> {
+  state: { err: string | null } = { err: null };
+  static getDerivedStateFromError(error: Error) {
+    return { err: error?.message || "Graph renderer error" };
+  }
+  render() {
+    if (this.state.err) {
+      return (
+        <div className="p-6 text-xs space-y-2">
+          <p className="font-medium text-danger">Could not render Graphify index: {this.state.err}</p>
+          <button type="button" onClick={() => this.setState({ err: null })} className="rounded border border-border px-2.5 py-1 hover:bg-muted">
+            Retry
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 /** Project space: what the harness knows about this codebase and whether it is healthy. */
 export function Project() {
   return (
     <Space tabs={TABS}>
       <Routes>
-        <Route index element={<Navigate to="skills" replace />} />
+        <Route index element={<Navigate to="/project/skills" replace />} />
         <Route path="skills" element={<Catalog />} />
-        <Route path="graph" element={<div className="h-full"><Suspense fallback={<p className="p-6 text-xs text-muted-foreground">Loading graph…</p>}><KnowledgeGraph /></Suspense></div>} />
-        <Route path="panels" element={<Navigate to="../skills" replace />} />
+        <Route path="graph" element={<div className="h-full"><GraphErrorBoundary><Suspense fallback={<p className="p-6 text-xs text-muted-foreground">Loading Graphify index…</p>}><KnowledgeGraph /></Suspense></GraphErrorBoundary></div>} />
+        <Route path="panels" element={<Navigate to="/project/skills" replace />} />
         <Route path="memory" element={<div className="p-6"><Knowledge /></div>} />
         <Route path="repos" element={<Repos />} />
         <Route path="index" element={<IndexHealth />} />
         <Route path="health" element={<div className="p-6"><Governance /></div>} />
         <Route path="live" element={<LiveTests />} />
+        <Route path="*" element={<Navigate to="/project/skills" replace />} />
       </Routes>
     </Space>
   );
