@@ -64,7 +64,8 @@ Fill in the run URL and the per-job results in `RESULT.md`.
 
 ## 2. H-005 — injected facts on the Impact tab
 
-1. Build the demo hub. It is registered with the harness and already has facts:
+1. Build the demo hub. It is registered with the harness and already has facts. Re-run this after
+   every `git pull`: it starts from a clean folder and copies the package's current hooks and gate.
 
    ```bash
    bash examples/mesh-demo/demo-setup.sh ~/aspec-demo
@@ -72,23 +73,29 @@ Fill in the run URL and the per-job results in `RESULT.md`.
 
 2. In Cursor, open the folder `~/aspec-demo/orders-api` (Remote-WSL window on Windows) and
    start a **new chat**. Ask: `Where are the order routes defined, and who calls them?` Wait for
-   the answer.
-3. Start the dashboard in a terminal and leave it running:
+   the answer. `cursor-agent -p --trust --workspace ~/aspec-demo/orders-api "<prompt>"` also counts.
+3. Start the dashboard in a terminal and leave it running. Use `agent-spec-platform.py`, not
+   `agent-spec-roi.py`, which serves only the older single ROI page. The token is any string
+   you choose; the collector sends the same one.
 
    ```bash
-   cd ~/aspec-demo/orders-api && ./.agent-spec/bin/agent-spec-roi.py serve
+   cd ~/aspec-demo/orders-api && AGENT_SPEC_TOKEN=h005 python3 .agent-spec/bin/agent-spec-platform.py serve
    ```
 
-4. Open <http://127.0.0.1:8765>, go to **Sessions**, open the newest chat (the one from step 2,
-   not `conv-recorded-1`), and open its **Impact** tab. Take a screenshot.
+4. Open <http://127.0.0.1:8765/?token=h005>, go to **Sessions**, open the newest chat (the one
+   from step 2, not `conv-recorded-1`), and open its **Impact** tab. Take a screenshot.
 5. With the dashboard still running, go back to the `agent-spec` clone:
 
    ```bash
-   python3 bin/agent-spec-live-results.py H-005 --project ~/aspec-demo/orders-api --attach ~/impact.png
+   python3 bin/agent-spec-live-results.py H-005 --project ~/aspec-demo/orders-api --token h005 --attach ~/impact.png
    ```
 
-**Pass:** the Impact tab lists at least one injected fact subject (for example "routes are a
-public contract"), and its digest byte count is not 0.
+   It saves `api-request-newest.json`: the dashboard's answer for the chat named in the newest
+   `injections.jsonl` row, including the Impact data the tab draws. The screenshot is a second
+   check of the same data, not the only one.
+
+**Pass:** the Impact tab, or `impact` in `api-request-newest.json`, lists at least one injected
+fact subject (for example "routes are a public contract"), and its digest byte count is not 0.
 
 ## 3. H-050 — head-to-head benchmark in real Cursor
 
@@ -105,8 +112,13 @@ python3 bin/agent-spec-cursor-bench.py --repeat 2 2>&1 | tee bench.log
 python3 bin/agent-spec-live-results.py H-050 --attach bench-smoke.log bench.log
 ```
 
-The first command is a smoke run of 8 requests. Run the full one only when it passes. Add
-`--model <name>` to both to pin a model (`cursor-agent --list-models`).
+Pin one model in both commands with `--model <name>` (`cursor-agent --list-models`). `Auto`
+can route each request to a different model, which swamps the difference between arms: in the
+2026-12-13 smoke, one `Auto` turn held 594k of the skill arm's 750k input tokens.
+
+The first command is a smoke run of 8 requests. It **passes** when it exits 0 or 4 and all 8
+turns have usage recorded. Exit 4 is the cost gate, which a single chat per arm cannot settle.
+Exit 3 (usage limit or login) or a turn without usage means stop and report.
 
 In `RESULT.md`, copy the line `Skill file read seen in N of M`. If N is 0 and both arms show
 identical numbers, the skill probably never loaded. Say so rather than calling it a result.
@@ -119,7 +131,9 @@ On the demo machine, with Wi-Fi off:
 python3 examples/mesh-demo/demo-dryrun.py --runs 1 2>&1 | tee dryrun1.log
 ```
 
-This checks that every beat works, offline. Then the presenter gives the talk in
+This checks that every beat works, offline. On Linux the script cuts the network itself. On
+macOS turn Wi-Fi off first. Either way, the run line must say `network off`. A run that prints
+`NETWORK ON` does not count. Then the presenter gives the talk in
 [demo.md](demo.md) against a timer, with nobody helping, and you note any beat that stalls.
 Fix what broke and repeat both steps as run 2 (`dryrun2.log`).
 
@@ -147,15 +161,10 @@ README or QUICKSTART fix.
 ## Sharing the results
 
 Before sharing, read `RESULT.md` and the `tail-*.jsonl` files. They hold the last hook rows,
-including the commands the chat ran. Secrets are redacted, but the rest is not. Then push a
-branch. Never push to `main`:
+including the commands the chat ran. Secrets are redacted, but account names and prompts are
+not. `live-results/` is in `.gitignore`: it is never committed, not even on a branch.
 
-```bash
-git checkout -b live-results-$(date +%F)
-git add live-results && git commit -m "Live check results"
-git push -u origin HEAD
-```
-
-Then say "live results pushed on `live-results-<date>`". Each result is written up in
-`docs/evidence/<ID>.md`, and the row is closed in `todo-plan.md`. Without push access, run
-`tar czf live-results.tgz live-results` and send the archive instead.
+To share, copy the whole `live-results/` folder into the build machine's clone (a shared
+folder, `scp -r`, or `tar czf live-results.tgz live-results`). Then say "live results are in
+`live-results/`". Each result is written up in `docs/evidence/<ID>.md`, and the row is closed
+in `todo-plan.md`.
