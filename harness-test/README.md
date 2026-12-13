@@ -1,8 +1,9 @@
 # Harness test: agent-spec against a bare agent
 
 This folder keeps the head-to-head tests run on 2026-11-21 and their results, so they can be
-shown and re-checked later. Every number below comes from a report in `runs/` or a row in
-`data/results-2026-11-21.jsonl`; nothing here is estimated.
+shown and re-checked later. Every number below comes from a report in `runs/`, or from the per-turn rows in
+`data/results-2026-11-21.jsonl`; nothing here is estimated. Those rows and the
+reports of runs a to d were removed on 2026-12-13 and are still in the git history.
 
 ## The question
 
@@ -225,7 +226,7 @@ The final run used uncommitted changes on top of commit `b240f94`. File hashes a
 | Path | Contents |
 |---|---|
 | `runs/2026-11-21-e-full-gate-15-tasks-af3be8.md` | the final report, with paired statistics |
-| `runs/2026-11-21-a` to `-d` | the earlier runs in the table above |
+| `runs/2026-11-21-a` to `-d` | the earlier runs in the table above (removed 2026-12-13; in git history) |
 | `runs/2026-11-21-f-subagent-verify-c82667.md` | the subagent run in section 4 (1 chat per arm, `acceptEdits`) |
-| `data/results-2026-11-21.jsonl` | one row per turn for all 7 runs of the day (784 rows), including `c965b0` (stopped early, no report) and `7f1938` (1 repeat, chats kept for diagnosis): prompt, answer, tokens, cost, tools, correct |
+| `data/results-2026-11-21.jsonl` | one row per turn for all 7 runs of the day (784 rows); removed 2026-12-13, still in git history |
 | `data/tasks-full-gate.jsonl` | the 15 task definitions, with the prompts and checks |

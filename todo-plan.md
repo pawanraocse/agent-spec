@@ -1,9 +1,9 @@
 # agent-spec — Final todo (sole sequenced backlog)
 
-> Consolidated 2026-11-16 from the old tracker, `docs/archive/dashboard_overhaul.md`, `docs/archive/testing_todo.md`,
+> Consolidated 2026-11-16 from the old tracker, the dashboard overhaul plan, the testing todo,
 > `.agent-spec/TECH-DEBT-REGISTER.md`, the last session snapshot and the 2026-11-16 review of
 > cross-repo indexing. Completed, merged and dropped rows were removed. Their history, evidence
-> and reasons are kept in [`docs/archive/todo-plan-history.md`](docs/archive/todo-plan-history.md).
+> and reasons were kept in `todo-plan-history.md` (archive), removed 2026-12-13 and still in git history.
 > Row IDs carried over from the old tracker keep their ID, so references in
 > `docs/archive/IMPLEMENTATION-GUIDE.md` §14 still resolve. New rows use `H-`.
 >
@@ -137,8 +137,8 @@ the audit trail records it.
 Close the learn half of the loop so it runs without the developer: every store bounded, consolidation
 in the background, reinforcement and decay from measured injections, and the Memory page as its face.
 Design as built: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#6-memory-and-the-learning-loop) §6. The plan, automation
-policy and measured baseline it came from: [`docs/archive/LEARNING-LOOP.md`](docs/archive/LEARNING-LOOP.md) and
-[`docs/archive/learning_memory_consolidation_plan.md`](docs/archive/learning_memory_consolidation_plan.md).
+policy and measured baseline it came from were `LEARNING-LOOP.md` and
+`learning_memory_consolidation_plan.md` (archive), removed 2026-12-13 and still in git history.
 Waves 1 and 3 can run in parallel; wave 2 needs wave 1; wave 4 needs waves 1–2.
 
 | Status | ID | Item | Acceptance | Est |

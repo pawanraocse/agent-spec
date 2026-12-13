@@ -76,7 +76,7 @@ background agents, marketplace).
 as *Measured*. Deterministic facts (counts, bytes, exit codes) stay *Measured*.
 
 Tracked as **Slice 6c** in [`todo-plan.md`](../todo-plan.md) (AF-001…AF-008). Review basis:
-[`dashboard_overhaul.md`](archive/dashboard_overhaul.md) §13.
+`dashboard_overhaul.md` §13 (removed 2026-12-13; in git history).
 
 ---
 
