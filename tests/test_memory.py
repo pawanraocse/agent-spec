@@ -608,6 +608,28 @@ def test_consolidate_snapshots_rolls_old_files_into_months_without_loss():
         assert "nothing to roll" in run(t, "consolidate-snapshots", "--keep-recent", "2").stdout
 
 
+def test_hygiene_ignores_metrics_logs_that_are_not_regular_files():
+    """test_fail_open's full-disk case points the metrics logs at /dev/full. Reading /dev/full
+    yields NUL bytes forever with no newline, so `for line in fh` grew one line until the OOM
+    killer stopped it (19.5 GB here; on a 16 GB CI runner it took the whole job down with exit
+    143). A log that is not a regular file has nothing to read."""
+    import resource
+    if not os.path.exists("/dev/full"):
+        return  # Linux only
+    with tempfile.TemporaryDirectory() as t:
+        write_fact(t, "f1", "gotcha", "subject one", "A body.")
+        metrics = os.path.join(t, ".agent-spec", "metrics")
+        os.makedirs(metrics, exist_ok=True)
+        for name in ("events.jsonl", "injections.jsonl"):
+            os.symlink("/dev/full", os.path.join(metrics, name))
+
+        def cap():  # 1 GiB of address space: the bug fails fast instead of taking the machine
+            resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+        res = subprocess.run([sys.executable, MEMORY, "hygiene"], cwd=t, capture_output=True,
+                             text=True, timeout=60, preexec_fn=cap)
+        assert res.returncode == 0, res.stderr[-2000:]
+
+
 def test_hygiene_runs_both_steps_and_logs_one_row():
     import json
     with tempfile.TemporaryDirectory() as t:

@@ -9,6 +9,17 @@ cd "$ROOT"
 fail=0
 step() {
   local name="$1"; shift
+  if [ -n "${CI:-}" ]; then
+    # CI streams each gate live, so a job killed mid-gate still shows how far it got.
+    echo "  ..   $name"
+    if "$@" 2>&1 | sed 's/^/       /'; then
+      echo "  ok   $name"
+    else
+      echo "  FAIL $name"
+      fail=$((fail + 1))
+    fi
+    return
+  fi
   local log
   log="$(mktemp)"
   if "$@" >"$log" 2>&1; then
@@ -22,7 +33,8 @@ step() {
 }
 
 echo "== agent-spec check-all"
-step "pytest"        python3 -m pytest -q tests
+# faulthandler_timeout: a test stuck for 5 minutes dumps every thread's stack instead of hanging silently.
+step "pytest"        python3 -m pytest ${CI:+-v} -q -o faulthandler_timeout=300 tests
 step "selftest"      bash bin/agent-spec-selftest.sh
 step "lint-refs"     python3 bin/agent-spec-lint-refs.py
 step "project copy"  bash -c 'diff -rq --exclude=__pycache__ bin/aspec_platform .agent-spec/bin/aspec_platform 2>/dev/null || [ ! -d .agent-spec/bin/aspec_platform ]'

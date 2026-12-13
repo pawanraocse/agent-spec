@@ -1642,6 +1642,10 @@ def set_field(path, key, value):
 
 
 def _jsonl(path):
+    # Regular files only. A log that is a device or a pipe (the fail-open test points them at
+    # /dev/full) would never end: /dev/full reads NUL bytes forever with no newline.
+    if not os.path.isfile(path):
+        return
     try:
         with open(path, encoding="utf-8") as fh:
             for line in fh:

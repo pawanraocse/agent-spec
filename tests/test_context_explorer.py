@@ -263,12 +263,19 @@ class ContextExplorerHttpTest(ApiCase):
         golden = json.load(open(os.path.join(FIXTURES, "context_explorer_v2.json"), encoding="utf-8"))
         tmp_v, vscdb = make_vscdb({"conv-v2-golden": golden})
         self.addCleanup(shutil.rmtree, tmp_v, True)
+        # A real Cursor/User layout named by AGENT_SPEC_CURSOR_USER_DIR, so the test reads this
+        # store alone. Patching global_vscdb() was not enough: with no Cursor installed (CI,
+        # a redirected HOME) store_dirs() is empty and the lookup never reaches it.
+        user_dir = os.path.join(tmp_v, "User")
+        os.makedirs(os.path.join(user_dir, "globalStorage"))
+        os.replace(vscdb, os.path.join(user_dir, "globalStorage", "state.vscdb"))
+        store_env = {cursor_sessions.USER_DIR_ENV: user_dir}
         # Remove platform.db to prove null-DB fallback still serves store-only sessions!
         if os.path.exists(self.dbpath):
             os.unlink(self.dbpath)
 
-        with mock.patch.dict(os.environ, {"AGENT_SPEC_CURSOR_STORE": "1"}), \
-                mock.patch.object(cursor_sessions, "global_vscdb", return_value=vscdb):
+        with mock.patch.dict(os.environ, {"AGENT_SPEC_CURSOR_STORE": "1", **store_env}):
+            os.environ.pop(cursor_sessions.IMPORTS_ENV, None)  # restored by patch.dict
             st, _, raw = self.request("/api/sessions/conv-v2-golden/context")
             st_nf, _, _ = self.request("/api/sessions/nonexistent-id/context")
             st_bad, _, _ = self.request("/api/sessions/-bad/context")
@@ -279,8 +286,7 @@ class ContextExplorerHttpTest(ApiCase):
         self.assertEqual(st_nf, 404)
         self.assertEqual(st_bad, 400)
 
-        with mock.patch.dict(os.environ, {"AGENT_SPEC_CURSOR_STORE": "0"}), \
-                mock.patch.object(cursor_sessions, "global_vscdb", return_value=vscdb):
+        with mock.patch.dict(os.environ, {"AGENT_SPEC_CURSOR_STORE": "0", **store_env}):
             st_off, _, _ = self.request("/api/sessions/conv-v2-golden/context")
         self.assertEqual(st_off, 404)
 
