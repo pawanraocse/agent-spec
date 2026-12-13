@@ -7,7 +7,7 @@ back. The rows themselves are closed only in `todo-plan.md`, from the evidence y
 
 | Order | ID | Check | Needs | Time |
 |-------|----|-------|-------|------|
-| 1 | H-042 | First CI run of the install matrix | GitHub web access | 5 min |
+| 1 | H-042 | First CI run of the install matrix (done 2026-12-13, run 49083515296 green) | GitHub web access | 5 min |
 | 2 | H-005 | Injected facts on the Impact tab, in a live chat | Cursor with Hooks on | 15 min |
 | 3 | H-050 | Head-to-head benchmark in real Cursor | Cursor plan with usage left (bills 24 requests per repeat) | 30–60 min |
 | 4 | H-053 | Two timed dry runs of the demo | The demo machine, network off, the presenter | 2 × 10 min |
@@ -49,6 +49,8 @@ Running it again on the same day adds to the same folder and keeps your `RESULT.
 
 Windows Git Bash and WSL were already checked by hand ([evidence](docs/evidence/H-042.md)).
 What is still owed is the first run of `.github/workflows/ci.yml` after a push.
+
+**Done 2026-12-13:** run 49083515296 (`185e4f9`) passed on all 8 jobs. Nothing is owed.
 
 1. Open <https://github.com/pawanraocse/agent-spec/actions> and find the newest `ci` run on `main`.
 2. Note the result of each job (`python` and `install` on ubuntu and macos, `install-windows`, `ui`)
