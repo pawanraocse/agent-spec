@@ -55,14 +55,21 @@ def match_node(graph, target):
 
 
 def cmd_query(graph, args):
-    """Imports and blast radius, both from resolved edges only."""
+    """Imports, scripts run by path, and the blast radius over both, from resolved edges only."""
     node = match_node(graph, args.file)
     if not node:
         return 1
     edges = graph.get("edges", [])
     src_edges = [e for e in edges if e.get("type", "imports") == "imports"]
     imports = sorted({e["target"] for e in src_edges if e["source"] == node})
-    dependents = sorted({e["source"] for e in src_edges if e["target"] == node})
+    # A script run by its path (subprocess, importlib) breaks its callers as surely as an
+    # import does: they count toward the blast radius, marked so the reader knows which.
+    run_edges = [e for e in edges if e.get("type") == "invokes"]
+    runs = sorted({e["target"] for e in run_edges if e["source"] == node})
+    runners = {e["source"] for e in run_edges if e["target"] == node}
+    importers = {e["source"] for e in src_edges if e["target"] == node}
+    dependents = sorted(importers | runners)
+    dep_edges = src_edges + run_edges
     wires = [e for e in edges if e.get("type") in ("http", "message")
              and node in (e["source"], e["target"])]
     ambiguous = [e for e in edges if e.get("type") == "imports_ambiguous"
@@ -74,9 +81,14 @@ def cmd_query(graph, args):
         print(f"  -> {i}")
     if not imports:
         print("  (none)")
-    print(f"\n[BLAST RADIUS] {len(dependents)} files import this")
+    if runs:
+        print(f"\n[RUNS] {len(runs)} scripts called by path")
+        for r in runs:
+            print(f"  -> {r}")
+    label = "import or run this" if runners else "import this"
+    print(f"\n[BLAST RADIUS] {len(dependents)} files {label}")
     for d in dependents:
-        print(f"  <- {d}")
+        print(f"  <- {d}" + ("  (runs it by path)" if d in runners and d not in importers else ""))
     if not dependents:
         print("  (none — safe to change in isolation, or dead code)")
 
@@ -97,7 +109,7 @@ def cmd_query(graph, args):
     if args.depth > 1:
         seen, frontier = set(dependents) | {node}, set(dependents)
         for level in range(2, args.depth + 1):
-            frontier = {e["source"] for e in src_edges if e["target"] in frontier} - seen
+            frontier = {e["source"] for e in dep_edges if e["target"] in frontier} - seen
             if not frontier:
                 break
             seen |= frontier

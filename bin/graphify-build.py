@@ -204,6 +204,65 @@ def extract_imports(rel, content):
     return sorted(out)
 
 
+# A script run by path (subprocess, importlib's spec_from_file_location, os.execv) is named
+# by a string, never by an import. Without these edges a hook-run script such as
+# agent-spec-memory.py reads "0 files import this ... safe to change, or dead code" while
+# nine files call it. Only a quoted literal that is a whole path counts: prose that mentions
+# a script ("run foo.py rotate") has spaces and is not a call.
+INVOKE_SUFFIXES = (".py", ".mjs", ".cjs", ".js")
+_QUOTED_SCRIPT = re.compile(r"""["']([\w./${}~-]*?[\w-]+(?:\.py|\.mjs|\.cjs|\.js))["']""")
+MAX_INVOKES_PER_FILE = 50
+# Names too common to resolve by file name alone: "routes.py" in a test fixture or an
+# expected answer is data, not a call. A literal with a directory still resolves.
+GENERIC_SCRIPT_NAMES = {"__init__.py", "__main__.py", "main.py", "app.py", "routes.py", "views.py",
+                        "models.py", "utils.py", "config.py", "settings.py", "setup.py",
+                        "conftest.py", "test.py", "server.py", "index.js", "main.js", "app.js",
+                        "server.js", "config.js"}
+
+
+def extract_invocations(content):
+    """Path literals that name a script: the candidates for type=invokes edges."""
+    out = set()
+    for m in _QUOTED_SCRIPT.finditer(content):
+        out.add(m.group(1))
+        if len(out) >= MAX_INVOKES_PER_FILE:
+            break
+    return sorted(out)
+
+
+def resolve_invocation(token, importer, files_set, by_basename):
+    """The one indexed file a script-path literal names, or None when none or several do.
+
+    Leading segments built from variables (`$BIN/`, `{root}/`, `~/`) are dropped. The rest is
+    tried as a repo path, then relative to the caller, then by file name when exactly one
+    indexed file has that name: `.agent-spec/bin/x.py` is the installed copy of `bin/x.py`.
+    """
+    parts = token.split("/")
+    while parts and any(c in parts[0] for c in "${}~"):
+        parts.pop(0)
+    tail = "/".join(p for p in parts if p not in ("", "."))
+    if not tail or any(c in tail for c in "${}~"):
+        return None
+    if tail in files_set:
+        target = tail
+    else:
+        near = os.path.normpath(os.path.join(os.path.dirname(importer), tail))
+        if near in files_set:
+            target = near
+        else:
+            base = os.path.basename(tail)
+            cands = by_basename.get(base, [])
+            if "/" in tail:
+                exact = [c for c in cands if c.endswith("/" + tail)]
+                cands = exact or ([] if base in GENERIC_SCRIPT_NAMES else cands)
+            elif base in GENERIC_SCRIPT_NAMES:
+                return None
+            if len(cands) != 1:
+                return None
+            target = cands[0]
+    return None if target == importer else target
+
+
 # Production limits. A real repository contains things that are technically source and
 # are not worth indexing: a 4 MB bundle, a minified vendor file, a generated client. Each
 # one costs parse time and adds an edge nobody will ever traverse.
@@ -921,7 +980,7 @@ def wire_edges(file_signals, service_by_file, service_roots, aliases=None):
 # The cache is keyed by the parser version, so changing a pattern above
 # invalidates every entry rather than silently serving stale extractions.
 # ---------------------------------------------------------------------------
-PARSER_VERSION = "5.3.2"  # bump on ANY extractor change: the cache is keyed by it
+PARSER_VERSION = "5.3.3"  # bump on ANY extractor change: the cache is keyed by it
 CACHE_PATH = os.path.join(OUTPUT_DIR, ".cache.json")
 
 
@@ -1120,7 +1179,8 @@ def parse_file(rel, cache):
         content = ""
 
     entry = {"stamp": stamp, "imports": extract_imports(rel, content),
-             "signals": extract_signals(content, rel), "symbols": extract_symbols(rel, content)}
+             "signals": extract_signals(content, rel), "symbols": extract_symbols(rel, content),
+             "invokes": extract_invocations(content) if rel.endswith(".py") else []}
     return entry, True
 
 
@@ -1535,6 +1595,12 @@ def main():
     layer_of, service_by_file, file_signals, fresh_cache = {}, {}, {}, {}
     endpoint_index = []
     symbols_by_file = {}
+    files_set = set(files)
+    by_basename = defaultdict(list)
+    for f in files:
+        if f.endswith(INVOKE_SUFFIXES):
+            by_basename[os.path.basename(f)].append(f)
+    invoke_edges = []
 
     for rel in files:
         ext = os.path.splitext(rel)[1]
@@ -1584,6 +1650,14 @@ def main():
                 if mesh_candidate(token) and len(unresolved[token]) < 25:
                     unresolved[token].append(rel)
 
+        imported = adjacency.get(rel, set())
+        seen_targets = set()
+        for token in entry.get("invokes", []):
+            target = resolve_invocation(token, rel, files_set, by_basename)
+            if target and target not in imported and target not in seen_targets:
+                seen_targets.add(target)
+                invoke_edges.append({"source": rel, "target": target, "type": "invokes", "detail": token})
+
     save_cache(fresh_cache)
 
     descriptor_routes = web_xml_routes(by_dotted)
@@ -1598,6 +1672,7 @@ def main():
     integration_edges, topics = wire_edges(file_signals, service_by_file, service_roots,
                                            load_service_aliases())
     edges.extend(integration_edges)
+    edges.extend(invoke_edges)
     violations = layer_violations(edges, layer_of)
 
     # Symbols and `calls` live in their own arrays so file-level consumers (fan-in, cycles,
@@ -1610,7 +1685,7 @@ def main():
     stack = with_dominant_language(stack, {k: v for k, v in lang_counts.items() if k != "other"})
     fan_in = Counter(e["target"] for e in edges if e["type"] == "imports")
     fan_out = Counter(e["source"] for e in edges if e["type"] == "imports")
-    connected = set(fan_in) | set(fan_out)
+    connected = set(fan_in) | set(fan_out) | {e[k] for e in invoke_edges for k in ("source", "target")}
     orphans = [f for f in files if f not in connected]
     cycles = find_cycles(adjacency)
     import_edges = [e for e in edges if e["type"] == "imports"]
@@ -1621,6 +1696,7 @@ def main():
         "files": len(nodes),
         "internal_edges": len(import_edges),
         "integration_edges": len(integration_edges),
+        "invoke_edges": len(invoke_edges),
         "external_packages": len(external),
         "test_files": test_files,
         "cycles": len(cycles),
@@ -1659,6 +1735,8 @@ def main():
         "note": ("Edges are resolved to node ids. type=imports is a confident source "
                  "dependency; type=http and type=message are integration edges recovered "
                  "from call and broker signals, which no import graph can see; "
+                 "type=invokes is a script run by its path (subprocess, importlib), "
+                 "kept out of stats and cycles like the integration edges; "
                  "type=imports_ambiguous is a low-confidence import that matched several "
                  "files and is excluded from stats, cycles and layer violations."),
     }

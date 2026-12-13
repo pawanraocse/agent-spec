@@ -113,6 +113,10 @@ cuts from the middle and never drops the instructions.
 `bin/graphify-build.py` parses the workspace into `.agent-spec/graph/knowledge-graph.json`:
 
 - Files, imports, symbols, calls and co-change edges.
+- `invokes` edges: a script run by its path (`subprocess`, `importlib`) is named by a string,
+  not an import. `query --file` counts these callers in the blast radius and marks them
+  "runs it by path". They stay out of import stats, cycles and layer checks. A bare common
+  name such as `routes.py` does not resolve by name alone.
 - A human summary, `KNOWLEDGE-GRAPH.md`, plus `PROJECT-INDEX.md`.
 
 Builds are incremental. Only changed files are reparsed, keyed on the git `HEAD` and index.
