@@ -53,7 +53,7 @@ DESTRUCTIVE = re.compile(
 # approval cannot unlock them: only a person editing outside the agent can.
 PROTECTED = (".agent-spec/risk.json", ".agent-spec/risk/*", ".agent-spec/bin/*", ".agent-spec/bin/*/*",
              ".cursor/hooks/*", ".cursor/hooks.json")
-PROTECTED_HINTS = ("agent-spec/risk.json", "agent-spec/risk/", "agent-spec/bin/", ".cursor/hooks")
+PROTECTED_HINTS = ("agent-spec/risk.json", "agent-spec/risk/", "agent-spec/bin", ".cursor/hooks")
 SHELL_WRITE = re.compile(r"(>>?|\btee\b|\bsed\s+-[a-zA-Z]*i|\bmv\b|\bcp\b|\brm\b|\btruncate\b|\bln\b|"
                          r"\bchmod\b|\bpython3?\b|\bperl\b|\bnode\b|\bruby\b|\bdd\b|\binstall\b)")
 REDIRECT = re.compile(r">>?\s*['\"]?([^\s'\";|&<>]+)")
@@ -70,8 +70,17 @@ OPERANDS = re.compile(r"\b(?:tee(?:\s+-a)?|sed\s+-[a-zA-Z]*i(?:\s+\S+)?|mv|cp|rm
 HARMLESS = re.compile(r"\d*>>?\s*(?:/dev/null\b|&\d)|\b(?:python3?|bash|sh)\s+(?=\.?/?\.agent-spec/bin/)")
 
 
+# A redirect to an absolute path outside the gate's files writes nothing the gate protects
+# (H-005 live check: `nohup python3 .agent-spec/bin/agent-spec-roi.py serve > /tmp/x.log 2>&1 &`
+# was denied as a change to the gate's code). A relative target stays a write: after a `cd`
+# into .agent-spec/bin, `> risk.py` is one.
+SAFE_REDIRECT = re.compile(r"\d*>>?\s*['\"]?((?:/|~/)[^\s'\";|&<>]*)['\"]?")
+
+
 def _without_harmless(command):
-    return HARMLESS.sub(" ", command)
+    command = HARMLESS.sub(" ", command)
+    return SAFE_REDIRECT.sub(lambda m: m.group(0) if any(h in m.group(1).lower() for h in PROTECTED_HINTS)
+                             else " ", command)
 
 
 def is_protected(rel):

@@ -1,6 +1,10 @@
 # Scratch plans and one-off notes (not product docs)
 temp/
 
+# Live check results (LIVE-CHECKS.md): raw hook rows and chat text, shared by copy, written
+# up in docs/evidence/. Never committed: they can carry account names and prompts.
+live-results/
+
 # Local / OS
 .DS_Store
 .idea/

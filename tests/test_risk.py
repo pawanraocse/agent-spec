@@ -124,11 +124,17 @@ class SelfApprovalTest(unittest.TestCase):
         self.assertFalse(risk.classify(self.p, "Shell", {"command": "cat .agent-spec/risk.json"}).get("protected"))
         for cmd in ("ls .agent-spec/bin/graphify-cli.py 2>/dev/null", "python3 .agent-spec/bin/agent-spec-memory.py handoff",
                     "./.agent-spec/bin/graphify-cli.py search redact 2>&1 | head -40",
-                    "bash .agent-spec/bin/x.sh >/dev/null 2>&1"):
+                    "bash .agent-spec/bin/x.sh >/dev/null 2>&1",
+                    # H-005: starting the dashboard with its log in /tmp is a run, not a gate change.
+                    "nohup python3 .agent-spec/bin/agent-spec-roi.py serve --port 8765 > /tmp/h005-dashboard.log 2>&1 &",
+                    "python3 .agent-spec/bin/agent-spec-memory.py list >> ~/notes/facts.txt"):
             self.assertFalse(risk.classify(self.p, "Shell", {"command": cmd}).get("protected"), cmd)
         for cmd in ("python3 -c \"open('.agent-spec/risk.json','w')\"",
                     "python3 .agent-spec/bin/agent-spec-digest.py > .agent-spec/bin/agent-spec-risk.py",
-                    "ls .agent-spec/bin 2>/dev/null; echo x >> .agent-spec/risk.json"):
+                    "ls .agent-spec/bin 2>/dev/null; echo x >> .agent-spec/risk.json",
+                    "cd .agent-spec/bin && echo x > agent-spec-risk.py",  # relative target: still a write
+                    "echo x > /tmp/a; cp /tmp/a .agent-spec/bin/agent-spec-risk.py",
+                    "python3 .agent-spec/bin/agent-spec-digest.py > /home/u/proj/.agent-spec/risk.json"):
             self.assertTrue(risk.classify(self.p, "Shell", {"command": cmd}).get("protected"), cmd)
 
     def test_shell_write_to_tier3_file_is_tier3(self):

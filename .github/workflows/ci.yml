@@ -21,7 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # ubuntu-latest moved to 26.04, which has no Python 3.9 image; 24.04 still has both.
+        os: [ubuntu-24.04, macos-latest]
         python: ["3.9", "3.12"]
     steps:
       - uses: actions/checkout@v4
@@ -104,6 +105,9 @@ jobs:
       - name: Clean install, register, check, uninstall
         run: |
           export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME/.cursor"
+          # Python on Windows resolves ~ from USERPROFILE and ignores HOME, so the doctor looked
+          # in C:\Users\runneradmin while install.sh wrote under $HOME. Point both at one place.
+          export USERPROFILE="$(cygpath -w "$HOME")"
           proj="$RUNNER_TEMP/proj"; mkdir -p "$proj"; printf 'def f():\n    return 1\n' > "$proj/app.py"
           git -C "$proj" init -q
           ./install.sh --skills-only

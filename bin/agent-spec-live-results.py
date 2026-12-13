@@ -24,11 +24,17 @@ import urllib.request
 from datetime import datetime, timezone
 
 PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(PKG, "bin"))
-try:
-    from aspec_platform.redact import redact
-except Exception:  # the collector still runs from a partial checkout
-    def redact(text):
+
+
+def redact(text):
+    """The platform's secret redaction, loaded at run time (DEC-03: core scripts never import
+    aspec_platform statically). Without it the text is kept as is: the collector still runs
+    from a partial checkout."""
+    try:
+        import importlib
+        sys.path.insert(0, os.path.join(PKG, "bin"))
+        return importlib.import_module("aspec_platform.redact").redact(text)
+    except Exception:
         return text
 
 CHECKS = {
@@ -77,12 +83,42 @@ def _tail_jsonl(path, n):
         return None
 
 
-def _get(url):
+def _get(url, token=None):
     try:
-        with urllib.request.urlopen(url, timeout=10) as r:  # noqa: S310 - loopback dashboard only
+        req = urllib.request.Request(url, headers={"X-Agent-Spec-Token": token} if token else {})
+        with urllib.request.urlopen(req, timeout=30) as r:  # noqa: S310 - loopback dashboard only
             return json.loads(r.read().decode("utf-8"))
     except Exception as exc:
         return {"error": str(exc)[:200]}
+
+
+def _redact_leaves(value):
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, list):
+        return [_redact_leaves(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _redact_leaves(v) for k, v in value.items()}
+    return value
+
+
+def _redact_file(name, body):
+    """JSON and JSONL are redacted value by value: run over the raw text, the redactor reads
+    `"input_tokens": 1234` as a secret and leaves the file unparseable."""
+    if name.endswith(".json"):
+        try:
+            return json.dumps(_redact_leaves(json.loads(body)), indent=1, ensure_ascii=False)
+        except ValueError:
+            pass
+    elif name.endswith(".jsonl"):
+        out = []
+        for line in body.splitlines():
+            try:
+                out.append(json.dumps(_redact_leaves(json.loads(line)), ensure_ascii=False))
+            except ValueError:
+                out.append(redact(line))
+        return "\n".join(out) + ("\n" if out else "")
+    return redact(body)
 
 
 class Out:
@@ -92,7 +128,7 @@ class Out:
 
     def text(self, name, body):
         with open(os.path.join(self.folder, name), "w", encoding="utf-8") as fh:
-            fh.write(redact(body))
+            fh.write(_redact_file(name, body))
         self.files.append(name)
 
     def copy(self, src, name=None):
@@ -127,7 +163,7 @@ def env_info(project):
     return info
 
 
-def collect(check, out, project, port):
+def collect(check, out, project, port, token=None):
     spec = os.path.join(project, ".agent-spec")
     if check == "H-005":
         for name, n in (("injections.jsonl", 5), ("events.jsonl", 40)):
@@ -137,17 +173,25 @@ def collect(check, out, project, port):
             else:
                 out.text("tail-" + name, "".join(rows))
         base = "http://127.0.0.1:%d" % port
-        listing = _get(base + "/api/requests?limit=5")
+        listing = _get(base + "/api/requests?limit=5", token)
         out.text("api-requests.json", json.dumps(listing, indent=1))
         reqs = listing.get("requests") if isinstance(listing, dict) else None
         if reqs:
-            first = reqs[0]
-            rid = next((first.get(k) for k in ("id", "request_id", "generation_id") if first.get(k)), None)
+            # The request of the chat the newest injection row names; else the newest request.
+            inj = _tail_jsonl(os.path.join(spec, "metrics", "injections.jsonl"), 1) or []
+            try:
+                conv = json.loads(inj[-1]).get("conversation_id") if inj else None
+            except ValueError:
+                conv = None
+            first = next((r for r in reqs if conv and r.get("session_id") == conv), reqs[0])
+            rid = next((first.get(k) for k in ("trace_id", "id", "request_id") if first.get(k)), None)
             if rid:
-                detail = _get(base + "/api/requests/" + urllib.request.quote(str(rid), safe=""))
+                detail = _get(base + "/api/requests/" + urllib.request.quote(str(rid), safe=""), token)
                 out.text("api-request-newest.json", json.dumps(detail, indent=1))
         else:
-            out.missing.append("dashboard at %s gave no requests: start it with agent-spec-roi.py serve" % base)
+            out.missing.append("dashboard at %s gave no requests (%s): start it with "
+                               "AGENT_SPEC_TOKEN=<any> agent-spec-platform.py serve and pass the same --token"
+                               % (base, (listing or {}).get("error", "empty") if isinstance(listing, dict) else "?"))
     elif check == "H-042":
         if os.path.isdir(project) and project != PKG:
             code, text = _run(["bash", os.path.join(PKG, "check-install.sh"), project], cwd=PKG, timeout=120)
@@ -183,13 +227,15 @@ def main(argv=None):
     ap.add_argument("--project", default=os.getcwd(), help="folder the check ran in (default: current dir)")
     ap.add_argument("--attach", nargs="*", default=[], help="screenshots, logs, anything else to keep")
     ap.add_argument("--port", type=int, default=8765, help="dashboard port (H-005)")
+    ap.add_argument("--token", default=os.environ.get("AGENT_SPEC_TOKEN"),
+                    help="dashboard token (H-005; default $AGENT_SPEC_TOKEN), the value after ?token= in its URL")
     ap.add_argument("--out", default=os.path.join(PKG, "live-results"))
     args = ap.parse_args(argv)
     project = os.path.abspath(args.project)
     folder = os.path.join(args.out, "%s-%s" % (datetime.now().strftime("%Y-%m-%d"), args.check))
     out = Out(folder)
     out.text("env.json", json.dumps(env_info(project), indent=1))
-    collect(args.check, out, project, args.port)
+    collect(args.check, out, project, args.port, args.token)
     for f in args.attach:
         out.copy(f)
     result = os.path.join(folder, "RESULT.md")
