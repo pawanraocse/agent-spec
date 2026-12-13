@@ -29,10 +29,16 @@ type Showcase = {
   };
   bench: BenchRun | null;
   skill_bench?: BenchRun | null;
+  harness_bench?: HarnessBench | null;
   by_model: { model: string; requests: number; tokens_in: number; tokens_out: number; avoided: number; tools_per_request: number; median_ms: number | null; local: boolean }[];
   prompts: { trace_id: string; prompt: string; model: string; status: string; start: string; duration_ms: number | null; tools: number;
              tokens_in: number; tokens_out: number; avoided: number; guard: number; errors: number }[];
 };
+
+type HArm = { cases: number; correct: number; tools: number; graph_calls: number; cost_usd: number; cost_missing: number; seconds: number };
+type HFeature = { feature: string; run_id: string; ts: string; agent: string | null; model: string | null; bare: HArm; harness: HArm;
+  delta_pct: { cost_usd: number | null; tools: number | null; seconds: number | null } };
+type HarnessBench = { features: HFeature[]; runs: number; treated: string };
 
 type BenchRun = { run_id: string; ts: string; model: string; skill?: string | null; arms: Record<string, Arm | undefined>;
   cases: ({ case: number; prompt: string; expect: string[] } & Record<string, ArmRow | undefined | number | string | string[]>)[];
@@ -115,6 +121,56 @@ function Bench({ b, pair = ["harness", "bare"], title, what }: { b: BenchRun; pa
             ))}
           </tbody>
         </table>
+      </div>
+    </Card>
+  );
+}
+
+function Delta({ v }: { v: number | null }) {
+  if (v === null) return <Num p="measured">—</Num>;
+  return <Num p="measured" className={v < 0 ? "text-emerald-600" : v > 0 ? "text-amber-600" : ""}>{v > 0 ? "+" : ""}{v}%</Num>;
+}
+
+/** The measured control arm for the graph: the same tasks with the harness off and on, per feature. */
+function HarnessBenchCard({ h }: { h: HarnessBench }) {
+  const graph = h.features.find((f) => f.feature === "graph");
+  const usd = (v: number) => `$${v.toFixed(4)}`;
+  return (
+    <Card>
+      <CardHeader title={<span className="flex items-center gap-1.5"><FlaskConical size={14} />Measured: harness on vs off, by task</span>}
+        subtitle={<span data-figure-exempt>Same tasks, a fresh copy per chat, the agent&apos;s own billed cost. Treated arm: {h.treated}.</span>}
+        right={<Prov p="measured" />} />
+      {graph ? (
+        <div className="px-4 pb-3 text-sm">
+          Graph-navigation tasks: cost <Delta v={graph.delta_pct.cost_usd} />, tool calls <Delta v={graph.delta_pct.tools} />,
+          time <Delta v={graph.delta_pct.seconds} />, correct <Num p="measured">{graph.harness.correct}/{graph.harness.cases}</Num> vs{" "}
+          <Num p="measured">{graph.bare.correct}/{graph.bare.cases}</Num> bare.
+        </div>
+      ) : null}
+      <table className="w-full text-xs">
+        <thead className="text-left text-muted-foreground">
+          <tr><th className="px-4 py-2 font-medium">Feature</th><th className="font-medium">Cases</th><th className="font-medium">Correct on / off</th>
+            <th className="font-medium">Cost on / off</th><th className="font-medium">Δ cost</th><th className="font-medium">Δ tools</th>
+            <th className="font-medium">Graph calls</th><th className="pr-4 font-medium">Run</th></tr>
+        </thead>
+        <tbody>
+          {h.features.map((f) => (
+            <tr key={f.feature} className={cn("border-t border-border", f.feature === "graph" && "bg-muted/40 font-medium")}>
+              <td className="px-4 py-1.5"><code>{f.feature}</code></td>
+              <td><Num p="measured">{f.bare.cases}</Num></td>
+              <td><Num p="measured">{f.harness.correct}</Num> / <Num p="measured">{f.bare.correct}</Num></td>
+              <td><Num p="measured">{usd(f.harness.cost_usd)}</Num> / <Num p="measured">{usd(f.bare.cost_usd)}</Num></td>
+              <td><Delta v={f.delta_pct.cost_usd} /></td>
+              <td><Delta v={f.delta_pct.tools} /></td>
+              <td><Num p="measured">{f.harness.graph_calls}</Num></td>
+              <td className="pr-4 font-mono text-muted-foreground">{f.run_id}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="px-4 py-2 text-[11px] text-muted-foreground">
+        Each row is the latest run that ran that feature in both arms (<code>bin/agent-spec-cursor-bench.py --compare harness</code>).
+        The whole harness against none, not a graph-only ablation.
       </div>
     </Card>
   );
@@ -251,6 +307,8 @@ export function Showcase() {
       {d.bench ? <Bench b={d.bench} /> : (
         <Card className="p-4 text-xs text-muted-foreground">No A/B run yet: <code>bin/agent-spec-bench.py</code> runs the same prompts with the harness on and off.</Card>
       )}
+
+      {d.harness_bench ? <HarnessBenchCard h={d.harness_bench} /> : null}
 
       <Rag rag={d.rag} />
 

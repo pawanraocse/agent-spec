@@ -1,9 +1,13 @@
 """Savings calculator and session compare (D-010): read-only helpers behind `/api/savings`,
 `/api/sessions` and `/api/compare`.
 
-The savings model is an estimate, and says so: every whole-file read the harness would have
-replaced is priced against one `graphify context` answer (default 152 B). Weights are editable
-per request. Compare never accepts a path from the client: it takes two session ids, resolves
+The savings model is a potential, not a realised saving, and says so: every whole-file read
+that did happen is priced against the one `graphify context` answer (default 152 B) that could
+have replaced it. Realised graph savings are the impact model's `graph` lever, and the measured
+control arm is the harness bench (`showcase.harness_bench`). Weights are editable per request.
+
+Reads and graph queries come from the hook and Cursor-store spans, plus the older IDE-ingest
+`steps` rows of sessions that have no spans, so a chat recorded by both is counted once. Compare never accepts a path from the client: it takes two session ids, resolves
 each to the transcript recorded by the ingestor, and runs `agent-spec-tokens.py compare`.
 """
 from __future__ import annotations
@@ -48,28 +52,45 @@ def parse_weights(params) -> dict:
     return out
 
 
+# Older IDE-ingest rows count only for sessions the span sources never saw.
+_STEPS_UNSEEN = ("(r.session_id IS NULL OR r.session_id NOT IN "
+                 "(SELECT session_id FROM traces WHERE session_id IS NOT NULL))")
+_CAT = "json_extract(s.attributes, '$.category')"
+
+
+def _counts(conn, session_id):
+    """(whole-file reads, their bytes, graph queries) over spans + unseen steps."""
+    where_r = " AND r.session_id = ?" if session_id else ""
+    where_t = " AND t.session_id = ?" if session_id else ""
+    args = (session_id,) if session_id else ()
+    reads, size = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(s.bytes_in), 0) FROM steps s "
+        "JOIN requests r ON r.request_id = s.request_id "
+        "WHERE s.whole_file = 1 AND " + _STEPS_UNSEEN + where_r, args).fetchone()
+    queries = conn.execute(
+        "SELECT COUNT(*) FROM steps s JOIN requests r ON r.request_id = s.request_id "
+        "WHERE s.kind = 'tool' AND s.detail_json LIKE '%graphify-cli%' AND " + _STEPS_UNSEEN + where_r,
+        args).fetchone()[0]
+    span_reads, span_size = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(json_extract(s.attributes, '$.bytes_out')), 0) FROM spans s "
+        "JOIN traces t ON t.trace_id = s.trace_id "
+        "WHERE " + _CAT + " = 'read' AND json_extract(s.attributes, '$.ranged') = 0" + where_t,
+        args).fetchone()
+    span_queries = conn.execute(
+        "SELECT COUNT(*) FROM spans s JOIN traces t ON t.trace_id = s.trace_id "
+        "WHERE " + _CAT + " = 'graph'" + where_t, args).fetchone()[0]
+    return reads + span_reads, size + span_size, queries + span_queries
+
+
 def savings(conn, weights: dict, session_id: str | None = None) -> dict:
-    if session_id:
-        reads, size = conn.execute(
-            "SELECT COUNT(*), COALESCE(SUM(s.bytes_in), 0) FROM steps s "
-            "JOIN requests r ON r.request_id = s.request_id "
-            "WHERE s.whole_file = 1 AND r.session_id = ?", (session_id,)).fetchone()
-        queries = conn.execute(
-            "SELECT COUNT(*) FROM steps s "
-            "JOIN requests r ON r.request_id = s.request_id "
-            "WHERE s.kind = 'tool' AND s.detail_json LIKE '%graphify-cli%' AND r.session_id = ?",
-            (session_id,)).fetchone()[0]
-    else:
-        reads, size = conn.execute(
-            "SELECT COUNT(*), COALESCE(SUM(bytes_in), 0) FROM steps WHERE whole_file = 1").fetchone()
-        queries = conn.execute(
-            "SELECT COUNT(*) FROM steps WHERE kind = 'tool' AND detail_json LIKE '%graphify-cli%'").fetchone()[0]
+    reads, size, queries = _counts(conn, session_id)
     naive = int(size / weights["bytes_per_token"])
     graph = int(reads * weights["context_bytes"] / weights["bytes_per_token"])
     saved = max(naive - graph, 0)
     usd = saved * weights["resend_turns"] * weights["price_per_mtok"] / 1e6
     return {
         "estimate": True,
+        "basis": "potential: whole-file reads that happened, each priced as one graph answer instead",
         "weights": weights,
         "measured": {"whole_file_reads": reads, "whole_file_bytes": size, "graph_queries": queries},
         "naive_tokens": naive,

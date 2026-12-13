@@ -75,6 +75,69 @@ def bench(project: str, name: str = "agent-bench-results.jsonl", pair: tuple = (
             "provenance": "measured"}
 
 
+HARNESS_COMPARES = {"harness": ("bare", "harness"), "full": ("bare", "full")}
+
+
+def _pct_change(new, old):
+    return round(100.0 * (new - old) / old, 1) if old else None
+
+
+def harness_bench(project: str, name: str = "cursor-bench-results.jsonl") -> dict | None:
+    """The measured control arm for the graph: the latest `agent-spec-cursor-bench.py --compare
+    harness|full` run, the same tasks with the harness off ("bare") and on, split by task feature.
+
+    The treated arm is the whole harness (graph, memory, digest, rules), not the graph alone, so
+    the "graph" row is graph-navigation tasks with the harness on vs off, not a graph-only
+    ablation. Costs are the agent's own billed USD; a row with no cost is counted in
+    `cost_missing` instead of as zero.
+    """
+    path = os.path.join(common.agent_spec_dir(project), "eval", name)
+    runs = defaultdict(list)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict) and r.get("run_id") and r.get("arm") in HARNESS_COMPARES.get(r.get("compare"), ()):
+                    runs[r["run_id"]].append(r)
+    except OSError:
+        return None
+    def arm(rows):
+        costs = [r["cost_usd"] for r in rows if isinstance(r.get("cost_usd"), (int, float))]
+        return {"cases": len(rows), "correct": sum(1 for r in rows if r.get("correct")),
+                "tools": sum(r.get("tools") or 0 for r in rows),
+                "graph_calls": sum(r.get("graph_calls") or 0 for r in rows),
+                "cost_usd": round(sum(costs), 6), "cost_missing": len(rows) - len(costs),
+                "seconds": round(sum(r.get("seconds") or 0 for r in rows), 1)}
+
+    # Runs are often partial (`--only`), so each feature comes from the latest run that ran it
+    # in both arms; one run's total would compare a different task mix every time.
+    latest = {}
+    for run_id, rows in runs.items():
+        bare, treated = HARNESS_COMPARES[rows[0]["compare"]]
+        by_feature = defaultdict(list)
+        for r in rows:
+            by_feature[r.get("feature") or "other"].append(r)
+        for feature, frows in by_feature.items():
+            b = [r for r in frows if r["arm"] == bare]
+            h = [r for r in frows if r["arm"] == treated]
+            if not b or not h:
+                continue
+            ts = max(r.get("ts") or "" for r in frows)
+            if feature not in latest or ts > latest[feature]["ts"]:
+                ab = {"bare": arm(b), "harness": arm(h)}
+                ab["delta_pct"] = {k: _pct_change(ab["harness"][k], ab["bare"][k]) for k in ("cost_usd", "tools", "seconds")}
+                latest[feature] = dict(feature=feature, run_id=run_id, ts=ts, agent=rows[0].get("agent"),
+                                       model=rows[0].get("model"), **ab)
+    if not latest:
+        return None
+    return {"features": [latest[f] for f in sorted(latest)], "runs": len(runs),
+            "treated": "whole harness (graph, memory, digest, rules), not the graph alone",
+            "provenance": "measured"}
+
+
 def overview(project: str, conn) -> dict:
     all_t, all_s = traces.all_traces(project, conn)
     by_trace = defaultdict(list)
@@ -190,6 +253,7 @@ def overview(project: str, conn) -> dict:
                 "fusion": retrieval.fusion_weight(conn) if conn is not None else None},
         "bench": bench(project),
         "skill_bench": bench(project, "skill-bench-results.jsonl", ("plain", "skill")),
+        "harness_bench": harness_bench(project),
         "by_model": by_model,
         "trend": trend,
         "prompts": [r for r in rows if r["trace_id"] in display_ids][:PROMPTS],

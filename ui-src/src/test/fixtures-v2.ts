@@ -778,6 +778,19 @@ export const V2_ROUTES: Record<string, unknown> = {
                    "modes": {"keyword": {"hit1": 0.7, "hitk": 0.9, "mrr": 0.812}}, "examples": []},
           "history": [], "fusion": null},
   "bench": null,
+  "harness_bench": {
+   "runs": 2, "treated": "whole harness (graph, memory, digest, rules), not the graph alone",
+   "features": [
+    {"feature": "graph", "run_id": "20261121T133335-af3be8", "ts": "2026-11-21T10:00:00.000Z", "agent": "claude", "model": "claude-haiku-5-5",
+     "bare": {"cases": 15, "correct": 15, "tools": 40, "graph_calls": 0, "cost_usd": 0.051, "cost_missing": 0, "seconds": 159},
+     "harness": {"cases": 15, "correct": 15, "tools": 33, "graph_calls": 9, "cost_usd": 0.041, "cost_missing": 0, "seconds": 130},
+     "delta_pct": {"cost_usd": -19.6, "tools": -17.5, "seconds": -20.3}},
+    {"feature": "direct", "run_id": "20261121T133335-af3be8", "ts": "2026-11-21T10:00:00.000Z", "agent": "claude", "model": "claude-haiku-5-5",
+     "bare": {"cases": 21, "correct": 21, "tools": 0, "graph_calls": 0, "cost_usd": 0.035, "cost_missing": 0, "seconds": 85},
+     "harness": {"cases": 21, "correct": 20, "tools": 0, "graph_calls": 0, "cost_usd": 0.042, "cost_missing": 0, "seconds": 98},
+     "delta_pct": {"cost_usd": 17.6, "tools": null, "seconds": 8.8}}
+   ]
+  },
   "by_model": [{"model": "claude", "requests": 3, "tokens_in": 9000, "tokens_out": 400, "avoided": 8400, "tools_per_request": 2.5, "median_ms": 1200, "local": false}],
   "prompts": [{"trace_id": "t-1", "prompt": "fix bug", "model": "claude", "status": "completed", "start": "2026-11-21T10:00:00Z",
                "duration_ms": 1200, "tools": 3, "tokens_in": 9000, "tokens_out": 400, "avoided": 8400, "guard": 1, "errors": 0}]

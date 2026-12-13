@@ -80,6 +80,34 @@ class SavingsTest(ApiCase):
         data = self.get_json("/api/savings")
         self.assertEqual((data["naive_tokens"], data["saved_tokens"], data["saved_usd"]), (0, 0, 0))
 
+    def _add_spans(self, session_id):
+        conn = db.open_ready(self.dbpath)
+        conn.executescript("""
+        INSERT INTO traces (trace_id, session_id, source) VALUES ('TR1', '%s', 'hook');
+        INSERT INTO spans (span_id, trace_id, kind, name, attributes) VALUES
+          ('P1', 'TR1', 'tool', 'Read', '{"category": "read", "ranged": false, "bytes_out": 6000}'),
+          ('P2', 'TR1', 'tool', 'Read', '{"category": "read", "ranged": true, "bytes_out": 900}'),
+          ('P3', 'TR1', 'tool', 'graphify context', '{"category": "graph", "bytes_out": 150}'),
+          ('P4', 'TR1', 'tool', 'graphify query', '{"category": "graph", "bytes_out": 150}');
+        """ % session_id)
+        conn.commit()
+        conn.close()
+
+    def test_savings_counts_hook_spans(self):
+        # A session only the hooks saw: its spans add to the IDE-ingest steps of S1.
+        self._add_spans("S9")
+        m = self.get_json("/api/savings")["measured"]
+        self.assertEqual((m["whole_file_reads"], m["whole_file_bytes"], m["graph_queries"]), (3, 54000, 3))
+
+    def test_savings_counts_a_session_seen_by_both_sources_once(self):
+        # S1 has both steps and spans: the spans win, the older steps rows are not added.
+        self._add_spans("S1")
+        m = self.get_json("/api/savings")["measured"]
+        self.assertEqual((m["whole_file_reads"], m["whole_file_bytes"], m["graph_queries"]), (1, 6000, 2))
+
+    def test_savings_says_it_is_a_potential(self):
+        self.assertTrue(self.get_json("/api/savings")["basis"].startswith("potential"))
+
     def test_sessions_lists_transcript_backed_sessions_without_paths(self):
         data = self.get_json("/api/sessions")
         self.assertEqual([s["session_id"] for s in data["sessions"]], ["S1"])
