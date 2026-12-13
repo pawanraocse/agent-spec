@@ -762,12 +762,20 @@ def build_links():
         edges += [["addresses", a] for a in re.split(r"[,\s]+", f.get("addresses") or "") if a]
         items.append({"kind": "fact", "id": f.get("id"), "title": f.get("subject", ""),
                       "where": os.path.relpath(f["path"], ROOT), "status": fact_status(f), "edges": edges})
+    chats = None
     for path in _snapshot_files():
         text = open(path, encoding="utf-8", errors="replace").read()
         for head, body in _sections(text):
+            edges = [["mentions", p] for p in resolve_paths(body)]
+            stamp = CONV_MARK.search(body)
+            if stamp:
+                # touched: the files the section's own chat read, edited or ran (from its events),
+                # which a section's prose often leaves unnamed.
+                if chats is None:
+                    chats = chat_files()
+                edges += [["touched", p] for p in sorted(chats.get(stamp.group(1), ("", set()))[1])]
             items.append({"kind": "section", "id": _heading_name(head), "title": _summary_line(body)[:140],
-                          "where": os.path.relpath(path, ROOT),
-                          "edges": [["mentions", p] for p in resolve_paths(body)]})
+                          "where": os.path.relpath(path, ROOT), "edges": edges})
     return {"version": 1, "built": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), "items": items}
 
 
@@ -822,7 +830,7 @@ def related_sessions(links, paths, limit=RELATED_MAX):
     for item in links.get("items", []):
         if item.get("kind") != "section" or item.get("where") == live:
             continue
-        hits = {e[1] for e in item.get("edges", []) if e[0] == "mentions"} & in_play
+        hits = {e[1] for e in item.get("edges", []) if e[0] in ("mentions", "touched")} & in_play
         if hits:
             scored.append((len(hits), item.get("id", ""), item))
     scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
@@ -1141,7 +1149,7 @@ def _summary_line(body):
         return " ".join(m.group(1).split())
     for line in body.split("\n"):
         line = line.strip()
-        if line and not line.startswith(("#", ">")):
+        if line and not line.startswith(("#", ">", "<!--")):
             return " ".join(line.lstrip("-* ").replace("**", "").split())
     return ""
 
@@ -1260,6 +1268,36 @@ def _promote_items(heading, items, pick, every, ftype, expires_days=None):
 
 
 HANDOFF = os.path.join(SPEC, "HANDOFF.md")
+# LL-018: handoff stamps a section with the chat that wrote it, so links can join the section
+# to the files that chat touched. An HTML comment: invisible when rendered, skipped by summaries.
+CONV_MARK = re.compile(r"<!-- conversation: ([A-Za-z0-9._:-]{1,128}) -->")
+CONV_RECENT_S = 900
+
+
+def current_conversation():
+    """The chat running this command: $AGENT_SPEC_CONVERSATION_ID, else the conversation of the
+    newest event in events.jsonl when that event is under 15 minutes old (the hook logs the shell
+    call that runs handoff before it runs). None when neither holds: no stamp beats a wrong one."""
+    env = (os.environ.get("AGENT_SPEC_CONVERSATION_ID") or "").strip()
+    if env:
+        return env[:128] if CONV_MARK.fullmatch("<!-- conversation: %s -->" % env[:128]) else None
+    newest, conv = "", None
+    for row in _jsonl(os.path.join(METRICS, "events.jsonl")):
+        ts, cid = str(row.get("ts") or ""), str(row.get("conversation_id") or "")
+        if cid and cid != "unknown" and ts >= newest:
+            newest, conv = ts, cid
+    if not conv:
+        return None
+    try:
+        when = datetime.fromisoformat(newest.replace("Z", "+00:00"))
+        if when.tzinfo is None:
+            when = when.astimezone()
+        age = (datetime.now(when.tzinfo) - when).total_seconds()
+    except ValueError:
+        return None
+    if not 0 <= age <= CONV_RECENT_S or not CONV_MARK.fullmatch("<!-- conversation: %s -->" % conv):
+        return None
+    return conv
 
 
 def cmd_handoff(args):
@@ -1282,6 +1320,10 @@ def cmd_handoff(args):
         section = "## %s — handoff\n\n%s" % (datetime.now().strftime("%Y-%m-%d"),
                                                re.sub(r"^#+ .*\n+", "", section, count=1)
                                                if section.startswith("#") else section)
+    conv = getattr(args, "conversation", None) or current_conversation()
+    if conv and not CONV_MARK.search(section):
+        head, _, rest = section.partition("\n")
+        section = "%s\n<!-- conversation: %s -->\n%s" % (head, conv[:128], rest)
     text = open(SNAPSHOT, encoding="utf-8").read() if os.path.exists(SNAPSHOT) else ""
     at = re.search(r"(?m)^" + re.escape(INDEX_HEADING) + r"\s*$", text)
     if at:
@@ -2524,6 +2566,9 @@ def main():
     p.add_argument("--promote", default="none", help="all | none | bullet numbers like 1,3")
     p.add_argument("--type", default="reference", choices=TYPES)
     p.add_argument("--expires-days", type=int, default=None, help="as for promote")
+    p.add_argument("--conversation", default=None,
+                   help="chat id to stamp (default: $AGENT_SPEC_CONVERSATION_ID, else the newest event's "
+                        "chat if under 15 minutes old)")
     p.set_defaults(func=cmd_handoff)
 
     p = sub.add_parser("propose", help="queue a fact for approval in the dashboard (PI-009)")

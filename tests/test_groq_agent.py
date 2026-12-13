@@ -5,6 +5,7 @@ and --resume. Every call goes to an in-process fake on loopback; nothing leaves 
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,27 @@ from test_local_agent import RECORDER  # noqa: E402
 
 AGENT = os.path.join(REPO, "bin", "agent-spec-ollama-agent.py")
 KEY = "gsk_" + "A1b2C3d4" * 6
+
+
+def run(argv, timeout, env):
+    """subprocess.run that, on timeout, makes every Python process in the child's group dump its
+    stack (PYTHONFAULTHANDLER + SIGABRT) and fails with that dump. A selftest run once hung here
+    for 174.8 s and never reproduced; the bare TimeoutExpired it raised said nothing about where."""
+    env = dict(env, PYTHONFAULTHANDLER="1")
+    child = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                             text=True, env=env, start_new_session=True)
+    try:
+        out, err = child.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid, signal.SIGABRT)
+        try:
+            out, err = child.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            out, err = child.communicate()
+        raise AssertionError("%s hung past %ss; child stacks:\n%s\nstdout tail:\n%s"
+                             % (os.path.basename(argv[1]), timeout, err[-6000:], out[-2000:]))
+    return subprocess.CompletedProcess(argv, child.returncode, out, err)
 CLEAR = ("GROQ_API_KEY", "AGENT_SPEC_GROQ_URL", "AGENT_SPEC_ALLOW_REMOTE_MODELS", "AGENT_SPEC_OLLAMA_URL",
          "AGENT_SPEC_OLLAMA_MODEL")
 
@@ -96,8 +118,8 @@ class GroqAgentTest(unittest.TestCase):
         if fake_url:
             env["AGENT_SPEC_GROQ_URL"] = fake.url
         env.update(env_extra or {})
-        proc = subprocess.run([sys.executable, AGENT, "-p", "--workspace", self.project, "--model", "groq:test-model",
-                               *extra, prompt], capture_output=True, text=True, timeout=60, env=env)
+        proc = run([sys.executable, AGENT, "-p", "--workspace", self.project, "--model", "groq:test-model",
+                    *extra, prompt], 60, env)
         lines = [json.loads(x) for x in proc.stdout.splitlines() if x.strip()]
         return proc, lines, fake
 
@@ -208,9 +230,8 @@ class GroqAgentTest(unittest.TestCase):
             fh.write(json.dumps({"id": "t", "turns": [{"prompt": "a?", "expect": ["done"]}, {"prompt": "b?"}]}) + "\n")
         env = {k: v for k, v in os.environ.items() if k not in CLEAR}
         env.update(HOOK_LOG=self.log, HOME=self.tmp, GROQ_API_KEY=KEY, AGENT_SPEC_GROQ_URL=fake.url)
-        proc = subprocess.run([sys.executable, os.path.join(REPO, "bin", "agent-spec-cursor-bench.py"), "--agent",
-                               "local", "--model", "groq:test-model", "--project", self.project, "--tasks", tasks],
-                              capture_output=True, text=True, timeout=120, env=env)
+        proc = run([sys.executable, os.path.join(REPO, "bin", "agent-spec-cursor-bench.py"), "--agent",
+                    "local", "--model", "groq:test-model", "--project", self.project, "--tasks", tasks], 120, env)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         with open(os.path.join(self.project, ".agent-spec", "eval", "cursor-bench-results.jsonl")) as fh:
             rows = [json.loads(x) for x in fh]

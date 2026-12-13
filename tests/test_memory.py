@@ -715,6 +715,72 @@ def test_digest_without_files_in_play_names_no_related_sessions():
         assert "related sessions" not in out, out
 
 
+def _events(t, rows):
+    import json
+    d = os.path.join(t, ".agent-spec", "metrics")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "events.jsonl"), "w", encoding="utf-8") as fh:
+        for row in rows:
+            fh.write(json.dumps(row) + "\n")
+
+
+def _utc(minutes_ago):
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def test_handoff_stamps_its_chat_and_links_the_files_that_chat_touched():
+    """LL-018 touched: the section names no file, but its chat read serve.py."""
+    import json
+    with tempfile.TemporaryDirectory() as t:
+        _links_fixture(t)
+        _events(t, [{"ts": _utc(300), "conversation_id": "old-chat", "target": "file_path=docs/notes.md"},
+                    {"ts": _utc(2), "conversation_id": "chat-1", "target": "file_path=bin/aspec_platform/serve.py"},
+                    {"ts": _utc(1), "conversation_id": "chat-1", "target": "command=cat nope/missing.py"}])
+        with open(os.path.join(t, ".agent-spec", "HANDOFF.md"), "w") as fh:
+            fh.write("## 2026-12-12 — stamped\n\n- Moved the port default.\n")
+        res = run(t, "handoff")
+        assert res.returncode == 0, res.stderr
+        body = open(os.path.join(t, ".agent-spec", "SESSION-SNAPSHOT.md")).read()
+        assert "## 2026-12-12 — stamped\n<!-- conversation: chat-1 -->\n" in body, body
+        assert run(t, "links").returncode == 0
+        data = json.load(open(os.path.join(t, ".agent-spec", "memory", "links.json")))
+        sec = next(i for i in data["items"] if i["id"] == "2026-12-12 — stamped")
+        assert sec["edges"] == [["touched", "bin/aspec_platform/serve.py"]], sec
+        assert sec["title"] == "Moved the port default.", sec  # the stamp is not a summary
+
+
+def test_handoff_does_not_stamp_a_stale_chat_and_honours_an_explicit_id():
+    with tempfile.TemporaryDirectory() as t:
+        _links_fixture(t)
+        _events(t, [{"ts": _utc(60), "conversation_id": "stale", "target": "file_path=docs/notes.md"}])
+        snap = os.path.join(t, ".agent-spec", "SESSION-SNAPSHOT.md")
+        with open(os.path.join(t, ".agent-spec", "HANDOFF.md"), "w") as fh:
+            fh.write("## 2026-12-12 — a\n\n- One.\n")
+        assert run(t, "handoff").returncode == 0
+        assert "conversation:" not in open(snap).read()
+        with open(os.path.join(t, ".agent-spec", "HANDOFF.md"), "w") as fh:
+            fh.write("## 2026-12-13 — b\n\n- Two.\n")
+        assert run(t, "handoff", "--conversation", "given-id").returncode == 0
+        assert "<!-- conversation: given-id -->" in open(snap).read()
+
+
+def test_digest_names_an_archived_session_whose_chat_touched_the_file_in_play():
+    with tempfile.TemporaryDirectory() as t:
+        _links_fixture(t)
+        _events(t, [{"ts": "2026-11-20T10:00:00.000Z", "conversation_id": "eve",
+                     "target": "file_path=bin/aspec_platform/serve.py"}])
+        arch = os.path.join(t, ".agent-spec", "memory", "snapshots", "snapshots-2026-11.md")
+        raw = open(arch, encoding="utf-8").read().replace(
+            "## 2026-11-20 — evening\n", "## 2026-11-20 — evening\n<!-- conversation: eve -->\n")
+        open(arch, "w", encoding="utf-8").write(raw)
+        with open(os.path.join(t, "bin", "aspec_platform", "serve.py"), "a") as fh:
+            fh.write("z = 3\n")  # in play; no section text names it
+        out = run(t, "digest").stdout
+        related = [l for l in out.splitlines() if l.startswith("- related sessions")]
+        assert related and "2026-11-20 — evening" in related[0], out
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in tests:

@@ -138,7 +138,7 @@ never need a broad search.
 |---|---|---|---|
 | Facts | `.agent-spec/memory/facts/<id>.md` (frontmatter + body) | `agent-spec-memory.py` only | Digest, dashboard, retrieval |
 | Retired facts | `.agent-spec/memory/archived/`, `.agent-spec/memory/forgotten/`; superseded facts stay in `facts/` with `status: superseded` | Same CLI | Dashboard history, Restore |
-| Fact evidence | `.agent-spec/memory/fact-stats.json` (hits, last hit, recurrence verdict), `.agent-spec/memory/links.json` (fact → files) | `reinforce`, `write_links` | Digest ranking, dashboard |
+| Fact evidence | `.agent-spec/memory/fact-stats.json` (hits, last hit, recurrence verdict), `.agent-spec/memory/links.json` (fact → files; snapshot section → files it names, and the files its chat touched, joined through the `<!-- conversation: id -->` stamp `handoff` writes) | `reinforce`, `write_links` | Digest ranking, dashboard |
 | Session snapshot | `.agent-spec/SESSION-SNAPSHOT.md`, older months rolled into `.agent-spec/memory/snapshots/snapshots-YYYY-MM.md` | `/agent-spec-snapshot`, roll-up | Digest (newest section only) |
 | Staged candidates | `.agent-spec/memory/staged-candidates.jsonl` (cap 15 pending + 15 reviewed) | Session end (friction, corrections) | Consolidation |
 | Proposals | `.agent-spec/memory/proposed/`, `.agent-spec/memory/proposed-rules/` | Consolidation, `/agent-spec-learn` | Inbox › Proposals |

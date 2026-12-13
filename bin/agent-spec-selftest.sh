@@ -10,6 +10,9 @@ PY=python3
 
 ok() { echo "  OK: $*"; }
 bad() { echo "  FAIL: $*"; FAILS=$((FAILS+1)); }
+# A failed suite's full log outlives the run, which deletes $WORK on exit.
+KEEP="${TMPDIR:-/tmp}/agent-spec-selftest-failures"
+keep_log() { mkdir -p "$KEEP" && cp "${WORK}/$1.log" "$KEEP/$1-$(date +%Y%m%d-%H%M%S).log" && echo "        log kept: $KEEP" || true; }
 FAILS=0
 
 echo "[1] package shape"
@@ -125,6 +128,7 @@ for t in test_memory test_consolidate test_reinforce test_friction test_crux tes
       ok "${t}: $(tail -1 "${WORK}/${t}.log")"
     else
       bad "${t} failed — $(tail -5 "${WORK}/${t}.log" | tr '\n' ' ')"
+      keep_log "$t"
     fi
   else
     bad "${t}.py missing"
@@ -154,6 +158,7 @@ while read -r t; do
     ok "${t}: $(tail -1 "${WORK}/${t}.log")"
   else
     bad "${t} failed — $(tail -5 "${WORK}/${t}.log" | tr '\n' ' ')"
+    keep_log "$t"
   fi
 done < "${HOME_DIR}/tests/platform-suites.txt"
 for wf in "${HOME_DIR}"/skills/agent-spec-wf-*/SKILL.md; do
