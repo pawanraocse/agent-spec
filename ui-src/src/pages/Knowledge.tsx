@@ -295,7 +295,7 @@ function ConsolidationCard({ c, busy, onChange }: { c: Consolidation; busy: bool
   const p = c.pending;
   return (
     <Card>
-      <CardHeader title="Consolidation" subtitle="Runs in the background after sessions: merges duplicates and rewrites unclear facts. Every change can be undone."
+      <CardHeader title="Consolidation" subtitle={<span data-figure-exempt>Runs in the background after sessions and past 70 facts: merges duplicates, retires stale facts, keeps the newer side of a conflict. Every change can be undone.</span>}
         right={<span className="flex items-center gap-1">
           {c.due ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => onChange({ action: "dismiss" })}>Dismiss</Button> : null}
           <Button size="sm" variant="outline" disabled={busy} onClick={() => onChange({ action: "consolidate" })}><Play size={12} aria-hidden /> Run now</Button>

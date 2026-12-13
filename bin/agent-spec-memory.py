@@ -546,7 +546,33 @@ def cmd_add(args):
         print("! %d active facts, cap is %d. Consolidate (add --supersedes id1,id2,...) or forget "
               "some: the digest shows only what fits its byte cap, ranked by the files in play, "
               "then constraints, then age." % (active, FACT_CAP))
+    if autostart_consolidation():
+        print("! over %d active facts: started a background consolidation run" % AUTO_CONSOLIDATE_AT)
     return 0
+
+
+def autostart_consolidation():
+    """LL-021: past AUTO_CONSOLIDATE_AT active facts, start one detached `consolidate --run --log`.
+    At most one start per BACKLOG_COOLDOWN_H (a mark file), never from inside a run, and off with
+    AGENT_SPEC_AUTO_CONSOLIDATE=0 or the dashboard's learn-consolidate switch. True when started."""
+    if _NO_AUTOSTART or os.environ.get("AGENT_SPEC_AUTO_CONSOLIDATE") == "0" \
+            or not _automation_enabled("learn-consolidate") or _effective_active() <= AUTO_CONSOLIDATE_AT:
+        return False
+    try:
+        if time.time() - os.path.getmtime(AUTOSTART_MARK) < BACKLOG_COOLDOWN_H * 3600:
+            return False
+    except OSError:
+        pass
+    try:
+        os.makedirs(os.path.dirname(AUTOSTART_MARK), exist_ok=True)
+        with open(AUTOSTART_MARK, "w", encoding="utf-8") as fh:
+            fh.write(_now() + "\n")
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "consolidate", "--run", "--log"],
+                         cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        return False
+    return True
 
 
 def cmd_list(args):
@@ -1444,8 +1470,8 @@ def cmd_rotate(args):
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         target = os.path.join(ARCHIVE, "snapshots-through-%s.md" % stamp)
         _write_atomic(target, "# Archived session snapshots\n\n"
-                              "> Rotated out of SESSION-SNAPSHOT.md on %s. Nothing here is deleted;\n"
-                              "> it is moved so the live file stays small enough to load in full.\n\n"
+                              "> Rotated out of SESSION-SNAPSHOT.md on %s, so the live file stays small enough to\n"
+                              "> load in full. Retention later distils it into LEARNINGS.md.\n\n"
                               % datetime.now().strftime("%Y-%m-%d") + "".join(archived))
         # Each bullet names its file, so it stays findable after it leaves the live file.
         for sec in archived:
@@ -1502,7 +1528,8 @@ def consolidate_snapshots(keep_recent=3, older_than_days=14, dry_run=False):
         target = os.path.join(ARCHIVE, "snapshots-%s.md" % month)
         text = open(target, encoding="utf-8").read() if os.path.exists(target) else (
             "# Archived session snapshots — %s\n\n> Rotation files from this month, rolled into one. "
-            "Nothing is deleted.\n\n" % month)
+            "Retention distils it into LEARNINGS.md %d days after the month ends.\n\n"
+            % (month, RETAIN_DAYS))
         seen = {sec.strip() for sec in _split_snapshot(text)[1]}
         carried = []
         for n in files:
@@ -1545,6 +1572,205 @@ def cmd_consolidate_snapshots(args):
     return 0
 
 
+# LL-019: archive retention. A month file holds whole sessions: what was done, what was open,
+# which files to load next. Months later almost none of it is worth reading, and .agent-spec/ is
+# not in git, so it is never pruned by anything else. What a later session can act on is the
+# decisions, the corrections to earlier work and the gotchas. Retention keeps those bullets in
+# LEARNINGS.md, stages the strongest few for P2 to propose as facts, and removes the month file.
+# The removal is final: only the distilled bullets and the archive index lines survive.
+RETAIN_DAYS = 30          # a month file is distilled once its month ended this many days ago
+RETAIN_STAGE_MAX = 5      # new bullets staged for P2 per run (P2 is due at DUE_STAGED)
+LEARNINGS = os.path.join(ARCHIVE, "LEARNINGS.md")
+LEARNINGS_HEAD = ("# Learnings distilled from archived snapshots\n\n"
+                  "> Decisions, corrections and gotchas kept from month files that retention removed\n"
+                  "> (`agent-spec-memory.py retain-snapshots`). The rest of each session's text is gone.\n")
+MONTH_RE = re.compile(r"^snapshots-(\d{4})-(\d{2})\.md$")
+LEARN_HEAD_RE = re.compile(r"(?i)\b(correction|mistake|wrong|regress|root cause|gotcha|lesson|pitfall|"
+                           r"learn|decision|decided|constraint|rejected)")
+LEARN_OPEN_RE = re.compile(r"(?i)\b(open|pending|undecided|to decide|next|todo|not done)\b")
+LEARN_LEAD_RE = re.compile(r"(?i)^\**(gotcha|lesson|decision|correction|constraint|root cause)\b")
+LEARNED_LINE_RE = re.compile(r"^- \*\*\w+\*\* \([^)]*\) ")
+LEARN_ORDER = {"correction": 0, "gotcha": 1, "constraint": 2, "decision": 3}
+
+
+def _learn_kind(word):
+    w = word.lower()
+    if re.search(r"correction|mistake|wrong|regress|root cause", w):
+        return "correction"
+    if w in ("gotcha", "lesson", "pitfall") or w.startswith("learn"):
+        return "gotcha"
+    return "constraint" if w == "constraint" else "decision"
+
+
+def _learning_bullets(section):
+    """[(kind, text)] for the bullets of one snapshot section a later session can act on: those
+    under a decision, correction or gotcha subheading, and any bullet that leads with such a label.
+    'Done', 'Open items', 'Decisions open' and 'Load these files' are narrative or open questions
+    and drop out."""
+    body = section.partition("\n")[2]
+    out, kind, cur = [], None, None
+    for line in body.split("\n"):
+        if line.startswith("#"):
+            m = None if LEARN_OPEN_RE.search(line) else LEARN_HEAD_RE.search(line)  # 'Decisions open' asks
+            kind, cur = (_learn_kind(m.group(1)) if m else None), None
+            continue
+        bullet = re.match(r"^(?:[-*]|\d+\.)\s+(.*)$", line)
+        if bullet:
+            text = bullet.group(1).strip()
+            lead = LEARN_LEAD_RE.match(text)
+            k = kind or (_learn_kind(lead.group(1)) if lead else None)
+            cur = [k, text] if k else None
+            if cur:
+                out.append(cur)
+        elif cur is not None and line.startswith((" ", "\t")) and line.strip():
+            cur[1] += " " + line.strip()  # a wrapped or nested line continues the bullet
+        elif line.strip():
+            cur = None
+    out = [(k, " ".join(t.replace("**", "").split())) for k, t in out]
+    return [(k, t) for k, t in out if len(t) >= 15 and not t.endswith("?")]  # a question decides nothing
+
+
+def _words(text):
+    return set(re.findall(r"[a-z0-9_./-]{3,}", (text or "").lower()))
+
+
+def _covered(text, known):
+    """True when `text` says what a known fact or kept bullet already says (word-set overlap)."""
+    w = _words(text)
+    return not w or any(k and len(w & k) / len(w | k) >= 0.6 for k in known)
+
+
+def retain_snapshots(older_than_days=RETAIN_DAYS, dry_run=False, stage=True):
+    """LL-019: distil month files whose month ended `older_than_days` or more ago into
+    LEARNINGS.md, move their index blocks to ARCHIVE-INDEX.md, point index references at
+    LEARNINGS.md, remove the month files, and stage the strongest new bullets for P2.
+    Returns {"files": [...], "sections": n, "kept": n, "staged": n}."""
+    res = {"files": [], "sections": 0, "kept": 0, "staged": 0}
+    if not os.path.isdir(ARCHIVE):
+        return res
+    today = datetime.now().date()
+    for n in sorted(os.listdir(ARCHIVE)):
+        m = MONTH_RE.match(n)
+        if not m:
+            continue
+        y, mo = int(m.group(1)), int(m.group(2))
+        month_end = (datetime(y + mo // 12, mo % 12 + 1, 1) - timedelta(days=1)).date()
+        if (today - month_end).days >= older_than_days:
+            res["files"].append(n)
+    if dry_run or not res["files"]:
+        return res
+    learned = open(LEARNINGS, encoding="utf-8").read() if os.path.exists(LEARNINGS) else LEARNINGS_HEAD
+    known = [_words(f.get("body")) for f in load_facts() if is_active(f)]
+    known += [_words(LEARNED_LINE_RE.sub("", l)) for l in learned.split("\n") if l.startswith("- ")]
+    fresh = []
+    for n in res["files"]:
+        _pre, sections, index = _split_snapshot(open(os.path.join(ARCHIVE, n), encoding="utf-8").read())
+        block = []
+        for sec in sections:
+            res["sections"] += 1
+            name = _heading_name(sec.partition("\n")[0])[:60]
+            for kind, text in _learning_bullets(sec):
+                if _covered(text, known):
+                    continue
+                known.append(_words(text))
+                block.append("- **%s** (%s) %s" % (kind, re.sub(r"[()]", "", name), text[:500]))
+                fresh.append((kind, text, name))
+        if block:
+            learned = learned.rstrip("\n") + "\n\n## %s\n\n" % n[len("snapshots-"):-len(".md")] + \
+                "\n".join(block) + "\n"
+        res["kept"] += len(block)
+        _append_archive_index(index)
+    _write_atomic(LEARNINGS, learned)
+    for path in (ARCHIVE_INDEX, SNAPSHOT):
+        if os.path.exists(path):
+            body = open(path, encoding="utf-8").read()
+            new = body
+            for n in res["files"]:
+                new = new.replace(n, os.path.basename(LEARNINGS))
+            if new != body:
+                _write_atomic(path, new)
+    for n in res["files"]:
+        os.remove(os.path.join(ARCHIVE, n))
+    if stage and fresh:
+        res["staged"] = _stage_learnings(fresh)
+    return res
+
+
+def _stage_learnings(fresh):
+    """Queue the strongest new bullets (corrections first, then gotchas, constraints, decisions;
+    newest first within a kind) in staged-candidates.jsonl, where P2 reads them and proposes the
+    ones still true as facts for a person to approve. Returns how many were added."""
+    picked = sorted(reversed(fresh), key=lambda f: LEARN_ORDER.get(f[0], 9))[:RETAIN_STAGE_MAX]
+    rows = []
+    try:
+        with open(STAGED, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    rows.append(row)
+    except OSError:
+        pass
+    have = {str(r.get("candidate") or "") for r in rows}
+    ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    added = 0
+    for kind, text, name in picked:
+        cand = ("%s (archived session %s): %s" % (kind, name, text))[:300]
+        if cand in have:
+            continue
+        rows.append({"session_id": "archive:%s" % name, "ts": ts, "task": "snapshot retention",
+                     "candidate": cand, "status": "pending", "kind": "archive-%s" % kind})
+        added += 1
+    if added:
+        os.makedirs(os.path.dirname(STAGED), exist_ok=True)
+        _write_atomic(STAGED, "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
+    return added
+
+
+def cmd_retain_snapshots(args):
+    res = retain_snapshots(args.older_than_days, args.dry_run, stage=not args.no_stage)
+    if not res["files"]:
+        print("nothing to distil (month files are kept until their month ended %d days ago)."
+              % args.older_than_days)
+        return 0
+    if args.dry_run:
+        print("would distil %s into %s" % (", ".join(res["files"]), os.path.relpath(LEARNINGS, ROOT)))
+        return 0
+    print("distilled %d month file(s) (%d sections) into %s: %d bullet(s) kept, %d staged for P2; removed %s"
+          % (len(res["files"]), res["sections"], os.path.relpath(LEARNINGS, ROOT), res["kept"],
+             res["staged"], ", ".join(res["files"])))
+    return 0
+
+
+HANDOFF_SALVAGE_S = 120  # younger than this, another chat may be about to run `handoff` itself
+
+
+def salvage_handoff(session=None):
+    """An orphan HANDOFF.md: the agent wrote its section and the chat ended before `handoff` ran.
+    The next chat's Write would overwrite it unread, so hygiene inserts it instead (no promote).
+    An empty one is removed. Returns "inserted", "removed" or None."""
+    import contextlib
+    import io
+    try:
+        age = time.time() - os.path.getmtime(HANDOFF)
+    except OSError:
+        return None
+    if age < HANDOFF_SALVAGE_S:
+        return None
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        code = cmd_handoff(argparse.Namespace(file=None, promote="none", type="reference",
+                                              expires_days=None, conversation=session))
+    if code == 0:
+        return "inserted"
+    try:
+        os.remove(HANDOFF)
+        return "removed"
+    except OSError:
+        return None
+
+
 def _automation_enabled(name):
     """The dashboard's Automations switch (HA-006): .agent-spec/automation.json {"disabled": [...]}."""
     try:
@@ -1562,6 +1788,9 @@ def cmd_hygiene(args):
     started = datetime.now()
     parts, status = [], "ok"
     try:
+        salvaged = salvage_handoff(args.session)
+        if salvaged:
+            parts.append("%s an orphan HANDOFF.md" % salvaged)
         doomed = archive_retired()
         if doomed:
             parts.append("archived %d retired fact(s)" % len(doomed))
@@ -1570,6 +1799,11 @@ def cmd_hygiene(args):
         if rolled:
             parts.append("rolled %d snapshot file(s) into %s"
                          % (rolled, ", ".join("snapshots-%s.md" % m for m in sorted(groups))))
+        if _automation_enabled("snapshot-retention"):
+            kept = retain_snapshots()
+            if kept["files"]:
+                parts.append("distilled %d month file(s) into LEARNINGS.md (%d bullet(s) kept, %d staged)"
+                             % (len(kept["files"]), kept["kept"], kept["staged"]))
     except (OSError, ValueError) as exc:
         status = "failed"
         parts.append("%s: %s" % (type(exc).__name__, exc))
@@ -1987,6 +2221,30 @@ DUE_SESSIONS = 10
 DUE_DAYS = 7
 DUE_STAGED = 5
 RUN_COOLDOWN_H = 24
+# Over FACT_CAP the digest picks its ~5 facts out of noise, and one 12-action run spends most of its
+# actions on rewrites, which shrink nothing. Backlog mode sends one prompt per fact type (disjoint
+# batches, so a merge in one cannot invalidate another), asks for merges and retirements only, and
+# may run hourly until the count is under the cap.
+BACKLOG_PASSES = 4
+# A "retire" action is a proposal: the fact stays active until a person approves it in Inbox ›
+# Proposals, which runs `forget`. Before LL-020 it was only written to consolidation-runs.jsonl,
+# which no approval screen reads, so every proposed retirement was lost and the count never fell.
+RETIRE_PROPOSED = os.path.join(SPEC, "memory", "proposed-retire")
+# LL-021: the model decides like a maintainer. A retirement or the losing side of a conflict (the older
+# fact) is applied at once and recorded with an Undo, so memory shrinks without a person in the loop.
+# Constraints still wait for a person, and at most AUTO_RETIRE_MAX facts leave per run.
+AUTO_RETIRE_MAX = 8        # per run, across all backlog passes
+# Who may retire without a person. A live run on 2026-12-13 showed why: qwen2.5-coder:7b retired 12
+# sound facts in one run, giving "No longer relevant." or "covered by the merged fact" for merges the
+# validator had rejected. A local model's retirements are proposals unless AGENT_SPEC_TRUST_LOCAL_MODEL=1.
+TRUSTED_RETIRE = ("in-chat", "cursor-agent")
+RETIRE_REASON_MIN = 25     # "No longer relevant." is not a reason
+# Past this many active facts, whatever writes one (a Cursor chat, Claude Code, the CLI) starts a
+# detached consolidation run at once instead of waiting for Cursor's sessionEnd.
+AUTO_CONSOLIDATE_AT = 70
+AUTOSTART_MARK = os.path.join(SPEC, "memory", ".consolidate-autostart")
+_NO_AUTOSTART = []  # non-empty while apply_actions writes merged facts: no run starts another
+BACKLOG_COOLDOWN_H = 1
 LOCK_STALE_S = 900
 PROMPT_BYTES = 12000
 MAX_ACTIONS = 12
@@ -2001,8 +2259,9 @@ coding-agent chat, so fewer, sharper facts are better. Return ONLY a JSON object
   {"op":"merge","ids":["id1","id2",...],"type":"constraint|decision|gotcha|reference","subject":"...","text":"...","addresses":"category"}
      one fact replaces several that say the same thing or belong together
   {"op":"rewrite","id":"id","subject":"...","text":"..."}   a sharper version of one fact
-  {"op":"conflict","ids":["id1","id2"],"note":"..."}         two facts disagree; a human decides
-  {"op":"retire","id":"id","reason":"..."}                    stale or no longer true; a human decides
+  {"op":"conflict","ids":["id1","id2"],"note":"..."}         two facts disagree; the newer one is kept and the older retired
+  {"op":"retire","id":"id","reason":"..."}                    stale, history, covered by another fact (name its id), or unused;
+     the reason says why in a full sentence. Never retire a fact you also merge in this answer
   {"op":"remember","type":"...","subject":"...","text":"...","addresses":"category","evidence":"..."}  a new fact from a staged correction or repeated friction
   {"op":"rule","ids":["id1",...],"text":"..."}  facts that are a standing rule of this project, to move into
      the learned rules file (a person approves it). Only facts observed in 3+ sessions (see "sessions" below);
@@ -2012,6 +2271,9 @@ Rules for "text": the first line is the rule itself, what to do or avoid, readab
 "**How to apply:** ...", each on its own line. The whole text at most 400 bytes. Keep every negation (never, not, no, avoid) and every
 `backticked` identifier and file path of the facts you replace, or the change is rejected. Never invent
 facts, numbers or paths. "subject" is a short noun phrase, never repeated at the start of "text".
+Decide as a careful maintainer of this project would: keep what still prevents a mistake, merge what says
+the same thing twice, retire what only records history or what `used=0/N` (injected N times, never relevant)
+shows nobody needs. When two facts disagree, the newer one usually reflects the current code.
 Skip anything you are unsure about: an empty "actions" list is a valid answer.""" % MAX_ACTIONS
 
 
@@ -2038,6 +2300,27 @@ def _age_days(iso):
         return (datetime.now() - datetime.fromisoformat(iso)).total_seconds() / 86400
     except (TypeError, ValueError):
         return None
+
+
+def _pending_retires():
+    """Fact ids with a retirement waiting for a person."""
+    try:
+        return {n[:-5] for n in os.listdir(RETIRE_PROPOSED) if n.endswith(".json")}
+    except OSError:
+        return set()
+
+
+def _propose_retire(fact, reason, model):
+    """One file per fact; a second proposal for the same fact keeps the first. True when written."""
+    os.makedirs(RETIRE_PROPOSED, exist_ok=True)
+    path = os.path.join(RETIRE_PROPOSED, fact["id"] + ".json")
+    if os.path.exists(path):
+        return False
+    _write_atomic(path, json.dumps({
+        "fact_id": fact["id"], "type": fact.get("type"), "subject": fact.get("subject"),
+        "body": fact.get("body"), "reason": " ".join(str(reason or "").split())[:300],
+        "model": model, "proposed_at": _now()}, indent=1, ensure_ascii=False))
+    return True
 
 
 def _staged_pending():
@@ -2095,8 +2378,17 @@ def _clusters(facts):
     return sorted(out, key=lambda c: -len(c["ids"]))
 
 
+def _usage(fid, stats):
+    """'hits/injected' from fact-stats.json (chats where the fact was relevant / chats it rode the
+    digest into), or None when it was never injected. The model's evidence for what nobody needs."""
+    st = stats.get("facts", {}).get(fid) or {}
+    injected = len(st.get("injected") or [])
+    return "%d/%d" % (len(st.get("hits") or []), injected) if injected else None
+
+
 def consolidation_candidates():
     facts = [f for f in load_facts() if is_active(f)]
+    stats = _load_stats()
     pairs = [{"kind": k, "ids": [a, b], "note": msg} for k, a, b, msg in lint_facts(facts)
              if k in ("DUP-KEY", "DUP-BODY", "CONFLICT")]
     dup_prefix = []
@@ -2112,8 +2404,8 @@ def consolidation_candidates():
         "crux": [fid for fid, _ in crux_violations(facts)][:MAX_ACTIONS],
         "ineffective": sorted(fid for fid, st in _load_stats()["facts"].items()
                               if st.get("verdict") in ("more", "flat") and any(f["id"] == fid for f in facts)),
-        "facts": {f["id"]: {k: f.get(k) for k in ("type", "subject", "body", "created", "addresses", "source")}
-                  for f in facts},
+        "facts": {f["id"]: dict({k: f.get(k) for k in ("type", "subject", "body", "created", "addresses", "source")},
+                                used=_usage(f["id"], stats)) for f in facts},
     }
 
 
@@ -2127,6 +2419,8 @@ def consolidation_due(state=None, cands=None):
     if age is not None and age >= DUE_DAYS:
         reasons.append("%d days since the last run" % int(age))
     active = sum(1 for f in load_facts() if is_active(f)) if cands is None else cands["active"]
+    active -= len(_pending_retires() & ({f["id"] for f in load_facts() if is_active(f)} if cands is None
+                                        else set(cands["facts"])))
     if active > FACT_CAP:
         reasons.append("%d active facts over the cap of %d" % (active, FACT_CAP))
     staged = len(_staged_pending()) if cands is None else len(cands["staged"])
@@ -2171,10 +2465,11 @@ def consolidation_prompt(cands):
     shown = 0
     for fid in order:
         f = facts[fid]
-        block = "- id=%s type=%s subject=%s created=%s%s%s\n  %s\n" % (
+        block = "- id=%s type=%s subject=%s created=%s%s%s%s\n  %s\n" % (
             fid, f.get("type"), f.get("subject"), f.get("created"),
             " addresses=%s" % f["addresses"] if f.get("addresses") else "",
             " sessions=%d" % cands["sessions"][fid] if cands.get("sessions", {}).get(fid) else "",
+            " used=%s" % f["used"] if f.get("used") else "",
             " ".join((f.get("body") or "").split()))
         if len((text + block).encode("utf-8")) > budget:
             break
@@ -2183,6 +2478,67 @@ def consolidation_prompt(cands):
     if shown < len(order):
         text += "(%d more facts not shown; leave them alone)\n" % (len(order) - shown)
     return text
+
+
+BACKLOG_HEAD = """Memory is over its cap: %d active facts, cap %d, so %d too many. This batch is %s.
+Reduce the count. Use "merge" for facts that say the same thing or belong together: the merged text
+keeps every negation and `backticked` identifier of the facts it replaces and fits the format, so merge
+two or three close facts rather than many loose ones. Use "retire" for a fact that is stale, only
+history, no longer true, or unused (used=0/N). Use "conflict" for two facts that disagree: the newer is
+kept. Do not "rewrite" a fact you are not merging. Skip what you are unsure of."""
+
+
+def _fact_age(f):
+    """Sort key, oldest first: the created date. File times are not used: any status edit rewrites
+    them, so two facts of the same day have no reliable order and a conflict between them is refused."""
+    return f.get("created") or ""
+
+
+def _effective_active():
+    """Active facts that are not waiting for approval to retire."""
+    ids = {f["id"] for f in load_facts() if is_active(f)}
+    return len(ids - _pending_retires())
+
+
+def backlog_prompts(cands):
+    """Over the cap, one prompt per fact type, largest type first. Facts are sorted by subject so
+    related ones sit together; a type too big for PROMPT_BYTES is split into more prompts."""
+    facts = cands["facts"]
+    waiting = _pending_retires() & set(facts)
+    by_type = {}
+    for fid, f in facts.items():
+        if fid in waiting:
+            continue
+        by_type.setdefault(f.get("type") or "gotcha", []).append(fid)
+    budget = PROMPT_BYTES - len(CONSOLIDATE_SYSTEM.encode("utf-8")) - 200
+    over = cands["active"] - len(waiting) - cands["cap"]
+    if over <= 0:
+        return []
+    prompts = []
+    for ftype, ids in sorted(by_type.items(), key=lambda kv: -len(kv[1])):
+        if len(ids) < 2:
+            continue
+        ids.sort(key=lambda i: ((facts[i].get("subject") or "").lower(), i))
+        blocks = []
+        for fid in ids:
+            f = facts[fid]
+            blocks.append("- id=%s subject=%s created=%s%s%s\n  %s\n" % (
+                fid, f.get("subject"), f.get("created"),
+                " sessions=%d" % cands["sessions"][fid] if cands.get("sessions", {}).get(fid) else "",
+                " used=%s" % f["used"] if f.get("used") else "",
+                " ".join((f.get("body") or "").split())))
+        size = len("".join(blocks).encode("utf-8"))
+        parts = max(1, -(-size // (budget - 900)))
+        per = -(-len(blocks) // parts)  # even parts: a one-fact tail can merge with nothing
+        chunks = [blocks[i:i + per] for i in range(0, len(blocks), per)]
+        for n, chunk in enumerate(chunks):
+            part = "the %d %s facts" % (len(ids), ftype) + (
+                " (part %d of %d)" % (n + 1, len(chunks)) if len(chunks) > 1 else "")
+            prompts.append(BACKLOG_HEAD % (cands["active"] - len(waiting), cands["cap"], over, part)
+                           + (" %d more already wait for approval to retire and are not shown." % len(waiting)
+                              if waiting else "")
+                           + "\n\nFacts (type %s):\n" % ftype + "".join(chunk))
+    return prompts
 
 
 def _parse_actions(text):
@@ -2219,13 +2575,25 @@ def _check_text(new_text, olds):
     return None
 
 
-def apply_actions(actions, model="in-chat"):
-    """Validate and apply. Returns the run record written to consolidation-runs.jsonl."""
+def _trusted_to_retire(model):
+    return str(model or "").startswith(TRUSTED_RETIRE) or os.environ.get("AGENT_SPEC_TRUST_LOCAL_MODEL") == "1"
+
+
+def apply_actions(actions, model="in-chat", mark_staged=True, retire_budget=None):
+    """Validate and apply. Returns the run record written to consolidation-runs.jsonl.
+    `mark_staged=False` for a backlog pass, whose prompt did not show the staged candidates."""
     import contextlib
     import io
     active = {f["id"]: f for f in load_facts() if is_active(f)}
     used = set()
+    auto_retired = retire_budget if retire_budget is not None else [0]  # shared across a run's passes
+    trusted = _trusted_to_retire(model)
+    # An id the same answer also merges or rewrites is that action's to decide: a separate
+    # retirement of it would stand even when the merge is rejected.
+    merging = {str(i) for x in (actions or []) if isinstance(x, dict) and x.get("op") in AUTO_OPS
+               for i in (x.get("ids") or ([x["id"]] if x.get("id") else []))}
     run = {"ts": _now(), "model": model, "applied": [], "proposed": [], "rejected": []}
+    _NO_AUTOSTART.append(1)
 
     def reject(a, why):
         run["rejected"].append({"op": str(a.get("op"))[:20], "ids": a.get("ids") or [a.get("id")], "why": why})
@@ -2252,6 +2620,41 @@ def apply_actions(actions, model="in-chat"):
                 continue
             pid = write_rule_proposal(ids, str(a.get("text")).strip(), active, model)
             run["proposed"].append({"op": op, "ids": ids, "id": pid, "note": str(a.get("text"))[:300]})
+            used.update(ids)
+            continue
+        if op in ("retire", "conflict"):
+            reason = " ".join(str(a.get("reason") or a.get("note") or "").split())[:300]
+            if op == "conflict":
+                if len(ids) != 2:
+                    reject(a, "conflict takes two ids")
+                    continue
+                pair = sorted((active[i] for i in ids), key=_fact_age)
+                if _fact_age(pair[0]) == _fact_age(pair[1]):
+                    reject(a, "conflict between facts of the same age: no newer one to keep")
+                    continue
+                target, kept = pair[0], pair[1]
+                reason = "conflicts with the newer %s%s" % (kept["id"], ": " + reason if reason else "")
+            else:
+                target, kept = active[ids[0]], None
+                if target["id"] in merging:
+                    reject(a, "%s is also in a merge or rewrite in this answer; that action decides it" % target["id"])
+                    continue
+                if len(reason) < RETIRE_REASON_MIN:
+                    reject(a, "a retirement needs a reason of at least %d characters that says why" % RETIRE_REASON_MIN)
+                    continue
+            if target.get("type") == "constraint" or not trusted or auto_retired[0] >= AUTO_RETIRE_MAX:
+                if not _propose_retire(target, reason, model):
+                    reject(a, "a retirement of %s is already waiting for approval" % target["id"])
+                    continue
+                run["proposed"].append({"op": op, "ids": ids, "note": reason})
+            else:
+                _move(target["path"], FORGOTTEN)
+                auto_retired[0] += 1
+                entry = {"op": op, "new_id": target["id"], "replaced": [target["id"]],
+                         "subject": target.get("subject"), "reason": reason}
+                if kept:
+                    entry["kept"] = kept["id"]
+                run["applied"].append(entry)
             used.update(ids)
             continue
         if op in PROPOSAL_OPS:
@@ -2314,10 +2717,13 @@ def apply_actions(actions, model="in-chat"):
             continue
         used.update(ids)
         run["applied"].append({"op": op, "new_id": m.group(1), "replaced": ids, "subject": subject})
+    _NO_AUTOSTART.clear()
+    if auto_retired[0]:
+        write_index()
     os.makedirs(os.path.dirname(CONSOLIDATION_RUNS), exist_ok=True)
     with open(CONSOLIDATION_RUNS, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(run, ensure_ascii=False) + "\n")
-    run["staged_reviewed"] = _mark_staged_reviewed()
+    run["staged_reviewed"] = _mark_staged_reviewed() if mark_staged else 0
     return run
 
 
@@ -2403,9 +2809,11 @@ def consolidate_run(force=False, log=False, session=None):
     due, reason = consolidation_due(state, cands)
     if not due and not force:
         return "not due (%d sessions since the last run)" % int(state.get("sessions_since") or 0)
+    backlog = cands["active"] - len(_pending_retires() & set(cands["facts"])) > FACT_CAP
+    cooldown = BACKLOG_COOLDOWN_H if backlog else RUN_COOLDOWN_H
     last = _age_days(state.get("last_attempt_at"))
-    if not force and last is not None and last * 24 < RUN_COOLDOWN_H:
-        return "due (%s) but in the %d h cooldown" % (reason, RUN_COOLDOWN_H)
+    if not force and last is not None and last * 24 < cooldown:
+        return "due (%s) but in the %d h cooldown" % (reason, cooldown)
     if not _take_lock():
         return "another consolidation is running"
     try:
@@ -2417,24 +2825,38 @@ def consolidate_run(force=False, log=False, session=None):
         if nothing:
             line, status, model = "nothing to consolidate", "ok", None
         else:
-            try:
-                text, model = _ask_model(CONSOLIDATE_SYSTEM, consolidation_prompt(cands))
-            except RuntimeError as exc:
-                state.update(needs_chat=True, due_reason=reason)
-                _write_state(state)
-                line = "no model answered (%s); the digest will ask once for /agent-spec-learn consolidate" % \
-                    str(exc)[:120]
-                if log:
-                    _log_automation("learn-consolidate", "skipped", line, started, session)
-                return line
-            actions = _parse_actions(text)
-            if actions is None:
+            prompts = (backlog_prompts(cands)[:BACKLOG_PASSES] if backlog else []) or [consolidation_prompt(cands)]
+            totals, answered, model, status = [0, 0, 0], 0, None, "ok"
+            budget = [0]
+            for n, prompt in enumerate(prompts):
+                try:
+                    text, model = _ask_model(CONSOLIDATE_SYSTEM, prompt)
+                except RuntimeError as exc:
+                    if n:
+                        break  # keep what the earlier passes applied
+                    state.update(needs_chat=True, due_reason=reason)
+                    _write_state(state)
+                    line = "no model answered (%s); the digest will ask once for /agent-spec-learn consolidate" \
+                        % str(exc)[:120]
+                    if log:
+                        _log_automation("learn-consolidate", "skipped", line, started, session)
+                    return line
+                actions = _parse_actions(text)
+                if actions is None:
+                    continue
+                answered += 1
+                run = apply_actions(actions, model, mark_staged=not backlog, retire_budget=budget)
+                for i, k in enumerate(("applied", "proposed", "rejected")):
+                    totals[i] += len(run[k])
+                if backlog and _effective_active() <= FACT_CAP:
+                    break
+            if not answered:
                 line, status = "%s answered without a JSON actions object; nothing changed" % model, "failed"
             else:
-                run = apply_actions(actions, model)
-                line = "%s: applied %d, proposed %d, rejected %d" % (
-                    model, len(run["applied"]), len(run["proposed"]), len(run["rejected"]))
-                status = "ok"
+                line = "%s: applied %d, proposed %d, rejected %d" % ((model,) + tuple(totals))
+                if backlog:
+                    line += " (backlog: %d of %d pass(es), %d active facts not awaiting retirement, cap %d)" % (
+                        answered, len(prompts), _effective_active(), FACT_CAP)
         if status == "ok":
             state.update(sessions_since=0, last_run_at=_now(), needs_chat=False, flag_shown=False, due_reason=None)
             _write_state(state)
@@ -2472,6 +2894,12 @@ def consolidation_digest_line():
 
 def undo_consolidation(new_id):
     fact = next((f for f in load_facts() if f.get("id") == new_id), None)
+    retired = os.path.join(FORGOTTEN, new_id + ".md")
+    if fact is None and os.path.isfile(retired):  # LL-021: a retirement is undone by bringing the fact back
+        os.makedirs(FACTS, exist_ok=True)
+        os.replace(retired, os.path.join(FACTS, new_id + ".md"))
+        write_index()
+        return "undid the retirement of %s: it is active again" % new_id, 0
     if fact is None:
         return "no fact with id '%s' in memory/facts/" % new_id, 2
     targets = [fact.get("supersedes")] + [m for m in re.split(r"[,\s]+", fact.get("merges") or "") if m]
@@ -2498,7 +2926,16 @@ def cmd_consolidate(args):
         print(json.dumps({"due": due, "reason": reason, "state": _read_state()}))
         return 0
     if args.prompt:
-        print(CONSOLIDATE_SYSTEM + "\n\n" + consolidation_prompt(consolidation_candidates()))
+        cands = consolidation_candidates()
+        if _effective_active() > FACT_CAP:  # the in-chat path drains a backlog the same way the job does
+            batches = backlog_prompts(cands)
+            n = min(max(1, args.batch), len(batches)) if batches else 0
+            if batches:
+                print(CONSOLIDATE_SYSTEM + "\n\n" + batches[n - 1] + "\n\n(Backlog batch %d of %d. After --apply, "
+                      "run --prompt --batch %d for the next one, until the count is under the cap.)"
+                      % (n, len(batches), n + 1 if n < len(batches) else 1))
+                return 0
+        print(CONSOLIDATE_SYSTEM + "\n\n" + consolidation_prompt(cands))
         return 0
     if args.apply:
         try:
@@ -2510,7 +2947,8 @@ def cmd_consolidate(args):
         if actions is None:
             print("%s holds no {\"actions\": [...]} object" % args.apply, file=sys.stderr)
             return 2
-        run = apply_actions(actions, "in-chat")
+        backlog = _effective_active() > FACT_CAP  # its prompt showed no staged rows
+        run = apply_actions(actions, "in-chat", mark_staged=not backlog)
         state = _read_state()
         state.update(sessions_since=0, last_run_at=_now(), needs_chat=False, flag_shown=False, due_reason=None)
         _write_state(state)
@@ -2642,6 +3080,13 @@ def main():
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_consolidate_snapshots)
 
+    p = sub.add_parser("retain-snapshots", help="distil month archives older than --older-than-days into "
+                       "LEARNINGS.md, stage the strongest bullets for P2, remove the month files")
+    p.add_argument("--older-than-days", type=int, default=RETAIN_DAYS)
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--no-stage", action="store_true", help="keep the bullets in LEARNINGS.md only")
+    p.set_defaults(func=cmd_retain_snapshots)
+
     p = sub.add_parser("rule-apply", help="apply an approved rule proposal (the dashboard's Proposals calls this)")
     p.add_argument("id")
     p.set_defaults(func=cmd_rule_apply)
@@ -2668,6 +3113,7 @@ def main():
     g.add_argument("--tick", action="store_true", help="count one session, then run if due (sessionEnd)")
     g.add_argument("--run", action="store_true", help="run now if due (or with --force)")
     p.add_argument("--force", action="store_true")
+    p.add_argument("--batch", type=int, default=1, help="with --prompt over the cap: which backlog batch (1-based)")
     p.add_argument("--log", action="store_true", help="append one row to metrics/automation.jsonl")
     p.add_argument("--session", default=None)
     p.set_defaults(func=cmd_consolidate)

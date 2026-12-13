@@ -81,6 +81,26 @@ def _facts(project):
     return out
 
 
+def _retires(project):
+    """LL-020: consolidation's proposals to retire a fact (memory/proposed-retire/<fact id>.json).
+    Approve runs `agent-spec-memory.py forget`, which moves the fact to memory/forgotten/."""
+    folder = os.path.join(_spec(project), "memory", "proposed-retire")
+    out = []
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                row = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(row, dict) and row.get("fact_id") == name[:-5]:
+            out.append({"kind": "retire", "id": name[:-5], "title": "retire [%s] %s" % (row.get("type"), row.get("subject")),
+                        "body": row.get("body"), "evidence": row.get("reason"), "proposed_at": row.get("proposed_at"),
+                        "_row": row, "_path": os.path.join(folder, name)})
+    return out
+
+
 def _rules(project):
     folder = os.path.join(_spec(project), "memory", "proposed-rules")
     out = []
@@ -161,7 +181,7 @@ def _experiences(project):
 
 
 def overview(project: str) -> dict:
-    items = _facts(project) + _rules(project) + _skills(project) + _experiences(project)
+    items = _facts(project) + _retires(project) + _rules(project) + _skills(project) + _experiences(project)
     public = [{k: v for k, v in i.items() if not k.startswith("_")} for i in items]
     log = _read_jsonl(os.path.join(_spec(project), "metrics", "proposals.jsonl"))
     return {"pending": public, "counts": dict(Counter(i["kind"] for i in public)),
@@ -186,10 +206,11 @@ def _reject(path):
 
 def decide(project: str, kind: str, item_id: str, decision: str) -> dict:
     allowed = {"fact": ("approve", "reject"), "rule": ("approve", "reject"), "skill": ("approve", "reject"),
-               "experience": ("promote", "deprecate")}
+               "retire": ("approve", "reject"), "experience": ("promote", "deprecate")}
     if kind not in allowed or decision not in allowed[kind]:
         raise ValueError("decision for %s must be one of %s" % (kind, ", ".join(allowed.get(kind, ()))))
-    source = {"fact": _facts, "rule": _rules, "skill": _skills, "experience": _experiences}[kind](project)
+    source = {"fact": _facts, "rule": _rules, "skill": _skills, "retire": _retires,
+              "experience": _experiences}[kind](project)
     item = next((i for i in source if i["id"] == item_id), None)
     if item is None:
         raise ValueError("no pending %s %r" % (kind, item_id))
@@ -213,6 +234,21 @@ def decide(project: str, kind: str, item_id: str, decision: str) -> dict:
         else:
             _reject(item["_path"])
             result = "moved to memory/proposed/rejected/"
+    elif kind == "retire":
+        if decision == "approve":
+            cli = _bin(project, "agent-spec-memory.py")
+            if not cli:
+                raise ValueError("agent-spec-memory.py not found in workspace")
+            res = subprocess.run([sys.executable, cli, "forget", item_id], cwd=project,
+                                 capture_output=True, text=True, timeout=30)
+            # Already gone (merged or forgotten since): the proposal has nothing left to do.
+            if res.returncode != 0 and "no fact with id" not in (res.stderr or ""):
+                raise ValueError("forget refused it: %s" % (res.stderr or res.stdout).strip()[:300])
+            result = res.stdout.strip().splitlines()[0] if res.stdout.strip() else "already retired"
+            os.remove(item["_path"])
+        else:
+            _reject(item["_path"])
+            result = "moved to memory/proposed-retire/rejected/; the fact stays"
     elif kind == "rule":
         if decision == "approve":
             cli = _bin(project, "agent-spec-memory.py")

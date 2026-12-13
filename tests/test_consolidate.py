@@ -131,7 +131,8 @@ def test_apply_validates_every_action_and_records_the_run():
         ])
         res = run(t, "consolidate", "--apply", path)
         assert res.returncode == 0, res.stdout + res.stderr
-        assert "applied 2" in res.stdout and "rejected 5" in res.stdout and "proposed 2" in res.stdout, res.stdout
+        # The c1/r1 conflict is refused: both are from the same day, so neither is the newer one.
+        assert "applied 2" in res.stdout and "rejected 6" in res.stdout and "proposed 1" in res.stdout, res.stdout
         facts = spec(t, "memory", "facts")
         for old in ("a1", "a2", "p1"):
             assert "status: superseded" in read(os.path.join(facts, old + ".md")), old
@@ -142,10 +143,11 @@ def test_apply_validates_every_action_and_records_the_run():
         assert "addresses: slow_hook" in merged[0] and "provenance: learn-consolidate" in merged[0]
         assert len(os.listdir(spec(t, "memory", "proposed"))) == 1  # the remember op
         runs = [json.loads(l) for l in open(spec(t, "memory", "consolidation-runs.jsonl"))]
-        assert len(runs) == 1 and len(runs[0]["applied"]) == 2 and len(runs[0]["rejected"]) == 5, runs
+        assert len(runs) == 1 and len(runs[0]["applied"]) == 2 and len(runs[0]["rejected"]) == 6, runs
         why = " ".join(r["why"] for r in runs[0]["rejected"])
         assert "negation" in why and "identifier" in why, why
         assert "unknown op" in why and "not an active fact" in why and "already used" in why, why
+        assert "same age" in why, why
 
 
 def test_undo_restores_the_replaced_facts_even_after_archiving():
@@ -259,3 +261,177 @@ if __name__ == "__main__":
         fn()
         print("  ok", fn.__name__)
     print("%d consolidate tests passed" % len(tests))
+
+
+class _MergeFirstTwo(_FakeOllama):
+    """Answers each prompt with one merge of the first two fact ids it shows."""
+
+    def do_POST(self):
+        import re
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        prompt = body["messages"][1]["content"]
+        _MergeFirstTwo.prompts.append(prompt)
+        _MergeFirstTwo.options.append(body.get("options") or {})
+        ids = re.findall(r"^- id=(\S+)", prompt, re.M)[:2]
+        reply = json.dumps({"actions": [{"op": "merge", "ids": ids, "subject": "merged %s" % ids[0],
+                                         "text": "Facts %s and %s say one specific thing about the module." % tuple(ids)}]})
+        out = json.dumps({"message": {"content": reply}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+def test_backlog_over_the_cap_runs_one_pass_per_type_until_under_it():
+    """Over FACT_CAP a run sends one prompt per fact type (merges and retirements only), stops once
+    the count is under the cap, keeps staged candidates pending (no backlog prompt showed them),
+    sizes Ollama's context to the prompt, and waits 1 h between runs instead of 24 h."""
+    with tempfile.TemporaryDirectory() as t:
+        for n in range(30):
+            write_fact(t, "g%02d" % n, "gotcha", "gotcha %02d" % n, "Gotcha number %d is about part %d of the module." % (n, n))
+        for n in range(12):
+            write_fact(t, "d%02d" % n, "decision", "decision %02d" % n, "Decision number %d chose option %d for the module." % (n, n))
+        with open(spec(t, "memory", "staged-candidates.jsonl"), "w") as fh:
+            fh.write(json.dumps({"session_id": "s1", "candidate": "a correction from a chat", "status": "pending"}) + "\n")
+        set_state(t, last_attempt_at=(datetime.now() - timedelta(hours=2)).isoformat(timespec="seconds"))
+        _MergeFirstTwo.prompts, _MergeFirstTwo.options = [], []
+        res = run(t, "consolidate", "--due")
+        assert '"due": true' in res.stdout and "42 active facts" in res.stdout, res.stdout
+        server = http.server.HTTPServer(("127.0.0.1", 0), _MergeFirstTwo)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            env = {"AGENT_SPEC_LLM": "ollama:fake", "AGENT_SPEC_OLLAMA_URL": "http://127.0.0.1:%d" % server.server_port}
+            res = run(t, "consolidate", "--run", env=env)
+        finally:
+            server.shutdown()
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert "applied 2" in res.stdout and "backlog: 2 of 2 pass(es), 40 active facts not awaiting retirement, cap 40" \
+            in res.stdout, res.stdout
+        first, second = _MergeFirstTwo.prompts
+        assert "the 30 gotcha facts" in first and "id=d00" not in first, first[:300]
+        assert "the 12 decision facts" in second and "id=g02" not in second
+        assert "2 too many" in first and "Do not \"rewrite\"" in first
+        assert all(o.get("num_ctx", 0) >= 4096 for o in _MergeFirstTwo.options), _MergeFirstTwo.options
+        assert '"status": "pending"' in read(spec(t, "memory", "staged-candidates.jsonl"))
+        again = run(t, "consolidate", "--run", env={"AGENT_SPEC_LLM": "none"})
+        assert "not due" in again.stdout, again.stdout  # under the cap and counters reset
+
+
+def test_backlog_skips_facts_that_already_wait_to_be_retired():
+    """A pending retirement counts as gone for the cap and is not shown again, so the in-chat
+    path and the job both move on to other facts instead of re-proposing the same ones."""
+    with tempfile.TemporaryDirectory() as t:
+        for n in range(42):  # constraints: their retirement waits for a person
+            write_fact(t, "g%02d" % n, "constraint", "rule %02d" % n, "Rule number %d is about part %d of the module." % (n, n))
+        with open(spec(t, "memory", "a.json"), "w") as fh:
+            json.dump({"actions": [{"op": "retire", "id": "g00", "reason": "Stale: the module part it names is gone."}]}, fh)
+        assert "proposed 1" in run(t, "consolidate", "--apply", spec(t, "memory", "a.json")).stdout
+        assert os.path.isfile(spec(t, "memory", "proposed-retire", "g00.json"))
+        prompt = run(t, "consolidate", "--prompt").stdout
+        assert "id=g00" not in prompt and "id=g01" in prompt, prompt[-400:]
+        assert "41 active facts, cap 40, so 1 too many" in prompt and "1 more already wait" in prompt
+        assert "Backlog batch 1 of 1" in prompt
+        with open(spec(t, "memory", "a.json"), "w") as fh:
+            json.dump({"actions": [{"op": "retire", "id": "g01", "reason": "Stale: the module part it names is gone."}]}, fh)
+        run(t, "consolidate", "--apply", spec(t, "memory", "a.json"))
+        due = json.loads(run(t, "consolidate", "--due").stdout)
+        assert "over the cap" not in due["reason"], due  # 42 active, 2 awaiting retirement: at the cap
+
+
+def test_model_decides_retirements_and_conflicts_keep_the_newer_fact():
+    """LL-021: a retirement is applied at once with an Undo; the older side of a conflict is
+    retired; a constraint and anything past AUTO_RETIRE_MAX wait for a person; usage reaches
+    the prompt as used=hits/injected."""
+    with tempfile.TemporaryDirectory() as t:
+        write_fact(t, "old", "decision", "port", "The dashboard listens on port 8000.", created="2026-09-01")
+        write_fact(t, "new", "decision", "port now", "The dashboard listens on port 8765.", created="2026-11-01")
+        write_fact(t, "hist", "gotcha", "old bug", "The Mac chats once showed empty; both causes are fixed.")
+        write_fact(t, "rule", "constraint", "secrets", "Never read `.env` files in a hook.")
+        write_fact(t, "spare", "gotcha", "spare", "A gotcha the model retires without a real reason.")
+        stats = {"facts": {"hist": {"hits": [], "injected": ["c1", "c2", "c3"]}}}
+        os.makedirs(spec(t, "memory"), exist_ok=True)
+        with open(spec(t, "memory", "fact-stats.json"), "w") as fh:
+            json.dump(stats, fh)
+        assert "id=hist" in run(t, "consolidate", "--prompt").stdout
+        assert "used=0/3" in run(t, "consolidate", "--prompt").stdout
+        path = _actions(t, [{"op": "conflict", "ids": ["new", "old"], "note": "port changed"},
+                            {"op": "retire", "id": "hist", "reason": "A bug report whose causes are both fixed: history only."},
+                            {"op": "retire", "id": "rule", "reason": "Unsure whether hooks still read env files."},
+                            {"op": "retire", "id": "spare", "reason": "No longer relevant."}])
+        res = run(t, "consolidate", "--apply", path)
+        assert "applied 2, proposed 1, rejected 1" in res.stdout, res.stdout + res.stderr
+        assert "reason of at least" in res.stdout
+        facts = sorted(os.listdir(spec(t, "memory", "facts")))
+        assert facts == ["new.md", "rule.md", "spare.md"], facts
+        assert sorted(os.listdir(spec(t, "memory", "forgotten"))) == ["hist.md", "old.md"]
+        assert os.listdir(spec(t, "memory", "proposed-retire")) == ["rule.json"]
+        last = json.loads(open(spec(t, "memory", "consolidation-runs.jsonl")).readlines()[-1])
+        conflict = next(a for a in last["applied"] if a["op"] == "conflict")
+        assert conflict["new_id"] == "old" and conflict["kept"] == "new" and "newer new" in conflict["reason"], conflict
+        undo = run(t, "consolidate", "--undo", "old")
+        assert undo.returncode == 0 and "active again" in undo.stdout, undo.stdout + undo.stderr
+        assert os.path.isfile(spec(t, "memory", "facts", "old.md"))
+
+
+def test_writing_past_70_facts_starts_one_background_run():
+    with tempfile.TemporaryDirectory() as t:
+        for n in range(70):
+            write_fact(t, "f%02d" % n, "gotcha", "gotcha %02d" % n, "Gotcha number %d is about part %d of the module." % (n, n))
+        mark = spec(t, "memory", ".consolidate-autostart")
+        off = run(t, "add", "--type", "gotcha", "--subject", "one more", "--", "A seventy-first fact about the module.",
+                  env={"AGENT_SPEC_AUTO_CONSOLIDATE": "0"})
+        assert off.returncode == 0 and "started a background" not in off.stdout and not os.path.exists(mark), off.stdout
+        res = run(t, "add", "--type", "gotcha", "--subject", "two more", "--", "A seventy-second fact about the module.")
+        assert "started a background consolidation run" in res.stdout and os.path.exists(mark), res.stdout
+        again = run(t, "add", "--type", "gotcha", "--subject", "three more", "--", "A seventy-third fact about the module.")
+        assert "started a background" not in again.stdout, again.stdout  # one start per hour
+
+
+
+class _RetireFirst(_FakeOllama):
+    """Answers each prompt by retiring its first fact, and by merging and retiring its second."""
+
+    def do_POST(self):
+        import re
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        ids = re.findall(r"^- id=(\S+)", body["messages"][1]["content"], re.M)
+        reply = json.dumps({"actions": [
+            {"op": "retire", "id": ids[0], "reason": "Only history of a bug that has been fixed since."},
+            {"op": "merge", "ids": ids[1:3], "subject": "merged", "text": "x" * 200},
+            {"op": "retire", "id": ids[1], "reason": "Covered by the merged fact in this same answer."}]})
+        out = json.dumps({"message": {"content": reply}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+def test_a_local_model_only_proposes_retirements_and_merged_ids_are_not_retired():
+    """The 2026-12-13 live run: qwen2.5-coder:7b retired 12 sound facts, some 'covered by' merges the
+    validator rejected. A local model's retirements are proposals unless AGENT_SPEC_TRUST_LOCAL_MODEL=1,
+    an id the same answer merges is never retired separately, and the cap holds across passes."""
+    for trust in ("", "1"):
+        with tempfile.TemporaryDirectory() as t:
+            for n in range(45):
+                write_fact(t, "g%02d" % n, "gotcha", "gotcha %02d" % n, "Gotcha number %d is about part %d." % (n, n))
+            server = http.server.HTTPServer(("127.0.0.1", 0), _RetireFirst)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                env = {"AGENT_SPEC_LLM": "ollama:fake", "AGENT_SPEC_TRUST_LOCAL_MODEL": trust,
+                       "AGENT_SPEC_OLLAMA_URL": "http://127.0.0.1:%d" % server.server_port}
+                res = run(t, "consolidate", "--run", "--force", env=env)
+            finally:
+                server.shutdown()
+            assert res.returncode == 0, res.stdout + res.stderr
+            runs = [json.loads(l) for l in open(spec(t, "memory", "consolidation-runs.jsonl"))]
+            why = " ".join(r["why"] for x in runs for r in x["rejected"])
+            assert "that action decides it" in why, why
+            retired = [a for x in runs for a in x["applied"] if a["op"] == "retire"]
+            proposed = os.listdir(spec(t, "memory", "proposed-retire")) if os.path.isdir(
+                spec(t, "memory", "proposed-retire")) else []
+            if trust:
+                assert len(retired) >= 1 and not proposed, (retired, proposed)
+            else:
+                assert not retired and proposed == ["g00.json"], (retired, proposed)

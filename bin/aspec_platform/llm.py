@@ -172,10 +172,19 @@ def ollama_model() -> tuple[str, str] | None:
     return found["url"], next((n for n in (pinned, "qwen2.5-coder:7b", "qwen3:4b") if n in names), names[0])
 
 
+def num_ctx(system: str, user: str) -> int:
+    """Context window to ask Ollama for. Its default (2,048 or 4,096 tokens, by version) silently
+    drops the start of a longer prompt, which for consolidation is the system text and the
+    instructions. Sized to the prompt at about 3 bytes a token plus 2,048 for the answer."""
+    need = (len(system.encode("utf-8")) + len(user.encode("utf-8"))) // 3 + 2048
+    return min(32768, max(4096, -(-need // 2048) * 2048))
+
+
 def ollama_complete(system: str, user: str, url: str, model: str, timeout: float) -> dict:
     try:
         data = ollama.chat_json(url.rstrip("/") + "/api/chat", {
-            "model": model, "stream": False, "options": {"temperature": 0},
+            "model": model, "stream": False,
+            "options": {"temperature": 0, "num_ctx": num_ctx(system, user)},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
             timeout=timeout)
     except ollama.OllamaError as exc:

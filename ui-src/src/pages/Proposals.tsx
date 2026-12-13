@@ -9,16 +9,16 @@ import { relTime } from "../lib/utils";
 import { PageSkeleton } from "../components/ui/skeleton";
 
 type Item = {
-  kind: "fact" | "rule" | "skill" | "experience"; id: string; title: string; body: string | null; evidence?: string | null;
+  kind: "fact" | "retire" | "rule" | "skill" | "experience"; id: string; title: string; body: string | null; evidence?: string | null;
   proposed_at?: string; retires?: string[]; diff_against?: string | null; target?: string; reuses?: number;
 };
 type Decided = { ts: string; kind: string; id: string; decision: string; result: string; title?: string; by: string };
 export type ProposalsData = { pending: Item[]; counts: Record<string, number>; decided: Decided[]; log: string };
 
 const ACTIONS: Record<Item["kind"], [string, string]> = {
-  fact: ["approve", "reject"], rule: ["approve", "reject"], skill: ["approve", "reject"], experience: ["promote", "deprecate"],
+  fact: ["approve", "reject"], retire: ["approve", "reject"], rule: ["approve", "reject"], skill: ["approve", "reject"], experience: ["promote", "deprecate"],
 };
-const KIND_LABEL: Record<Item["kind"], string> = { fact: "fact", rule: "learned rule", skill: "workflow skill", experience: "experience" };
+const KIND_LABEL: Record<Item["kind"], string> = { fact: "fact", retire: "retire fact", rule: "learned rule", skill: "workflow skill", experience: "experience" };
 
 /** PI-009: what the learning loop proposes — facts, workflow skills, reusable experiences — waits
  *  here. Nothing is remembered, published or promoted until a person clicks; every decision is
@@ -61,7 +61,7 @@ export function Proposals() {
                         <span className="text-sm font-medium" data-figure-exempt>{p.title}</span>
                         {p.proposed_at ? <time className="text-xs text-muted-foreground" dateTime={p.proposed_at}>{relTime(p.proposed_at)}</time> : null}
                       </div>
-                      {p.kind === "fact" || p.kind === "rule" ? <p className="mt-1 text-xs" data-figure-exempt>{p.body}</p> : null}
+                      {p.kind === "fact" || p.kind === "rule" || p.kind === "retire" ? <p className="mt-1 text-xs" data-figure-exempt>{p.body}</p> : null}
                       {p.kind === "rule" && p.retires?.length ? (
                         <div className="mt-1 text-xs text-muted-foreground" data-figure-exempt>
                           Approving writes <code>.cursor/rules/agent-spec-learned.mdc</code> and retires these facts:

@@ -150,3 +150,12 @@ class LLMChainTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_num_ctx_fits_the_prompt_and_the_answer():
+    """Ollama's default window silently drops the start of a long prompt (the system text)."""
+    from aspec_platform import llm
+    assert llm.num_ctx("a", "b") == 4096
+    n = llm.num_ctx("s" * 3000, "u" * 27000)
+    assert n >= 30000 // 3 + 2048 and n % 2048 == 0, n
+    assert llm.num_ctx("x", "y" * 10 ** 6) == 32768

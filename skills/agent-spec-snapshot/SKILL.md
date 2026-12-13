@@ -89,13 +89,17 @@ gotcha, never for a constraint); pass `--expires-days 0` only for something that
 Append-only and unbounded are different things. Past about 12 KB the file stops being
 loadable in full, and whatever loads it truncates — silently, oldest first. `rotate` moves
 the older sections into `.agent-spec/memory/snapshots/` where they can still be read on
-purpose. Nothing is deleted.
+purpose. At sessionEnd, `hygiene` rolls those files into one per month and, 30 days after a
+month ends, distils its decisions, corrections and gotchas into `LEARNINGS.md`, stages the
+strongest few for consolidation to propose as facts, and removes the month file. The rest of
+that month's narrative is gone for good: `.agent-spec/` is not in git.
 
 Run it after appending. It is a no-op below the threshold.
 
 ## Hard stops
 
-- Never overwrite the file, and never delete a section. Rotation moves; it does not remove.
+- Never overwrite the file, and never delete a section by hand. Rotation moves; only retention
+  removes, and only after it has distilled the month.
 - Never write a snapshot that reports work as done when it is not. The next session
   believes this file.
 - Never promote a guess to memory. A wrong fact is read as established every session.

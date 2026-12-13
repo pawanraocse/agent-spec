@@ -647,6 +647,74 @@ def test_hygiene_runs_both_steps_and_logs_one_row():
         assert len(open(os.path.join(t, ".agent-spec", "metrics", "automation.jsonl")).readlines()) == 1
 
 
+def test_retain_snapshots_distils_old_months_and_removes_them():
+    """LL-019: a month file 30 days past its month keeps only its decisions, corrections and
+    gotchas (questions, open items, narrative and bullets a fact already says drop out), stages
+    the strongest for P2, points index references at LEARNINGS.md and is removed. The current
+    month is untouched."""
+    import json
+    from datetime import datetime
+    with tempfile.TemporaryDirectory() as t:
+        write_fact(t, "f1", "gotcha", "rg flags", "Use rg -n --max-columns 200 for every text search here.")
+        d = os.path.join(t, ".agent-spec", "memory", "snapshots")
+        os.makedirs(d)
+        with open(os.path.join(d, "snapshots-2026-08.md"), "w", encoding="utf-8") as fh:
+            fh.write("# Archived session snapshots — 2026-08\n\n> x\n\n"
+                     "## 2026-08-29 — gate work\n\n### Done\n- Built the gate runner and its tests.\n\n"
+                     "### Decisions locked\n- Gates never skip: the runner refuses an out-of-order gate.\n"
+                     "- Cut a release now or after the next slice?\n\n"
+                     "### Decisions open\n- Whether to port the hook to PowerShell at all.\n\n"
+                     "### Corrections to earlier work\n- The token count I reported was wrong; it\n"
+                     "  counted cached reads at full price.\n\n"
+                     "### Gotcha\n- Use rg -n --max-columns 200 for every text search here.\n\n"
+                     "### Next Session: Load These Files\n- `todo-plan.md` and the gate runner file.\n")
+        current = datetime.now().strftime("snapshots-%Y-%m.md")
+        with open(os.path.join(d, current), "w", encoding="utf-8") as fh:
+            fh.write("## %s — now\n\n### Gotcha\n- A gotcha from this month stays where it is.\n"
+                     % datetime.now().strftime("%Y-%m-%d"))
+        with open(os.path.join(d, "ARCHIVE-INDEX.md"), "w", encoding="utf-8") as fh:
+            fh.write("# Snapshot archive index\n\n- **2026-08-29** — gate work → `snapshots-2026-08.md`\n")
+        dry = run(t, "retain-snapshots", "--dry-run")
+        assert "would distil snapshots-2026-08.md" in dry.stdout and current not in dry.stdout, dry.stdout
+        assert os.path.exists(os.path.join(d, "snapshots-2026-08.md"))
+        res = run(t, "retain-snapshots")
+        assert res.returncode == 0 and "2 bullet(s) kept, 2 staged" in res.stdout, res.stdout + res.stderr
+        assert sorted(os.listdir(d)) == sorted(["ARCHIVE-INDEX.md", "LEARNINGS.md", current]), os.listdir(d)
+        learned = open(os.path.join(d, "LEARNINGS.md"), encoding="utf-8").read()
+        assert "Gates never skip" in learned and "counted cached reads at full price" in learned, learned
+        for gone in ("Built the gate runner", "Cut a release", "PowerShell", "--max-columns", "todo-plan.md"):
+            assert gone not in learned, (gone, learned)
+        index = open(os.path.join(d, "ARCHIVE-INDEX.md"), encoding="utf-8").read()
+        assert "`LEARNINGS.md`" in index and "snapshots-2026-08.md" not in index, index
+        rows = [json.loads(l) for l in open(os.path.join(t, ".agent-spec", "memory", "staged-candidates.jsonl"))]
+        assert [r["kind"] for r in rows] == ["archive-correction", "archive-decision"], rows
+        assert all(r["status"] == "pending" for r in rows)
+        assert "nothing to distil" in run(t, "retain-snapshots").stdout
+
+
+def test_hygiene_salvages_an_orphan_handoff_and_leaves_a_fresh_one():
+    import time
+    with tempfile.TemporaryDirectory() as t:
+        spec = os.path.join(t, ".agent-spec")
+        os.makedirs(spec)
+        handoff = os.path.join(spec, "HANDOFF.md")
+        with open(handoff, "w", encoding="utf-8") as fh:
+            fh.write("## 2026-12-01 — orphan\n\n- The chat ended before handoff ran.\n")
+        assert run(t, "hygiene").returncode == 0
+        assert os.path.exists(handoff), "a HANDOFF.md under two minutes old may belong to a live chat"
+        old = time.time() - 600
+        os.utime(handoff, (old, old))
+        res = run(t, "hygiene")
+        assert res.returncode == 0 and "inserted an orphan HANDOFF.md" in res.stdout, res.stdout + res.stderr
+        assert not os.path.exists(handoff)
+        assert "The chat ended before handoff ran." in open(os.path.join(spec, "SESSION-SNAPSHOT.md")).read()
+        with open(handoff, "w", encoding="utf-8") as fh:
+            fh.write("\n")
+        os.utime(handoff, (old, old))
+        assert "removed an orphan HANDOFF.md" in run(t, "hygiene").stdout
+        assert not os.path.exists(handoff)
+
+
 def _git_repo(t, files):
     env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
                GIT_COMMITTER_EMAIL="t@t")

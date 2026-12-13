@@ -58,7 +58,8 @@ Reuse log: `.agent-spec/experience-reuse.jsonl` (`{"ts", "exp_id", "task"}`), wr
 ## consolidate
 
 Normally automatic: the session-end hook runs it in the background every 10 sessions or 7 days,
-or when active facts pass the cap, using cursor-agent or the local Ollama. Run it here only when
+or when active facts pass the cap (hourly while over it), and any fact write past 70 active facts
+starts a run at once. It uses cursor-agent or, where one is installed, the local Ollama. Run it here only when
 the digest says `memory consolidation due`, which means no model was reachable.
 
 1. `./.agent-spec/bin/agent-spec-memory.py consolidate --prompt` prints the instructions and the
@@ -68,9 +69,12 @@ the digest says `memory consolidation due`, which means no model was reachable.
    an empty list is a valid answer.
 3. `./.agent-spec/bin/agent-spec-memory.py consolidate --apply .agent-spec/memory/consolidation-actions.json`.
    The script validates every action (it rejects a rewrite that drops a negation or a
-   backticked identifier), supersedes the old facts, and queues conflicts, retirements and new
-   facts as proposals. Report its one-line result; do not read the fact files back.
+   backticked identifier), supersedes the old facts, retires what you retire and the older side
+   of each conflict (undoable), and queues a constraint's retirement and new facts as proposals. Report its one-line result; do not read the fact files back.
 4. Any applied change can be reverted: `consolidate --undo <new fact id>`.
+   Over the fact cap, `--prompt` prints one batch of one fact type and asks only for merges and
+   retirements; repeat steps 1-3 with `--prompt --batch 2`, `--batch 3` and so on, until the count
+   is under the cap or four batches are done. Only a constraint's retirement waits in Inbox › Proposals.
 5. Facts observed in 3 or more sessions (`sessions=` in the prompt) that state a standing rule of
    the project may go in a `rule` action. The script admits it only when the rule is no longer
    than the digest lines it replaces; a person approves it in Proposals, which writes

@@ -67,6 +67,43 @@ class ProposalsApiTest(ApiCase):
         self.assertTrue(os.path.isfile(os.path.join(self.project, ".agent-spec", "memory", "proposed",
                                                     "rejected", pid + ".json")))
 
+    def _retire_proposal(self, subject="stale port"):
+        """LL-020: a consolidation `retire` action leaves a proposal, not a forgotten fact."""
+        # A constraint: the model's retirement of one waits for a person (others apply at once, LL-021).
+        add = subprocess.run([sys.executable, MEMORY, "add", "--type", "constraint", "--subject", subject, "--",
+                              "The legacy admin UI listened on port 9000."], cwd=self.project, capture_output=True, text=True)
+        self.assertEqual(add.returncode, 0, add.stderr)
+        fid = add.stdout.split()[1]
+        path = os.path.join(self.project, ".agent-spec", "memory", "consolidation-actions.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"actions": [{"op": "retire", "id": fid, "reason": "The legacy admin UI was removed in 2026."}]}, fh)
+        res = subprocess.run([sys.executable, MEMORY, "consolidate", "--apply", path], cwd=self.project,
+                             capture_output=True, text=True)
+        self.assertIn("proposed 1", res.stdout, res.stdout + res.stderr)
+        again = subprocess.run([sys.executable, MEMORY, "consolidate", "--apply", path], cwd=self.project,
+                               capture_output=True, text=True)
+        self.assertIn("already waiting for approval", again.stdout, again.stdout)
+        return fid
+
+    def test_retire_proposal_forgets_the_fact_only_on_approve(self):
+        fid = self._retire_proposal()
+        self.assertIn("stale port", self.facts())
+        pending = self.get_json("/api/proposals")["pending"]
+        self.assertEqual([(p["kind"], p["id"]) for p in pending], [("retire", fid)], pending)
+        self.assertEqual(pending[0]["evidence"], "The legacy admin UI was removed in 2026.")
+        status, body = self.post({"kind": "retire", "id": fid, "decision": "approve"})
+        self.assertEqual(status, 200, body)
+        self.assertNotIn("stale port", self.facts())
+        self.assertTrue(os.path.isfile(os.path.join(self.project, ".agent-spec", "memory", "forgotten", fid + ".md")))
+        self.assertEqual(body["proposals"]["pending"], [])
+
+    def test_retire_reject_keeps_the_fact(self):
+        fid = self._retire_proposal("kept port")
+        self.assertEqual(self.post({"kind": "retire", "id": fid, "decision": "reject"})[0], 200)
+        self.assertIn("kept port", self.facts())
+        self.assertTrue(os.path.isfile(os.path.join(self.project, ".agent-spec", "memory", "proposed-retire",
+                                                    "rejected", fid + ".json")))
+
     def test_skill_publish_and_traversal_refused(self):
         folder = os.path.join(self.project, ".agent-spec", "skill-proposals")
         os.makedirs(folder)

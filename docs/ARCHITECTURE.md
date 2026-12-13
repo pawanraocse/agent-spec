@@ -139,9 +139,9 @@ never need a broad search.
 | Facts | `.agent-spec/memory/facts/<id>.md` (frontmatter + body) | `agent-spec-memory.py` only | Digest, dashboard, retrieval |
 | Retired facts | `.agent-spec/memory/archived/`, `.agent-spec/memory/forgotten/`; superseded facts stay in `facts/` with `status: superseded` | Same CLI | Dashboard history, Restore |
 | Fact evidence | `.agent-spec/memory/fact-stats.json` (hits, last hit, recurrence verdict), `.agent-spec/memory/links.json` (fact → files; snapshot section → files it names, and the files its chat touched, joined through the `<!-- conversation: id -->` stamp `handoff` writes) | `reinforce`, `write_links` | Digest ranking, dashboard |
-| Session snapshot | `.agent-spec/SESSION-SNAPSHOT.md`, older months rolled into `.agent-spec/memory/snapshots/snapshots-YYYY-MM.md` | `/agent-spec-snapshot`, roll-up | Digest (newest section only) |
+| Session snapshot | `.agent-spec/SESSION-SNAPSHOT.md`, older sections rolled into `.agent-spec/memory/snapshots/snapshots-YYYY-MM.md`; 30 days after a month ends its decisions, corrections and gotchas go to `.agent-spec/memory/snapshots/LEARNINGS.md` and the month file is removed (LL-019) | `/agent-spec-snapshot`, roll-up, retention | Digest (newest section only) |
 | Staged candidates | `.agent-spec/memory/staged-candidates.jsonl` (cap 15 pending + 15 reviewed) | Session end (friction, corrections) | Consolidation |
-| Proposals | `.agent-spec/memory/proposed/`, `.agent-spec/memory/proposed-rules/` | Consolidation, `/agent-spec-learn` | Inbox › Proposals |
+| Proposals | `.agent-spec/memory/proposed/`, `.agent-spec/memory/proposed-rules/`, `.agent-spec/memory/proposed-retire/` (approve runs `forget`) | Consolidation, `/agent-spec-learn` | Inbox › Proposals |
 | Team facts | `.agent-spec/team-facts/` | `merge-team` | Digest (read-only) |
 | Experiences | `metrics/experiences.jsonl` → `experiences` table | Session end | `/agent-spec-learn recall` |
 
@@ -167,8 +167,8 @@ facts outside the format; consolidation rewrites up to 12 per run.
 
 | Phase | When | What | Applies automatically? |
 |---|---|---|---|
-| **P1 hygiene** | Every session end (detached) | Expire facts past `expires`, archive stale ones, rebuild `INDEX.md` and `links.json`, run `reinforce()` | Yes; deterministic |
-| **P2 consolidation** | When due: 10 sessions, 7 days, over the 40-active-fact cap, or 5 staged candidates; at most once per 24 h; lock held | `consolidate --run` asks `llm.py` for JSON actions over duplicates, conflicts, clusters, unlinked facts and staged candidates; code validates every action (negations, paths and identifiers kept; crux limits) | Only merges and rewrites, applied as supersede (undoable). Conflicts, retirements, rules and skills become proposals |
+| **P1 hygiene** | Every session end (detached) | Insert an orphan `HANDOFF.md`, expire facts past `expires`, archive stale ones, roll up and distil old snapshot archives (staging the strongest corrections for P2), rebuild `INDEX.md` and `links.json`, run `reinforce()` | Yes; deterministic |
+| **P2 consolidation** | When due: 10 sessions, 7 days, over the 40-active-fact cap, or 5 staged candidates; also started at once by any write that takes memory past 70 active facts (Cursor chat, Claude Code or CLI, at most hourly); at most once per 24 h (1 h while over the cap); lock held | `consolidate --run` asks `llm.py` for JSON actions over duplicates, conflicts, clusters, unlinked facts and staged candidates. Over the cap it runs in backlog mode instead: up to 4 prompts, one per fact type, asking only for merges and retirements, stopping once under the cap (LL-020). A fact waiting for approval to retire counts as gone for the cap and is not shown again. Ollama gets a context window sized to the prompt; code validates every action (negations, paths and identifiers kept; crux limits) | Merges and rewrites (supersede), retirements, and the older side of a conflict (moved to `forgotten/`), each with an Undo; at most 8 retirements a run (LL-021). Only cursor-agent and the in-chat path retire on their own; a local model's retirements, a constraint's, rules and skills become proposals. A retirement needs a real reason and never touches an id the same answer merges |
 | **P3 human** | Inbox › Proposals, or `/agent-spec-learn` | Approve or reject what P2 proposed | Human decision |
 
 If no model is reachable, nothing applies: the digest shows one latched line asking the
