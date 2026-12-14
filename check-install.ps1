@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 # agent-spec Windows check-install
 param([string]$Workspace = "")
 
@@ -9,7 +9,9 @@ $missing = 0
 Write-Host "Checking $CursorSkills"
 if (-not (Test-Path $CursorSkills)) { Write-Host "MISSING skills dir"; $missing = 1 }
 
+$WithInternal = Test-Path (Join-Path $CursorSkills ".agent-spec-internal")
 Get-ChildItem -Directory (Join-Path $PSScriptRoot "skills") -ErrorAction SilentlyContinue | ForEach-Object {
+  if ($_.Name -eq "agent-spec-wf-example" -and -not $WithInternal) { return }
   $p = Join-Path $CursorSkills $_.Name
   if (Test-Path (Join-Path $p "SKILL.md")) { Write-Host "OK $($_.Name)" }
   else { Write-Host "MISSING $($_.Name)"; $missing = 1 }

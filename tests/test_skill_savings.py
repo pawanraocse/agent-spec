@@ -58,9 +58,9 @@ class SkillSavingsTest(unittest.TestCase):
         self.assertEqual(s["by_lever"]["ranged_reads"], 900)        # (4000 - 400) / 4
         self.assertEqual(s["by_lever"]["writes"], 990)              # (4000 - 40) / 4
         self.assertEqual(s["kept_out"], 1890)
-        self.assertEqual([r["raw_code"] for r in s["requests"]], [True, True, False])   # on until /agent-spec-verbose
+        self.assertEqual([r["raw_code"] for r in s["requests"]], [True, True, True])   # stays on across /agent-spec-verbose
         self.assertEqual(s["raw_code"]["since_request"], 1)
-        self.assertEqual(s["raw_code"]["requests_on"], 2)
+        self.assertEqual(s["raw_code"]["requests_on"], 3)
 
     def test_skill_cost_is_netted_out(self):
         s = self.session()
@@ -136,7 +136,7 @@ class SkillSavingsTest(unittest.TestCase):
         self.assertEqual(s["by_source"]["targeted_edits"]["kept_out"], 990)
         rc = s["by_skill"]["agent-spec-raw-code-full"]
         self.assertEqual(rc["kept_out"], 1890)                      # both savings were in raw-code mode
-        self.assertEqual(rc["requests"], 2)                         # on for g1 and g2, off at /agent-spec-verbose
+        self.assertEqual(rc["requests"], 3)                         # stays on across /agent-spec-verbose (prose normal, orchestration on)
         self.assertEqual(rc["net_resend_avoided"], rc["resend_avoided"] - rc["cost_resend"])
 
     def test_ledger_total_matches_the_overview_and_drills_down_to_chats(self):

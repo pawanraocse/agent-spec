@@ -62,7 +62,8 @@ def check(root):
     for path in sorted(scan_files(root)):
         rel = os.path.relpath(path, root)
         try:
-            text = open(path, encoding="utf-8").read()
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
         except OSError:
             continue
 

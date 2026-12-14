@@ -45,7 +45,7 @@ updated: YYYY-MM-DD
 ```
 
 - Split by **feature, subsystem, or recurring task** once a brief approaches 3 KB.
-- Graphify (`graphify-build.py` + `graphify-cli.py context` / `query`) reads frontmatter `modules` and `files` to surface the matching `arch/<slug>.md` automatically; `links.py` records `kind: "arch"` edges in `links.json`; platform retrieval (`retrieval.py`) indexes both `ARCHITECT-CONTEXT.md` and `arch/*.md` as `"doc"` for `/agent-spec-ask`.
+- Graphify (`graphify-build.py` + `graphify-cli.py context` / `query`) reads frontmatter `modules` and `files` to surface the matching `arch/<slug>.md` automatically; `links.py` records `kind: "arch"` edges in `links.json`; platform retrieval (`retrieval.py`) indexes `.agent-spec/ARCHITECT-CONTEXT.md`, `.agent-spec/arch/*.md`, and `.agent-spec/memory/snapshots/LEARNINGS.md` as `"doc"` for `/agent-spec-ask`.
 - **Conflict rule:** If an `arch/*.md` statement conflicts with an active fact in `.agent-spec/memory/facts/` or cites a retired fact (`superseded`, `.agent-spec/memory/archived/`, `.agent-spec/memory/forgotten/`), **the active fact wins** (`arch-check` flags retired fact citations).
 
 ## Skill ownership & coexistence
@@ -70,6 +70,5 @@ Each skill owns one job; `/agent-spec-curate-learning` orchestrates them without
 
 ## Phase 2 (planned, not yet shipped)
 
-1. Whitelist `.agent-spec/memory/snapshots/LEARNINGS.md` in `bin/aspec_platform/retrieval.py` `AGENT_SPEC_SKIP` so `/agent-spec-ask` can cite archived retention bullets.
-2. Add `learnings-index.jsonl` and `RETAIN_STAGE_MAX` batching in `bin/aspec_memory/snapshots.py`.
-3. Optional offline LLM distill pass before deleting month archives if regex retention misses lessons.
+1. Add `learnings-index.jsonl` and `RETAIN_STAGE_MAX` batching in `bin/aspec_memory/snapshots.py`.
+2. Optional offline LLM distill pass before deleting month archives if regex retention misses lessons.

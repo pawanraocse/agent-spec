@@ -23,8 +23,8 @@ the calls after it, which includes every tool call of the invoking request), and
 for itself shows a negative net instead of hiding it.
 
 A chat is in raw-code mode from the first request that invoked `/agent-spec-raw-code` or
-`/agent-spec-raw-code-full` until one invoked `/agent-spec-verbose`, matching the skill's own
-"persists until /agent-spec-verbose" contract.
+`/agent-spec-raw-code-full` onward; `/agent-spec-verbose` switches prose back to `normal`
+while keeping tool orchestration active.
 """
 from __future__ import annotations
 
@@ -77,27 +77,23 @@ def _edit_avoided(project: str, attrs: dict) -> int:
 
 
 def _mode_timeline(traces: list) -> list:
-    """raw-code on/off for each request in chat order."""
+    """raw-code orchestration on/off for each request in chat order."""
     on, out = False, []
     for t in traces:
         skills = set(t.get("skills") or [])
         if skills & set(RAW_CODE):
             on = True
-        if VERBOSE in skills:
-            on = False
         out.append(on)
     return out
 
 
 def _active_skills(traces: list) -> list:
-    """The skills steering each request: a raw-code mode from its invocation until
-    /agent-spec-verbose, any other skill only in the request that invoked it."""
+    """The skills steering each request: a raw-code mode persists across /agent-spec-verbose
+    (prose switches to normal; tool orchestration stays on), other skills per request."""
     modes = set()
     out = []
     for t in traces:
         skills = set(t.get("skills") or [])
-        if VERBOSE in skills:
-            modes.clear()
         modes |= skills & set(RAW_CODE)
         out.append(sorted(modes | (skills - {VERBOSE})))
     return out

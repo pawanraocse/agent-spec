@@ -210,6 +210,12 @@ def context_nudge(project, conversation_id):
     mine = (usage.get("by_id") or {}).get(conversation_id)
     if not mine:
         return None
+    if isinstance(mine.get("used"), (int, float)):
+        try:
+            with open(checked, "w") as fh:
+                json.dump({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "used": int(mine["used"])}, fh)
+        except OSError:
+            pass
     fixed = cb.fixed_tokens(mine.get("breakdown")) if hasattr(cb, "fixed_tokens") else None
     floor = cb.machine_floor(usage) if hasattr(cb, "machine_floor") else usage.get("floor")
     b = cb.budget(mine.get("used"), fixed or floor, mine.get("limit"))

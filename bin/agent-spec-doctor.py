@@ -492,11 +492,34 @@ def check_skill_proposals(ctx):
     return []
 
 
+def check_arch(ctx):
+    """Validate ARCHITECT-CONTEXT.md and arch/*.md when architecture briefs are initialized."""
+    master = os.path.join(ctx.spec, "ARCHITECT-CONTEXT.md")
+    arch_dir = os.path.join(ctx.spec, "arch")
+    has_briefs = os.path.isdir(arch_dir) and any(n.endswith(".md") for n in os.listdir(arch_dir))
+    if not os.path.isfile(master) and not has_briefs:
+        return []
+    memory = ctx.script("agent-spec-memory.py")
+    if not memory:
+        return []
+    res = run([sys.executable, memory, "arch-check", "--json"], ctx.project)
+    if not res or not res.stdout:
+        return []
+    try:
+        data = json.loads(res.stdout)
+    except ValueError:
+        return []
+    if data.get("ok"):
+        return [("arch", "OK", "arch briefs ok (%d brief(s))" % len(data.get("briefs") or []), "")]
+    err = (data.get("errors") or ["arch brief check failed"])[0]
+    return [("arch", "WARN", "arch-check: %s" % err, "./.agent-spec/bin/agent-spec-memory.py arch-check")]
+
+
 # (function, runs in --line quick mode). The digest calls --line on every session,
 # so quick mode may only stat files — no subprocesses, and never the digest itself.
 CHECKS = [
     (check_project, True), (check_skills, True), (check_hooks, True), (check_graph, True),
-    (check_digest, False), (check_memory, True), (check_memory_lint, False),
+    (check_digest, False), (check_memory, True), (check_memory_lint, False), (check_arch, False),
     (check_register, True), (check_version, True), (check_git_hooks, True),
     (check_team, True), (check_team_facts, True), (check_audit, False), (check_coexistence, True),
     (check_onboarding, True), (check_mcp, True), (check_skill_proposals, True),

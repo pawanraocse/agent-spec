@@ -470,6 +470,9 @@ EOF
   cp -R "${REPO_DIR}/bin/aspec_platform" "${project_root}/.agent-spec/bin/aspec_platform"
   rm -rf "${project_root}/.agent-spec/bin/aspec_platform/__pycache__"
   chmod +x "${project_root}/.agent-spec/bin/"*
+  if [ -n "${PYTHON}" ] && [ -f "${REPO_DIR}/bin/aspec_gitignore.py" ]; then
+    "${PYTHON}" "${REPO_DIR}/bin/aspec_gitignore.py" "${project_root}" >/dev/null 2>&1 || true
+  fi
   sync_team_facts "${project_root}"
   echo -e "  ${GREEN}✓${NC} .agent-spec/bin/"
 
@@ -551,6 +554,12 @@ if [ "$SKIP_HARNESS" = "false" ]; then
   if [ "$DO_PROJECT" = "true" ] && [ ${#REGISTER_PROJECTS[@]} -eq 0 ]; then
     # --project-only: cwd
     TARGETS+=("$(pwd)")
+  elif [ "$DO_PROJECT" = "true" ]; then
+    # --project-only --register <ws>: only the requested workspace(s), never REPO_DIR or registry
+    for p in "${REGISTER_PROJECTS[@]+"${REGISTER_PROJECTS[@]}"}"; do
+      register_workspace "$p"
+      TARGETS+=("$(cd "$p" && pwd)")
+    done
   else
     # Default bare install + --register: harness this package (like lean → REPO_DIR)
     TARGETS+=("${REPO_DIR}")
@@ -575,7 +584,7 @@ if [ "$SKIP_HARNESS" = "false" ]; then
   # H-084: the dashboard bundle is not in git. Build it (Node) or download the release asset
   # before any project copies bin/aspec_platform; a failure here never stops the install.
   echo -e "${YELLOW}Dashboard bundle${NC}"
-  python3 "${REPO_DIR}/bin/agent-spec-ui-dist.py" ensure || true
+  "${PYTHON:-python3}" "${REPO_DIR}/bin/agent-spec-ui-dist.py" ensure || true
   echo ""
 
   # Dedupe TARGETS

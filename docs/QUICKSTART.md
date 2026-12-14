@@ -13,7 +13,7 @@ Then in Cursor (new chat in the app folder):
 
 1. **Doctor** — digest ends with `doctor: OK`. Otherwise run the printed `fix:` command.
 2. **Onboard** — if the digest says `ONBOARDING NEEDED`, run `/agent-spec-onboard` once.
-3. **Work** — for coding sessions, `/agent-spec-raw-code-full`. Skip the SDLC gates for small
+3. **Work** — for coding sessions, `/agent-spec-raw-code`. Skip the SDLC gates for small
    fixes; use `/agent-spec-sdlc` only for features (anything with a "should" or a stakeholder).
    Unsure which skill? `/agent-spec` routes.
 4. **Close** — `/agent-spec-snapshot`, then `/agent-spec-compact` → **new Cursor chat**.

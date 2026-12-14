@@ -931,6 +931,14 @@ def test_arch_init_and_check_valid_and_conflicts():
         assert ob["over_cap"] is True and ob["linked_in_master"] is False
         assert "missing.py" in ob["missing_files"]
 
+        # Dangling master link detection
+        with open(master, "a", encoding="utf-8") as fh:
+            fh.write("\n- [gone](arch/gone.md) — deleted brief\n")
+        chk4 = run(t, "arch-check", "--json")
+        assert chk4.returncode == 1
+        d4 = json.loads(chk4.stdout)
+        assert "gone" in d4["missing_master_links"], d4
+
 
 def test_health_json_reports_staged_proposals_handoff_and_rule_ready():
     import json
@@ -969,9 +977,15 @@ def test_health_json_reports_staged_proposals_handoff_and_rule_ready():
             with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
                 fh.write("{}" if name.endswith(".json") else "# wf\n")
 
+        # Rolled snapshot-through file is counted alongside month archives
+        snap_dir = os.path.join(t, ".agent-spec", "memory", "snapshots")
+        os.makedirs(snap_dir, exist_ok=True)
+        with open(os.path.join(snap_dir, "snapshots-through-20261214-120000.md"), "w", encoding="utf-8") as fh:
+            fh.write("## 2026-12-10 — old\n\n- done.\n")
         res = run(t, "health", "--json")
         assert res.returncode == 0, res.stderr
         h = json.loads(res.stdout)
+        assert h["snapshots"]["archive_snapshot_files"] == 1, h["snapshots"]
         assert h["facts"]["active"] == 2
         assert h["handoff"]["exists"] is True and h["handoff"]["salvageable"] is True
         assert h["staged"] == {"actionable": 1, "waiting_repeat": 1, "total_pending": 2}, h["staged"]

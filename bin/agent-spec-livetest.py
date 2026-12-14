@@ -127,7 +127,7 @@ CASES = [
     ("L17", "full", False, "demo", "H-053", "Scripted demo dry run",
      "demo-dryrun.py: 10/10 beats"),
     ("L18", "full", False, "bench", "H-050", "Skill head-to-head on the package",
-     "agent-spec-bench.py --skill agent-spec-raw-code-full --only 2: both arms answer"),
+     "agent-spec-bench.py --skill agent-spec-raw-code --only 2: both arms answer"),
 ]
 
 
@@ -544,7 +544,7 @@ class Run:
     def L18(self):
         self.need_live()
         code, out, err = self.sh([sys.executable, BENCH, "--project", PACKAGE, "--model", self.chat_models[0],
-                                  "--only", "2", "--skill", "agent-spec-raw-code-full"], cwd=PACKAGE, timeout=1800,
+                                  "--only", "2", "--skill", "agent-spec-raw-code"], cwd=PACKAGE, timeout=1800,
                                  env=dict(os.environ))
         check(code == 0, "bench exited %d: %s" % (code, err[-300:]))
         tail = [l for l in out.splitlines() if l.strip()][-4:]

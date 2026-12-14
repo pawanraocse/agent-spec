@@ -66,7 +66,7 @@ export function Impact({ impact, session, harnessOff }: { impact?: ImpactData | 
       )}
 
       <Card>
-        <CardHeader title={<span className="flex items-center gap-2"><ShieldCheck className="h-4 w-4" /> raw-code-full rules <Prov p="measured" /></span>} subtitle={<><Num p="measured">{passed}</Num> of <Num p="measured">{applied.length}</Num> held in this request{applied.length < impact.rules.length ? " (others did not apply)" : ""}</>} />
+        <CardHeader title={<span className="flex items-center gap-2"><ShieldCheck className="h-4 w-4" /> raw-code rules <Prov p="measured" /></span>} subtitle={<><Num p="measured">{passed}</Num> of <Num p="measured">{applied.length}</Num> held in this request{applied.length < impact.rules.length ? " (others did not apply)" : ""}</>} />
         <ul className="space-y-2 px-4 pb-4 text-sm">
           {impact.rules.map((r) => (
             <li key={r.rule} className="flex gap-2">

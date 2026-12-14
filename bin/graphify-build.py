@@ -1485,7 +1485,8 @@ def _arch_dir_stamp(root):
 
 def _parse_arch_frontmatter(path):
     try:
-        raw = open(path, encoding="utf-8").read()
+        with open(path, encoding="utf-8") as fh:
+            raw = fh.read()
     except OSError:
         return None
     m = re.match(r"---\r?\n(.*?)\r?\n---", raw, re.S)

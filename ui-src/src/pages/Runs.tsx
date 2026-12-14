@@ -87,14 +87,6 @@ const WORKFLOWS = [
     validate: (v: string) => v.trim().endsWith(".csv") && v.trim().length > 5,
     steps: ["load golden", "score runs", "report"],
   },
-  {
-    id: "agent-spec-wf-example",
-    label: "Example",
-    placeholder: "(optional) smoke prompt",
-    hint: "Read-only smoke test",
-    validate: () => true,
-    steps: ["gather", "analyze", "summarize"],
-  },
 ] as const;
 
 function median(nums: number[]): number {

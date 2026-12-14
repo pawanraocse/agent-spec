@@ -28,7 +28,11 @@ RANGE_KEYS = ("limit", "offset", "start_line", "end_line", "line_start", "line_e
               "range", "view_range", "startline", "endline", "line_range")
 WRITE_CAP = 2000
 EDIT_KEYS = ("old_string", "new_string", "old_str", "new_str", "search", "replace")
-FILTERED = ("|", ">", "head", "tail", "grep", "wc", "diffstat")
+FILTER_CMD_RE = re.compile(r"(?:^|[|;&(])\s*(?:\w+=\S*\s+)*(?:head|tail|grep|rg|wc|diffstat)\b")
+
+
+def _is_filtered(cmd):
+    return "|" in cmd or ">" in cmd or bool(FILTER_CMD_RE.search(cmd))
 # Commands whose output is long and mostly passing lines: test runners, builds, linters, type
 # checkers. Run in the main chat, all of it stays in context and is re-sent on every later turn;
 # the agent-spec-verify subagent runs it in its own context and hands back only the failures.
@@ -128,6 +132,15 @@ def extract_tokens(payload):
 def track_session_tokens(session_id, payload, raw_len):
     """Accumulate and return session tokens footprint (S-004)."""
     direct = extract_tokens(payload)
+    try:
+        checked = os.path.join(os.getcwd(), ".agent-spec", "metrics", "context-checked", str(session_id))
+        if os.path.isfile(checked):
+            with open(checked, "r", encoding="utf-8") as fh:
+                measured = json.load(fh).get("used")
+            if isinstance(measured, (int, float)) and measured > 0:
+                direct = max(direct or 0, int(measured))
+    except Exception:
+        pass
     if not session_id or session_id == "none":
         return direct if direct is not None else (raw_len + 3) // 4
     root = os.path.join(tempfile.gettempdir(), "agent-spec-tokens")
@@ -436,7 +449,7 @@ def check(tool, args):
     if tool in ("Shell", "Bash", "shell", "bash"):
         cmd = args.get("command", "")
         low = cmd.lower()
-        if any(f in low for f in FILTERED):
+        if _is_filtered(cmd):
             return None
         if "git diff" in low and not any(
             flag in low for flag in ("--stat", "--name-only", "--numstat", "--shortstat")

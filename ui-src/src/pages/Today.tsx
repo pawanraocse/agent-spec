@@ -392,7 +392,7 @@ function Skills({ skills }: { skills: TodayData["skills"] }) {
     <Card>
       <CardHeader title="Skills at work" subtitle="Requests that invoked each skill" right={<Link to="/project/skills" className="whitespace-nowrap text-xs text-primary hover:underline">Catalog →</Link>} />
       <div className="space-y-2 p-4">
-        {skills.length === 0 ? <p className="text-xs text-muted-foreground">No skill invoked yet. Try <code>/agent-spec-raw-code-full</code> in Cursor.</p> : skills.map((s) => (
+        {skills.length === 0 ? <p className="text-xs text-muted-foreground">No skill invoked yet. Try <code>/agent-spec-raw-code</code> in Cursor.</p> : skills.map((s) => (
           <div key={s.skill} className="text-xs">
             <div className="flex justify-between"><code className="truncate">/{s.skill}</code><span className="tabular-nums text-muted-foreground"><Num p="measured">{s.uses}</Num></span></div>
             <div className="mt-1 h-1 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-accent" style={{ width: `${(s.uses / max) * 100}%` }} /></div>

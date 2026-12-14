@@ -27,7 +27,7 @@ class Sandbox:
             fh.write("import os\n")
         if git:
             subprocess.run(["git", "init", "-q"], cwd=self.proj, check=True)
-        self.env = dict(os.environ, HOME=self.home)
+        self.env = dict(os.environ, HOME=self.home, AGENT_SPEC_UI="skip")
         self.env.pop("WIN_CURSOR_HOME", None)
 
     def sh(self, *args, cwd=None):
@@ -334,13 +334,6 @@ def test_registry_paths_from_git_bash_map_to_windows_drives():
         assert mod.native_path("/c/Users/me/app", nt=False) == os.path.realpath("/c/Users/me/app")
         assert mod.native_path("/home/me/app", nt=True) == os.path.realpath("/home/me/app")
 
-if __name__ == "__main__":
-    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in tests:
-        fn()
-        print("  ok", fn.__name__)
-    print("%d doctor/install tests passed" % len(tests))
-
 
 def test_digest_check_does_not_wait_on_an_open_stdin():
     # `curl | bash` and other non-tty pipes leave stdin open; digest --cursor-hook reads
@@ -383,3 +376,11 @@ def test_doctor_memory_prune_hint_fits_the_limit():
         assert doctor.prune_days(t, 10 * per_line, now) is None  # constraints are never pruned
     finally:
         shutil.rmtree(t)
+
+
+if __name__ == "__main__":
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for fn in tests:
+        fn()
+        print("  ok", fn.__name__)
+    print("%d doctor/install tests passed" % len(tests))

@@ -129,7 +129,8 @@ def _scan_arch_briefs_fallback():
         if not name.endswith(".md"):
             continue
         try:
-            raw = open(os.path.join(arch_dir, name), encoding="utf-8").read()
+            with open(os.path.join(arch_dir, name), encoding="utf-8") as fh:
+                raw = fh.read()
         except OSError:
             continue
         m = re.match(r"---\r?\n(.*?)\r?\n---", raw, re.S)

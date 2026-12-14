@@ -36,9 +36,9 @@ if os.environ.get("FAKE_LIMIT"):
 prompt = argv[-1]
 session = argv[argv.index("--resume") + 1] if "--resume" in argv else "sess-%d" % sum(1 for _ in open(log))
 print(json.dumps({"type": "system", "subtype": "init", "session_id": session, "model": "fake-model"}))
-if prompt.startswith("/agent-spec-raw-code-full"):
+if prompt.startswith("/agent-spec-raw-code"):
     print(json.dumps({"type": "tool_call", "subtype": "started", "session_id": session,
-                      "tool_call": {"readToolCall": {"args": {"path": "~/.cursor/skills/agent-spec-raw-code-full/SKILL.md"}}}}))
+                      "tool_call": {"readToolCall": {"args": {"path": "~/.cursor/skills/agent-spec-raw-code/SKILL.md"}}}}))
 print(json.dumps({"type": "tool_call", "subtype": "started", "session_id": session,
                   "tool_call": {"readToolCall": {"args": {"path": "x.py"}}}}))
 if os.path.isfile(".cursor/rules/agent-spec-workflow.mdc") and "--resume" not in argv:
@@ -144,11 +144,11 @@ class CursorBenchTest(unittest.TestCase):
             seen = [json.loads(x) for x in fh]
         with open(self.log) as fh:
             calls = [json.loads(x) for x in fh]
-        opened = [c[-1].startswith("/agent-spec-raw-code-full ") for c in calls]
+        opened = [c[-1].startswith("/agent-spec-raw-code ") for c in calls]
         # The registered copy (rules on) opens turn 1 with the skill; the bare copy never does.
         self.assertTrue(all(not o for o, s in zip(opened, seen) if not s["rules"]))
         self.assertEqual(sum(o for o, s in zip(opened, seen) if s["rules"]), 1)
-        self.assertIn("bare vs agent-spec (harness + /agent-spec-raw-code-full)", proc.stdout)
+        self.assertIn("bare vs agent-spec (harness + /agent-spec-raw-code)", proc.stdout)
         self.assertIn("| Metric | Bare | agent-spec | Change |", proc.stdout)
 
     def _mod(self):
@@ -292,7 +292,7 @@ class CursorBenchTest(unittest.TestCase):
         seconds = [c for c in calls if "--resume" in c]
         self.assertEqual(len(firsts), 2)
         self.assertEqual(len(seconds), 2)
-        self.assertEqual(sum(c[-1].startswith("/agent-spec-raw-code-full ") for c in calls), 1)
+        self.assertEqual(sum(c[-1].startswith("/agent-spec-raw-code ") for c in calls), 1)
         by = {(r["arm"], r["turn"]): r for r in rows}
         self.assertEqual(by[("skill", 2)]["session_id"], by[("skill", 1)]["session_id"])
         self.assertTrue(by[("skill", 1)]["skill_read"])
@@ -364,7 +364,7 @@ if "--resume" not in argv and os.path.exists(".claude/settings.json"):
         if group.get("matcher", "startup") == "startup":
             for h in group["hooks"]:
                 saved += subprocess.run(h["command"], shell=True, capture_output=True, text=True).stdout
-if prompt.startswith("/agent-spec-raw-code-full") and not os.environ.get("FAKE_NO_SKILL"):
+if prompt.startswith("/agent-spec-raw-code") and not os.environ.get("FAKE_NO_SKILL"):
     saved += json.dumps("Governs every reply and tool call until \"stop\".")
 with open(os.path.join(folder, session + ".jsonl"), "a") as fh:
     fh.write(json.dumps({"message": saved}) + "\n")
@@ -394,7 +394,7 @@ class ClaudeBenchTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
         self.home = os.path.join(self.tmp, "home")
-        skill = os.path.join(self.home, ".cursor", "skills", "agent-spec-raw-code-full")
+        skill = os.path.join(self.home, ".cursor", "skills", "agent-spec-raw-code")
         os.makedirs(skill)
         with open(os.path.join(skill, "SKILL.md"), "w") as fh:
             fh.write('---\nname: x\n---\n\n# x\n\nGoverns every reply and tool call until "stop".\n')
@@ -564,7 +564,7 @@ class ClaudeBenchTest(unittest.TestCase):
         self.assertEqual((bare["claude_md"], bare["graph"], bare["skill"]), (False, False, False))
         self.assertEqual((full["claude_md"], full["graph"], full["skill"]), (True, True, True))
         self.assertFalse(bare["argv"][-1].startswith("/"))
-        self.assertTrue(full["argv"][-1].startswith("/agent-spec-raw-code-full "))
+        self.assertTrue(full["argv"][-1].startswith("/agent-spec-raw-code "))
         with open(os.path.join(aspec, "eval", "cursor-bench-results.jsonl")) as fh:
             rows = [json.loads(x) for x in fh]
         self.assertEqual({r["arm"]: r["skill_read"] for r in rows}, {"bare": False, "full": True})
@@ -617,6 +617,23 @@ class ClaudeBenchTest(unittest.TestCase):
         self.assertEqual([t["id"] for t in mod.load_tasks(self.tasks, None)], ["q"])
         self.assertEqual([t["id"] for t in mod.load_tasks(self.tasks, None, True)], ["q", "e"])
         self.assertAlmostEqual(mod.sign_p(0, 6), 0.03125)
+
+    def test_register_harness_tolerates_framework_symlinks(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("cb4", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        for argv in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x",
+                                                     "--allow-empty"]):
+            subprocess.run(["git"] + argv, cwd=self.project, check=True, capture_output=True)
+        # Simulate a repo registered with default framework symlinks
+        os.makedirs(os.path.join(self.project, ".agent-spec"), exist_ok=True)
+        os.symlink(os.path.join(REPO, "personas"), os.path.join(self.project, ".agent-spec", "personas"))
+        tpl = os.path.join(self.tmp, "tpl")
+        os.makedirs(tpl)
+        subprocess.run(["git", "init", "-q"], cwd=tpl, check=True, capture_output=True)
+        mod.register_harness(self.project, tpl)
+        self.assertTrue(os.path.exists(os.path.join(tpl, ".agent-spec", "personas", "REVIEWER.md")))
 
 
 if __name__ == "__main__":

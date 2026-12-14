@@ -165,7 +165,7 @@ export function SavingsHero({ o }: { o?: SavingsOverview | null }) {
           <div className="flex justify-between"><span className="text-muted-foreground">plain ({n(c.plain.requests)})</span><Num p="estimated">{n(c.plain.per_request)}</Num></div>
           {enough
             ? <div className="pt-1 text-sm font-semibold text-success">{c.lift}× more kept out with raw-code</div>
-            : <div className="pt-1 text-muted-foreground">Ratio shown once each side has {c.min_requests}+ requests: run a few chats with <code>/agent-spec-raw-code-full</code>.</div>}
+            : <div className="pt-1 text-muted-foreground">Ratio shown once each side has {c.min_requests}+ requests: run a few chats with <code>/agent-spec-raw-code</code>.</div>}
         </div>
         </div>
       </div>

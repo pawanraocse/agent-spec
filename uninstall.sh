@@ -46,7 +46,7 @@ remove_skills() {
     fi
   done
   rm -f "$ROOT_MARKER"
-  rm -f "${CURSOR_SKILLS}/.agent-spec-lean" "${CURSOR_SKILLS}/.agent-spec-full"
+  rm -f "${CURSOR_SKILLS}/.agent-spec-lean" "${CURSOR_SKILLS}/.agent-spec-full" "${CURSOR_SKILLS}/.agent-spec-internal"
   rm -f "${CURSOR_SKILLS}"/.*-agent-spec-root "${CURSOR_SKILLS}"/.*-agent-spec-lean "${CURSOR_SKILLS}"/.*-agent-spec-full
 }
 

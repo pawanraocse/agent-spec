@@ -121,7 +121,7 @@ bash "$HOME_DIR/check-install.sh" "$P" >/dev/null && ok "check-install" || bad "
 
 
 echo "[11] Unit suites (memory, digest, preToolUse, audit, doctor/install, receipt, session-end, roi, team facts)"
-for t in test_memory test_consolidate test_reinforce test_friction test_crux test_rules test_db_compact test_install_framework test_digest test_pre_tool_use test_audit test_doctor test_receipt test_session_end test_roi test_team_facts; do
+for t in test_memory test_consolidate test_reinforce test_friction test_crux test_rules test_db_compact test_install_framework test_digest test_pre_tool_use test_audit test_doctor test_receipt test_session_end test_roi test_team_facts test_graph_arch test_lint_refs; do
   if [ -f "${HOME_DIR}/tests/${t}.py" ]; then
     # HOME was redirected for the install tests above; suites make their own sandboxes.
     if PYTHONDONTWRITEBYTECODE=1 "$PY" "${HOME_DIR}/tests/${t}.py" >"${WORK}/${t}.log" 2>&1; then
@@ -147,7 +147,7 @@ if grep -q "YYYY-MM-DD" "${HOME_DIR}/context/TECH-DEBT-REGISTER.md"; then bad "d
 grep -q '^\*\*Code change\*\*' "${HOME_DIR}/CURSOR-WORKFLOW.md" && ok "CURSOR-WORKFLOW.md auto-harness rule (T-052)" || bad "CURSOR-WORKFLOW.md lacks the Code change rule"
 CURSOR_BYTES="$(wc -c < "${HOME_DIR}/CURSOR.md" | tr -d ' ')"
 [ "$CURSOR_BYTES" -lt 3200 ] && ok "CURSOR.md ${CURSOR_BYTES} B (<3200)" || bad "CURSOR.md ${CURSOR_BYTES} B grew past the 3200 B always-on budget; move code-work rules to CURSOR-WORKFLOW.md"
-LINT="$("$PY" "${HOME_DIR}/bin/agent-spec-lint-refs.py" "${HOME_DIR}" 2>&1 | tail -1 || true)"
+LINT="$("$PY" "${HOME_DIR}/bin/agent-spec-lint-refs.py" --strict "${HOME_DIR}" 2>&1 | tail -1 || true)"
 [ "$LINT" = "every path and skill name resolves" ] && ok "doc refs: 0 dangling (T-059)" || bad "doc refs: ${LINT}"
 echo "[13] platform (Phase 2): data layer, ingest, API, run plumbing (stdlib only, DEC-12)"
 while read -r t; do

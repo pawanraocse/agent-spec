@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Head-to-head in real Cursor (H-050): the same multi-turn tasks run through the headless
-Cursor agent, once plain and once opened with `/agent-spec-raw-code-full`, with Cursor's own
+Cursor agent, once plain and once opened with `/agent-spec-raw-code`, with Cursor's own
 token counts. `--agent local` runs the same tasks through bin/agent-spec-ollama-agent.py instead
 (local Ollama, or Groq with `--model groq:<name>`): not Cursor, but the same chats and turns.
 `--agent claude` runs them through headless Claude Code (`claude -p`, default model
@@ -501,9 +501,30 @@ def register_harness(project: str, tpl: str, package: str | None = None) -> None
     if proc.returncode != 0:
         raise RuntimeError("install.sh --register failed: %s" % (proc.stderr or proc.stdout).strip()[-400:])
     src = common.agent_spec_dir(project)
-    shutil.copytree(src, os.path.join(tpl, ".agent-spec"), symlinks=True, dirs_exist_ok=True,
-                    ignore=lambda d, names: [n for n in names if n in HARNESS_SKIP or n == "bin"
-                                             or n.endswith((".db-wal", ".db-shm"))])
+    dst_spec = os.path.join(tpl, ".agent-spec")
+    framework_dirs = {"personas", "pipeline", "rules", "coding-standards", "anti-hallucination", "templates"}
+
+    def _ignore(d, names):
+        drop = [n for n in names if n in HARNESS_SKIP or n == "bin" or n.endswith((".db-wal", ".db-shm"))]
+        if d == src:
+            # Keep the registered package's own framework links/copies rather than clobbering or
+            # raising FileExistsError when shutil.copytree copies symlinks over existing symlinks.
+            drop.extend(n for n in names if n in framework_dirs and os.path.islink(os.path.join(d, n)))
+        rel = os.path.relpath(d, src)
+        dst_dir = dst_spec if rel == "." else os.path.join(dst_spec, rel)
+        for n in names:
+            if n in drop:
+                continue
+            sp = os.path.join(d, n)
+            dp = os.path.join(dst_dir, n)
+            if os.path.islink(sp) and os.path.lexists(dp):
+                if os.path.isdir(dp) and not os.path.islink(dp):
+                    shutil.rmtree(dp)
+                else:
+                    os.unlink(dp)
+        return drop
+
+    shutil.copytree(src, dst_spec, symlinks=True, dirs_exist_ok=True, ignore=_ignore)
     marker = os.path.join(tpl, ".agent-spec", ".onboarding-needed")
     if not os.path.exists(os.path.join(src, ".onboarding-needed")) and os.path.exists(marker):
         os.remove(marker)
@@ -1012,7 +1033,7 @@ def main() -> int:
                          "harness, no skill; full: bare vs the harness plus the skill; versions: the harness from --base-ref vs the harness from this checkout")
     ap.add_argument("--base-ref", help="--compare versions: the git ref of this package to install the base arm "
                                        "from (e.g. v2.0.0 or a commit)")
-    ap.add_argument("--skill", default="agent-spec-raw-code-full")
+    ap.add_argument("--skill", default="agent-spec-raw-code")
     ap.add_argument("--agent", choices=("cursor", "local", "claude"), default="cursor",
                     help="cursor: cursor-agent; local: bin/agent-spec-ollama-agent.py (Ollama, or groq:<model>); "
                          "claude: claude -p (default model %s)" % CLAUDE_MODEL)

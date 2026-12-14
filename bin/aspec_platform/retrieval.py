@@ -117,6 +117,8 @@ def classify(rel: str) -> str | None:
         return None
     if low.startswith(".agent-spec/"):
         inner = low[len(".agent-spec/"):]
+        if inner == "memory/snapshots/learnings.md":
+            return "doc"
         if any(inner.startswith(p) for p in AGENT_SPEC_SKIP) or ext not in DOC_EXT:
             return None
         if inner.startswith("memory/facts/") or inner.startswith("team-facts/"):

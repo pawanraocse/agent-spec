@@ -25,7 +25,7 @@ from .common import (
 from .consolidate import RETIRE_PROPOSED, _pending_retires, consolidation_candidates, consolidation_due
 from .links import LINKS, _repo_files, _sources_mtime, load_links
 from .reinforce import PROPOSED_RULES, _digest_line, _rule_check, observed_sessions
-from .snapshots import HANDOFF, HANDOFF_SALVAGE_S, LEARNED_LINE_RE, LEARNINGS, MONTH_RE
+from .snapshots import HANDOFF, HANDOFF_SALVAGE_S, LEARNED_LINE_RE, LEARNINGS, MONTH_RE, THROUGH_RE
 from .store import PROPOSED, index_text, rule_line
 
 ARCH_MASTER = os.path.join(SPEC, "ARCHITECT-CONTEXT.md")
@@ -71,7 +71,8 @@ def _parse_list_value(val):
 def parse_arch_brief(path):
     """Parse YAML frontmatter + body from `.agent-spec/arch/<slug>.md`."""
     try:
-        raw = open(path, encoding="utf-8").read()
+        with open(path, encoding="utf-8") as fh:
+            raw = fh.read()
     except OSError:
         return None
     meta = {"topic": "", "updated": "", "files": [], "modules": [], "facts": []}
@@ -172,8 +173,11 @@ def _handoff_status():
 def _snapshot_status():
     live_bytes = os.path.getsize(SNAPSHOT) if os.path.isfile(SNAPSHOT) else 0
     month_files = 0
+    snapshot_files = 0
     if os.path.isdir(ARCHIVE):
-        month_files = sum(1 for n in os.listdir(ARCHIVE) if MONTH_RE.match(n))
+        names = os.listdir(ARCHIVE)
+        month_files = sum(1 for n in names if MONTH_RE.match(n))
+        snapshot_files = sum(1 for n in names if THROUGH_RE.match(n))
     learnings_bullets = 0
     if os.path.isfile(LEARNINGS):
         try:
@@ -186,6 +190,7 @@ def _snapshot_status():
         "rotate_at": SNAPSHOT_BYTES,
         "rotate_due": live_bytes > SNAPSHOT_BYTES,
         "archive_month_files": month_files,
+        "archive_snapshot_files": snapshot_files,
         "learnings_bullets": learnings_bullets,
     }
 
@@ -215,7 +220,8 @@ def _master_referenced_slugs():
     if not os.path.isfile(ARCH_MASTER):
         return set()
     try:
-        text = open(ARCH_MASTER, encoding="utf-8").read()
+        with open(ARCH_MASTER, encoding="utf-8") as fh:
+            text = fh.read()
     except OSError:
         return set()
     return set(re.findall(r"arch/([A-Za-z0-9_.-]+)\.md", text))
@@ -260,6 +266,13 @@ def _arch_check_data(facts=None, links_data=None):
         errors.append("%s missing — run `agent-spec-memory.py arch-init`" % os.path.relpath(ARCH_MASTER, ROOT))
     elif master_bytes > ARCH_MAX_BYTES:
         errors.append("ARCHITECT-CONTEXT.md is %d B (limit %d B)" % (master_bytes, ARCH_MAX_BYTES))
+    missing_master_links = sorted(
+        slug for slug in master_refs
+        if not os.path.isfile(os.path.join(ARCH_DIR, slug + ".md"))
+    )
+    if missing_master_links:
+        errors.append("ARCHITECT-CONTEXT.md links missing brief(s): %s"
+                      % ", ".join("arch/%s.md" % s for s in missing_master_links))
 
     for brief in iter_arch_briefs():
         rel_path = os.path.relpath(brief["path"], ROOT)
@@ -326,6 +339,7 @@ def _arch_check_data(facts=None, links_data=None):
         "master_exists": master_exists,
         "master_bytes": master_bytes,
         "master_over_cap": master_bytes > ARCH_MAX_BYTES,
+        "missing_master_links": missing_master_links,
         "briefs": briefs,
         "errors": errors,
     }
@@ -354,7 +368,11 @@ def gather_health():
     due, due_reason = consolidation_due(cands=cands)
     proposals = {k: _count_files(d, ext) for k, (d, ext) in PROPOSAL_DIRS.items()}
 
-    current_idx = open(INDEX, encoding="utf-8").read() if os.path.isfile(INDEX) else ""
+    if os.path.isfile(INDEX):
+        with open(INDEX, encoding="utf-8") as fh:
+            current_idx = fh.read()
+    else:
+        current_idx = ""
     index_stale = current_idx != index_text(all_facts)
     try:
         links_stale = (not os.path.isfile(LINKS)) or (os.path.getmtime(LINKS) < _sources_mtime())
@@ -413,9 +431,9 @@ def cmd_health(args):
               % (h["age_s"] or 0.0, "hygiene-salvageable with --promote none" if h["salvageable"] else "run `handoff` to promote"))
     else:
         print("  handoff: none")
-    print("  snapshots: live %d/%d B%s, %d month archive(s), %d LEARNINGS bullet(s)"
+    print("  snapshots: live %d/%d B%s, %d month + %d interim archive(s), %d LEARNINGS bullet(s)"
           % (sn["live_bytes"], sn["rotate_at"], " (rotate due)" if sn["rotate_due"] else "",
-             sn["archive_month_files"], sn["learnings_bullets"]))
+             sn["archive_month_files"], sn["archive_snapshot_files"], sn["learnings_bullets"]))
     print("  staged: %d actionable, %d waiting repeat (count<2)"
           % (st["actionable"], st["waiting_repeat"]))
     print("  proposals: fact=%d retire=%d rule=%d skill=%d"

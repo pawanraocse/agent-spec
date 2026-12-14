@@ -94,6 +94,7 @@ class IndexTest(Project):
             self.assertIsNone(retrieval.classify(rel), rel)
         for rel, kind in ((".agent-spec/SESSION-SNAPSHOT.md", "doc"), (".agent-spec/PROJECT-INDEX.md", "doc"),
                           (".agent-spec/CONSTITUTION.md", "doc"), (".agent-spec/graph/CONVENTIONS.md", "doc"),
+                          (".agent-spec/memory/snapshots/LEARNINGS.md", "doc"),
                           (".agent-spec/memory/facts/f.md", "memory"), ("docs/ARCH.md", "doc"),
                           ("personas/architect.md", "doc")):
             self.assertEqual(retrieval.classify(rel), kind, rel)

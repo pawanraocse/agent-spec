@@ -1,9 +1,10 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 # agent-spec Windows installer — global skills
 param(
   [string]$Register = "",
   [switch]$RegisterHere,
-  [switch]$SkillsOnly
+  [switch]$SkillsOnly,
+  [switch]$WithInternal
 )
 
 $ErrorActionPreference = "Stop"
@@ -16,11 +17,22 @@ if ($env:WIN_CURSOR_HOME) {
 
 Write-Host "Installing Cursor skills → $CursorSkills"
 New-Item -ItemType Directory -Force -Path $CursorSkills | Out-Null
+$InternalExclude = @("agent-spec-wf-example")
 Get-ChildItem -Directory $SkillsSrc | ForEach-Object {
   $dest = Join-Path $CursorSkills $_.Name
+  if (($InternalExclude -contains $_.Name) -and -not $WithInternal) {
+    if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+    return
+  }
   if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
   Copy-Item -Recurse $_.FullName $dest
   Write-Host "Synced $($_.Name)"
+}
+$InternalMarker = Join-Path $CursorSkills ".agent-spec-internal"
+if ($WithInternal) {
+  Set-Content -Path $InternalMarker -Value ""
+} elseif (Test-Path $InternalMarker) {
+  Remove-Item -Force $InternalMarker
 }
 Set-Content -Path (Join-Path $CursorSkills ".agent-spec-root") -Value $RepoDir
 Write-Host "Wrote .agent-spec-root"
@@ -40,14 +52,16 @@ function ConvertTo-BashPath([string]$WinPath, $BashCmd) {
 $bash = Get-Command bash -ErrorAction SilentlyContinue
 if ($bash) {
   $installer = "$(ConvertTo-BashPath $RepoDir $bash)/install.sh"
+  $extra = @()
+  if ($WithInternal) { $extra += "--with-internal" }
   if ($RegisterHere) {
     # Registers the git root of the current directory, else the directory itself.
-    & bash $installer --register-here
+    & bash $installer --register-here @extra
   } elseif ($Register) {
-    & bash $installer --register (ConvertTo-BashPath $Register $bash)
+    & bash $installer --register (ConvertTo-BashPath $Register $bash) @extra
   } elseif (-not $SkillsOnly) {
     # Match Unix bare ./install.sh (skills already synced; refresh harness via full script)
-    & bash $installer
+    & bash $installer @extra
   }
 } elseif ($Register) {
   Write-Host "WARN: bash not found. Skills installed; run ./install.sh --register from Git Bash/WSL for project harness."

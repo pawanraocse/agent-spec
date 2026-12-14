@@ -436,6 +436,25 @@ def test_claude_code_gets_its_own_verdict_shape():
         assert (res.returncode, res.stdout) == (0, ""), res.stdout
 
 
+def test_git_diff_head_and_headers_cat_are_still_nudged():
+    p = project()
+    assert call(p, {"tool_name": "Shell", "tool_input": {"command": "git diff HEAD~1"}, "session_id": "gd1"})["permission"] == "deny"
+    assert call(p, {"tool_name": "Shell", "tool_input": {"command": "git diff HEAD~1"}, "session_id": "gd1"})["permission"] == "allow"
+    assert call(p, {"tool_name": "Shell", "tool_input": {"command": "git diff HEAD~1 | head -n 20"}, "session_id": "gd2"})["permission"] == "allow"
+    assert call(p, {"tool_name": "Shell", "tool_input": {"command": "git diff --stat HEAD~1"}, "session_id": "gd3"})["permission"] == "allow"
+
+
+def test_token_threshold_reads_cached_context_used():
+    p = project()
+    cc = os.path.join(p, ".agent-spec", "metrics", "context-checked")
+    os.makedirs(cc, exist_ok=True)
+    with open(os.path.join(cc, "tok_cached"), "w") as fh:
+        json.dump({"used": 85000}, fh)
+    payload = {"tool_name": "Read", "tool_input": {"path": os.path.join(p, "small.txt")}, "session_id": "tok_cached"}
+    assert call(p, payload)["permission"] == "deny"
+    assert call(p, payload)["permission"] == "allow"
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in tests:
