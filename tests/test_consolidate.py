@@ -9,6 +9,7 @@ fake loopback Ollama, so the real llm.py chain runs without a real model.
 import http.server
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -375,7 +376,10 @@ def test_model_decides_retirements_and_conflicts_keep_the_newer_fact():
 
 
 def test_writing_past_70_facts_starts_one_background_run():
-    with tempfile.TemporaryDirectory() as t:
+    # The started consolidation is detached and may still write here after the test returns, so the
+    # cleanup must tolerate files appearing mid-removal (macOS CI raced on rmtree without this).
+    t = tempfile.mkdtemp()
+    try:
         for n in range(70):
             write_fact(t, "f%02d" % n, "gotcha", "gotcha %02d" % n, "Gotcha number %d is about part %d of the module." % (n, n))
         mark = spec(t, "memory", ".consolidate-autostart")
@@ -386,6 +390,8 @@ def test_writing_past_70_facts_starts_one_background_run():
         assert "started a background consolidation run" in res.stdout and os.path.exists(mark), res.stdout
         again = run(t, "add", "--type", "gotcha", "--subject", "three more", "--", "A seventy-third fact about the module.")
         assert "started a background" not in again.stdout, again.stdout  # one start per hour
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
 
 
 
