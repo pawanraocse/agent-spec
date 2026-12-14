@@ -32,7 +32,11 @@ const LEVER_LABEL: Record<Lever, string> = {
 };
 const LEVERS: Lever[] = ["graph", "ranged_reads", "subagents", "writes"];
 const n = (v: number | null | undefined) => (v == null ? "—" : v.toLocaleString());
-export const compact = (v: number) => (v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(1)}k` : String(v));
+/** 1.3M, 84.9k, 950; negatives keep their sign in the same form (−14266 printed raw once). */
+export const compact = (v: number): string => {
+  if (v < 0) return `-${compact(-v)}`;
+  return v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(1)}k` : String(v);
+};
 
 /** One bar per lever on a shared zero baseline; label and value as text, hover for the exact count. */
 function Levers({ by, labels, unsized }: { by: Record<Lever, number>; labels?: Record<Lever, string>; unsized?: Partial<Record<Lever, number>> }) {

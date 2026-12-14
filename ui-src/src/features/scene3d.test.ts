@@ -64,3 +64,10 @@ describe("composer background (H-082)", () => {
     expect(toLinearHex("hsl(0 0% 0%)")).toBe("hsl(0 0% 0%)");
   });
 });
+
+describe("compact numbers (H-061 browser check)", () => {
+  it("formats negatives like positives", async () => {
+    const { compact } = await import("./SkillSavings");
+    expect([compact(1_300_000), compact(84_900), compact(-14_266), compact(-950)]).toEqual(["1.3M", "84.9k", "-14.3k", "-950"]);
+  });
+});

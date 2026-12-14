@@ -37,6 +37,8 @@ function Drill({ chats, net }: { chats: Chat[]; net?: boolean }) {
   );
 }
 
+const plural = (v: number, one: string) => `${n(v)} ${one}${v === 1 ? "" : "s"}`;
+
 function Row({ id, label, value, max, detail, chats, net, open, toggle }: {
   id: string; label: React.ReactNode; value: number; max: number; detail: React.ReactNode; chats: Chat[]; net?: boolean; open: boolean; toggle: (id: string) => void;
 }) {
@@ -46,12 +48,12 @@ function Row({ id, label, value, max, detail, chats, net, open, toggle }: {
       <button type="button" onClick={() => toggle(id)} aria-expanded={open}
               className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-muted/40">
         {open ? <ChevronDown size={13} aria-hidden /> : <ChevronRight size={13} aria-hidden />}
-        <span className="w-64 shrink-0 truncate">{label}</span>
+        <span className="w-40 shrink-0 truncate 2xl:w-56" title={typeof label === "string" ? label : undefined}>{label}</span>
         <span className="relative h-2 flex-1 overflow-hidden rounded bg-muted" aria-hidden>
           <span className={cn("absolute inset-y-0 left-0 rounded", value < 0 ? "bg-warning" : "bg-success")} style={{ width: `${Math.min(100, Math.abs(width))}%` }} />
         </span>
         <span className="w-20 shrink-0 text-right font-mono"><Num p="estimated">{compact(value)}</Num></span>
-        <span className="w-44 shrink-0 text-right text-muted-foreground">{detail}</span>
+        <span className="w-44 shrink-0 break-words text-right leading-snug text-muted-foreground">{detail}</span>
       </button>
       {open && <Drill chats={chats} net={net} />}
     </li>
@@ -81,7 +83,7 @@ export function SavingsLedger({ l }: { l?: Ledger | null }) {
             {l.sources.map((r) => (
               <Row key={r.id} id={r.id} label={r.label} value={r.resend_avoided} max={maxSrc} chats={r.top_chats}
                    open={open === r.id} toggle={toggle}
-                   detail={<>{compact(r.kept_out)} kept · {n(r.calls)} calls · {n(r.chats)} chats{r.kind === "subagent" ? <> · model {r.models?.length ? r.models.join(", ") : "not recorded"}</> : null}</>} />
+                   detail={<>{compact(r.kept_out)} kept · {plural(r.calls, "call")} · {plural(r.chats, "chat")}{r.kind === "subagent" ? <> · model {r.models?.length ? r.models.join(", ") : "not recorded"}</> : null}</>} />
             ))}
           </ul>
           {l.potential && l.potential.saved_tokens > 0 && (

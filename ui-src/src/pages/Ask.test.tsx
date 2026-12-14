@@ -1,6 +1,9 @@
-import { cleanup, fireEvent, render } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import { AnswerCard, unverifiedReasons, type Answer } from "./Ask";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ROUTES } from "../test/fixtures";
+import { Ask, AnswerCard, unverifiedReasons, type Answer } from "./Ask";
 
 const base: Answer = { text: "Traces are built in `buildFromEvents` [1].", model: "ollama:fake", cited: [1], uncited: false, invalid_cites: [], phantoms: [] };
 
@@ -52,5 +55,26 @@ describe("RepoFreshness (H-078)", () => {
     expect(getByText(/HEAD moved since the index was built/)).toBeTruthy();
     expect(getByText("def5678")).toBeTruthy();
     expect(getByRole("button", { name: "Rebuild" })).toBeTruthy();
+  });
+});
+
+describe("Ask repository scope (H-062)", () => {
+  it("reads the scope from the URL and sends it with the question", async () => {
+    const calls: string[] = [];
+    const repos = [{ repo_id: "hub", hub: true, path: "/h", indexed: true }, { repo_id: "api", hub: false, path: "/a", indexed: true }];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      calls.push(String(url));
+      const body = String(url).includes("/api/search/repos") ? { repos }
+        : String(url).includes("/api/ask") ? ROUTES["/api/ask"]
+        : String(url).includes("/api/index") ? ROUTES["/api/index"]
+        : {};
+      return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    }));
+    const { findByRole } = render(
+      <QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={["/ask?q=money&repos=all"]}><Ask /></MemoryRouter></QueryClientProvider>);
+    const select = (await findByRole("combobox", { name: "Repositories" })) as HTMLSelectElement;
+    expect(select.value).toBe("all");
+    await waitFor(() => expect(calls.some((c) => c.includes("/api/ask?") && c.includes("repos=all"))).toBe(true));
+    vi.unstubAllGlobals();
   });
 });

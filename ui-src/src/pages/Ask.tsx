@@ -267,7 +267,13 @@ export function Ask() {
   const [draft, setDraft] = useState(q);
   const [kinds, setKinds] = useState<Kind[]>([]);
   const [since, setSince] = useState("");
-  const [scope, setScope] = useState("");   // "" = this repo, "all", or one repo id
+  // "" = this repo, "all", or one repo id; in the URL so a shared or back-navigated link keeps it
+  const scope = params.get("repos") ?? "";
+  const setScope = (v: string) => {
+    const next = new URLSearchParams(params);
+    if (v) next.set("repos", v); else next.delete("repos");
+    setParams(next);
+  };
   const [copied, setCopied] = useState(false);
   useEffect(() => setDraft(q), [q]);
 
@@ -281,7 +287,11 @@ export function Ask() {
   if (scope) qs.set("repos", scope);
   const result = useQuery({ queryKey: ["ask", q, kinds, since, scope], enabled: q.length > 0, queryFn: () => apiGet<AskResult>(`/api/ask?${qs}`) });
 
-  const submit = (text: string) => setParams(text.trim() ? { q: text.trim() } : {});
+  const submit = (text: string) => {
+    const next: Record<string, string> = text.trim() ? { q: text.trim() } : {};
+    if (scope) next.repos = scope;
+    setParams(next);
+  };
   const toggle = (k: Kind) => setKinds((cur) => (cur.includes(k) ? cur.filter((x) => x !== k) : [...cur, k]));
   const st = status.data;
   const r = result.data;
