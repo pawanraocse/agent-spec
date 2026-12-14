@@ -1,7 +1,7 @@
 # Communication Standards
 
-> **How the agent talks to the human.**
-> Clarity, brevity, and accuracy are paramount.
+> **Applies only to formal SDLC gate handoffs and non-terse gate artifacts.**
+> Interactive chat and `/agent-spec-raw-code` follow `CURSOR.md` (no recaps, preambles, or forced `[GATE]`/`[CONFIDENCE]` wrappers). Clarity, brevity, and accuracy are paramount.
 
 ---
 

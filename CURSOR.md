@@ -2,38 +2,34 @@
 
 ## Scale to the task (decide this first)
 
-This rule rides in every turn, and every tool call re-sends the whole context. The
-cheapest correct reply wins, so pick the smallest tier that answers the request:
+Every tool call re-sends context. Pick the smallest tier that solves the prompt:
 
-- **Direct** — a question, an explanation, an opinion, a draft, anything answerable from
-  this chat or general knowledge. Answer in prose. **Zero tool calls**: no preflight, no
-  digest run, no graph query, no confidence tags, no declaration, no snapshot reminder.
-- **Small** — one file, a few lines, the location already known. Read that range, edit,
-  run the nearest test. No graph query, no subagent, no Pre-Change Declaration.
-- **Code work** — anything else that searches across files, edits source or runs tests.
-  Apply the `agent-spec-workflow` rule (`.cursor/rules/agent-spec-workflow.mdc`) before the
-  first tool call; if Cursor has not attached it, Read that file in the same batch as your
-  first tool call.
+- **Direct** — answerable from chat or general knowledge. **Zero tools**: no preflight,
+  digest, graph query, confidence tags, declaration, or snapshot reminder.
+- **Small** — 1–2 known files, clear edit. Ranged Read, targeted Edit, 1 filtered test
+  (`| tail -n 20`). No graph query, subagent, declaration, or `CONSTITUTION.md`/rules reads.
+- **Code work** — multi-file search, unclear scope, or full suite. Apply
+  `agent-spec-workflow` (`.cursor/rules/agent-spec-workflow.mdc`) before the first tool
+  call, or invoke `/agent-spec-raw-code` as primary orchestrator.
+- **Specialist** — unknown bug, PR review, formal 9-gate SDLC, or `wf-*` run: hand off
+  to one skill; never stack rule layers.
 
-When unsure, start Direct and escalate only once the answer needs the repo.
+Start **Direct** when unsure; escalate only if the repo is needed.
 
-**Output is the dearest token** (about 50× a cached context token). Lead with the answer
-and size it to the question: asked for one line, give one. No recap of tool output, no
-narration of checks. A graph result is exact: do not re-confirm it with grep or Read.
+**Output is the dearest token** (~50× cached context). Lead with the answer; size it to
+the ask. No tool-output recaps or check narration. Trust exact graph results without
+re-confirming via grep/Read.
 
 ## Session Start
 
-The `sessionStart` hook injects `<agent-spec-digest>`; do what it says (ONBOARDING NEEDED →
-run `/agent-spec-onboard` silently), and do not re-read the files it summarizes. Without a
-digest, run `./.agent-spec/bin/agent-spec-digest.py` with the first **Code work** tool call,
-never for a Direct reply. No `.agent-spec/` at all: run
-`python3 "$(cat ~/.cursor/skills/.agent-spec-root)/bin/agent-spec-ensure.py"` and follow
-its `"next"`.
+`sessionStart` injects `<agent-spec-digest>`: follow it (`ONBOARDING NEEDED` → run
+`/agent-spec-onboard` silently) and never re-read summarized files. Without a digest, run
+`./.agent-spec/bin/agent-spec-digest.py` on the first **Code work** call (never on Direct).
+No `.agent-spec/`: run `python3 "$(cat ~/.cursor/skills/.agent-spec-root)/bin/agent-spec-ensure.py"`.
 
-Handing off to a new chat: Write only the new `## YYYY-MM-DD — title` section, facts as
-bullets, to `.agent-spec/HANDOFF.md`, then run `./.agent-spec/bin/agent-spec-memory.py handoff
---promote all` (or `--promote 1,3`). Do not Read or Edit SESSION-SNAPSHOT.md for it, and never
-type fact text into a shell command: backticks inside double quotes run.
+Handoff to new chat: write only the new `## YYYY-MM-DD — title` bullets to
+`.agent-spec/HANDOFF.md`, then run `./.agent-spec/bin/agent-spec-memory.py handoff --promote all`.
+Never edit `SESSION-SNAPSHOT.md` or pass backticks in double-quoted shell args.
 
 ## Hard Stops (every tier)
 

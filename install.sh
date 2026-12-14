@@ -9,6 +9,7 @@
 #   ./install.sh --project-only          # harness for cwd only (no global skills)
 #   ./install.sh --skills-only           # global skills only (no project harness)
 #   ./install.sh --lean                  # skip SDLC design skills
+#   ./install.sh --with-internal         # also install fixture skills (agent-spec-wf-example)
 #   ./install.sh --force                 # overwrite preserved project files (see docs)
 #   ./install.sh --force-reindex         # rebuild graph even if present
 #   ./install.sh --project-skills        # also copy skills into <workspace>/.cursor/skills
@@ -44,12 +45,14 @@ DO_SKILLS="true"
 DO_PROJECT="false"
 PROJECT_SKILLS="false"
 LEAN="false"
+WITH_INTERNAL="false"
 FORCE="false"
 FORCE_REINDEX="false"
 SKILLS_ONLY="false"
 declare -a REGISTER_PROJECTS=()
 
 LEAN_EXCLUDE="agent-spec-intent agent-spec-hld agent-spec-lld agent-spec-prd agent-spec-requirements agent-spec-tech-spec"
+INTERNAL_EXCLUDE="agent-spec-wf-example"
 LEGACY_SKILLS="api architect data devops hld implement index-project investigate lld \
 onboard perf prd qa query-graph raw-code refactor requirements review reviewer sdlc \
 security self-review snapshot solid-check tech-spec testing trim-noise dense verbose \
@@ -69,6 +72,7 @@ while [ $# -gt 0 ]; do
     --project-skills) PROJECT_SKILLS="true"; shift ;;
     --copy-framework-docs) COPY_FRAMEWORK="true"; shift ;;
     --lean)           LEAN="true"; shift ;;
+    --with-internal)  WITH_INTERNAL="true"; shift ;;
     --force)          FORCE="true"; shift ;;
     --force-reindex)  FORCE_REINDEX="true"; shift ;;
     --register)
@@ -131,7 +135,7 @@ prune_legacy() {
 }
 
 copy_skills() {
-  local dest="$1" installed=0 skipped=0 name
+  local dest="$1" installed=0 lean_skipped=0 internal_skipped=0 name
   mkdir -p "${dest}"
   prune_legacy "${dest}"
   for dir in "${SKILL_SRC}"/*/; do
@@ -141,7 +145,16 @@ copy_skills() {
       *" ${name} "*)
         if [ "$LEAN" = "true" ]; then
           [ -d "${dest}/${name}" ] && rm -rf "${dest:?}/${name}"
-          skipped=$((skipped + 1))
+          lean_skipped=$((lean_skipped + 1))
+          continue
+        fi
+        ;;
+    esac
+    case " ${INTERNAL_EXCLUDE} " in
+      *" ${name} "*)
+        if [ "$WITH_INTERNAL" != "true" ]; then
+          [ -d "${dest}/${name}" ] && rm -rf "${dest:?}/${name}"
+          internal_skipped=$((internal_skipped + 1))
           continue
         fi
         ;;
@@ -163,7 +176,15 @@ copy_skills() {
   else
     : > "${dest}/.agent-spec-full"; rm -f "${dest}/.agent-spec-lean"
   fi
-  echo -e "  ${GREEN}✓${NC} ${installed} skills → ${dest}$([ "$skipped" -gt 0 ] && echo "   (${skipped} lean-excluded)")"
+  if [ "$WITH_INTERNAL" = "true" ]; then
+    : > "${dest}/.agent-spec-internal"
+  else
+    rm -f "${dest}/.agent-spec-internal"
+  fi
+  local note=""
+  [ "$lean_skipped" -gt 0 ] && note="${lean_skipped} lean-excluded"
+  [ "$internal_skipped" -gt 0 ] && note="${note:+${note}, }${internal_skipped} internal-excluded"
+  echo -e "  ${GREEN}✓${NC} ${installed} skills → ${dest}$([ -n "$note" ] && echo "   (${note})")"
 }
 
 register_workspace() {
@@ -325,7 +346,6 @@ install_project() {
 
   mkdir -p "${project_root}/.agent-spec/graph" "${project_root}/.agent-spec/sdlc" \
            "${project_root}/.agent-spec/memory/facts" "${project_root}/.agent-spec/memory/snapshots"
-
   # Preserve constitution / snapshot / debt unless --force
   if [ ! -f "${project_root}/.agent-spec/CONSTITUTION.md" ] || [ "$FORCE" = "true" ]; then
     if [ ! -f "${project_root}/.agent-spec/CONSTITUTION.md" ] || [ "$FORCE" = "true" ]; then

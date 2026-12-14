@@ -51,6 +51,9 @@ skill_count=0
 for skill_dir in "$REPO_DIR/skills"/*/; do
   [ -d "$skill_dir" ] || continue
   name="$(basename "$skill_dir")"
+  if [ "$name" = "agent-spec-wf-example" ] && [ ! -f "$CURSOR_SKILLS/.agent-spec-internal" ]; then
+    continue
+  fi
   skill_count=$((skill_count + 1))
   if [ -f "$CURSOR_SKILLS/$name/SKILL.md" ]; then
     echo "OK: skill $name"

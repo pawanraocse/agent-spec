@@ -40,3 +40,17 @@ own context and only the answer comes back.
 
 Ask the graph before either: `./.agent-spec/bin/graphify-cli.py context --task "<task>"`
 returns the file list directly, and costs a few hundred tokens.
+
+## Architect brief stub
+
+Add one bullet under `PROJECT-INDEX.md`:
+
+```markdown
+- **AI Architect brief:** `.agent-spec/ARCHITECT-CONTEXT.md` (feature briefs in `.agent-spec/arch/`) — curate with `/agent-spec-curate-learning`
+```
+
+And initialize the stub without re-writing existing briefs:
+
+```bash
+./.agent-spec/bin/agent-spec-memory.py arch-init
+```

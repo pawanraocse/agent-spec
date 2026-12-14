@@ -28,6 +28,7 @@ from .snapshots import (
 )
 from .reinforce import cmd_reinforce, cmd_rule_apply, cmd_rule_remove
 from .consolidate import cmd_consolidate
+from .curate import cmd_arch_check, cmd_arch_init, cmd_health
 
 
 def main():
@@ -182,6 +183,16 @@ def main():
     p = sub.add_parser("rotate")
     p.add_argument("--force", action="store_true")
     p.set_defaults(func=cmd_rotate)
+
+    p = sub.add_parser("health", help="memory curation health: facts, handoff, snapshots, proposals, arch briefs, rule_ready")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_health)
+
+    sub.add_parser("arch-init", help="create .agent-spec/ARCHITECT-CONTEXT.md stub and arch/ if absent").set_defaults(func=cmd_arch_init)
+
+    p = sub.add_parser("arch-check", help="validate ARCHITECT-CONTEXT.md and arch/*.md (size <= 3KB, links, staleness)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_arch_check)
 
     args = parser.parse_args()
     sys.exit(args.func(args))

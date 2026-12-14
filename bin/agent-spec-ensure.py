@@ -92,6 +92,9 @@ def registration_gaps(root, package):
 # install.sh --lean leaves these out on purpose; a missing one is not drift.
 LEAN_SKILLS = frozenset(("agent-spec-intent", "agent-spec-hld", "agent-spec-lld", "agent-spec-prd",
                          "agent-spec-requirements", "agent-spec-tech-spec"))
+# Fixture/internal skills omitted unless install.sh --with-internal was used.
+INTERNAL_SKILLS = frozenset(("agent-spec-wf-example",))
+INTERNAL_MARKER = ".agent-spec-internal"
 
 
 LEAN_MARKER = ".agent-spec-lean"  # written by install.sh --lean, removed by a full install
@@ -145,8 +148,11 @@ def skill_gaps(package, dest=None):
         names = sorted(n for n in os.listdir(src) if os.path.isfile(os.path.join(src, n, "SKILL.md")))
     except OSError:
         return []
+    with_internal = os.path.isfile(os.path.join(dest, INTERNAL_MARKER))
     gaps = []
     for name in names:
+        if name in INTERNAL_SKILLS and not with_internal:
+            continue
         installed = os.path.join(dest, name)
         if not os.path.isfile(os.path.join(installed, "SKILL.md")):
             if name not in LEAN_SKILLS:
@@ -182,6 +188,13 @@ def log_event(root, row):
 
 def tail(text, lines=6):
     return "\n".join((text or "").strip().splitlines()[-lines:])
+
+
+try:
+    sys.path.insert(0, HERE)
+    from aspec_gitignore import ensure_ignored
+except ImportError:  # old copy without the helper: fail open
+    ensure_ignored = None
 
 
 def ensure(root, check_only):
@@ -228,6 +241,8 @@ def ensure(root, check_only):
             cmd = ["bash", os.path.join(package, "install.sh"), "--skills-only"]
             if install_is_lean(skills_dir()):
                 cmd.append("--lean")  # keep a lean install lean, including one from before the markers
+            if os.path.isfile(os.path.join(skills_dir(), INTERNAL_MARKER)):
+                cmd.append("--with-internal")
             try:
                 res = subprocess.run(cmd, cwd=package, capture_output=True, text=True,
                                      timeout=INSTALL_TIMEOUT_S, stdin=subprocess.DEVNULL)
@@ -241,6 +256,10 @@ def ensure(root, check_only):
             log_event(root, {"name": "skills-sync", "status": out["skills"],
                              "reason": "%d skill(s) missing or changed: %s" % (len(stale), ", ".join(stale[:5])),
                              "duration_ms": int((time.time() - started) * 1000)})
+
+    ignored = ensure_ignored(root, check_only) if ensure_ignored else None
+    if ignored:
+        out["gitignore"] = ignored
 
     graph = os.path.join(root, ".agent-spec", "graph", "knowledge-graph.json")
     builder = os.path.join(root, ".agent-spec", "bin", "graphify-build.py")

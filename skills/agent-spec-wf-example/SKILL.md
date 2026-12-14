@@ -1,7 +1,7 @@
 ---
 name: "agent-spec-wf-example"
 description: >-
-  Fixture workflow: gather -> analyze -> summarize, read-only. Run via /agent-spec-hub-runner to smoke-test run recording.
+  Fixture workflow: read-only gather -> analyze -> summarize smoke test.
 ---
 
 # agent-spec-wf-example

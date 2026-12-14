@@ -41,3 +41,10 @@ reported in the conversation and writes nothing.
 > runs *inside* `/agent-spec-hld`, `/agent-spec-lld`, `/agent-spec-prd`, `/agent-spec-tech-spec`, `/agent-spec-requirements` and `/agent-spec-implement`
 > before they report done. Same defect classes, different trigger. If you are finishing
 > your own work, it is `self-review`.
+
+## Deep standards (read only when evaluating design/style trade-offs)
+
+- `.agent-spec/coding-standards/SIMPLICITY-FIRST.md`
+- `.agent-spec/coding-standards/CLEAN-CODE.md`
+- `.agent-spec/coding-standards/SOLID-PRINCIPLES.md`
+- `.agent-spec/rules/` and `AGENTS.md`

@@ -881,6 +881,121 @@ def test_digest_names_an_archived_session_whose_chat_touched_the_file_in_play():
         assert related and "2026-11-20 — evening" in related[0], out
 
 
+def test_arch_init_and_check_valid_and_conflicts():
+    import json
+    from datetime import datetime
+    with tempfile.TemporaryDirectory() as t:
+        assert run(t, "arch-check").returncode == 1
+        r = run(t, "arch-init")
+        assert r.returncode == 0, r.stderr
+        master = os.path.join(t, ".agent-spec", "ARCHITECT-CONTEXT.md")
+        assert os.path.isfile(master)
+        assert os.path.isdir(os.path.join(t, ".agent-spec", "arch"))
+        with open(master, "a", encoding="utf-8") as fh:
+            fh.write("\n- [core](arch/core.md) — core module\n")
+        # Re-running arch-init must not overwrite existing ARCHITECT-CONTEXT.md
+        assert run(t, "arch-init").returncode == 0
+        assert "arch/core.md" in open(master, encoding="utf-8").read()
+
+        with open(os.path.join(t, "app.py"), "w", encoding="utf-8") as fh:
+            fh.write("print('ok')\n")
+        write_fact(t, "f-live", "constraint", "app rule", "Always validate inputs in app.py.")
+        today = datetime.now().strftime("%Y-%m-%d")
+        brief = os.path.join(t, ".agent-spec", "arch", "core.md")
+        with open(brief, "w", encoding="utf-8") as fh:
+            fh.write("---\ntopic: core-app\nmodules: [.]\nfiles: [app.py]\nfacts: [f-live]\n"
+                     "updated: %s\n---\n# Core\n\n- Keep validation in app.py.\n" % today)
+        chk = run(t, "arch-check", "--json")
+        assert chk.returncode == 0, chk.stdout + chk.stderr
+        data = json.loads(chk.stdout)
+        assert data["ok"] is True and len(data["briefs"]) == 1
+
+        # Facts win on conflict: forgetting the cited fact flags stale + error
+        assert run(t, "forget", "f-live").returncode == 0
+        chk2 = run(t, "arch-check", "--json")
+        assert chk2.returncode == 1
+        d2 = json.loads(chk2.stdout)
+        assert d2["ok"] is False
+        assert "f-live" in d2["briefs"][0]["retired_facts"]
+        assert d2["briefs"][0]["stale"] is True
+
+        # Orphan + oversized brief detection
+        orphan = os.path.join(t, ".agent-spec", "arch", "orphan.md")
+        with open(orphan, "w", encoding="utf-8") as fh:
+            fh.write("---\ntopic: orphan\nfiles: [missing.py]\nupdated: %s\n---\n%s\n"
+                     % (today, "x" * 3200))
+        chk3 = run(t, "arch-check", "--json")
+        assert chk3.returncode == 1
+        d3 = json.loads(chk3.stdout)
+        ob = next(b for b in d3["briefs"] if b["slug"] == "orphan")
+        assert ob["over_cap"] is True and ob["linked_in_master"] is False
+        assert "missing.py" in ob["missing_files"]
+
+
+def test_health_json_reports_staged_proposals_handoff_and_rule_ready():
+    import json
+    import time
+    with tempfile.TemporaryDirectory() as t:
+        run(t, "arch-init")
+        write_fact(t, "f-ready", "constraint", "single quotes",
+                   "Always single-quote text arguments passed to agent-spec-memory.py add.",
+                   extra="addresses: shell_quoting\n")
+        write_fact(t, "f-new", "gotcha", "one hit",
+                   "Only observed once so not ready for rule graduation yet.")
+        # 3 measured hits in fact-stats.json for f-ready, 1 for f-new
+        stats_path = os.path.join(t, ".agent-spec", "memory", "fact-stats.json")
+        with open(stats_path, "w", encoding="utf-8") as fh:
+            json.dump({"facts": {
+                "f-ready": {"hits": ["c1", "c2", "c3"], "injected": ["c1", "c2", "c3"]},
+                "f-new": {"hits": ["c1"], "injected": ["c1"]},
+            }}, fh)
+        # Staged: 1 correction (actionable) + 1 friction count=1 (waiting_repeat)
+        staged = os.path.join(t, ".agent-spec", "memory", "staged-candidates.jsonl")
+        with open(staged, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"status": "pending", "candidate": "Use --json in scripts", "session_id": "s1"}) + "\n")
+            fh.write(json.dumps({"status": "pending", "key": "missing:foo.py", "count": 1,
+                                 "candidate": "foo.py missing", "session_id": "s2"}) + "\n")
+        # Pending HANDOFF.md older than HANDOFF_SALVAGE_S (120s)
+        handoff = os.path.join(t, ".agent-spec", "HANDOFF.md")
+        with open(handoff, "w", encoding="utf-8") as fh:
+            fh.write("## 2026-12-14 — test\n\n- Something happened.\n")
+        old = time.time() - 300
+        os.utime(handoff, (old, old))
+        # All 4 proposal queues
+        for sub, name in (("memory/proposed", "p1.json"), ("memory/proposed-retire", "r1.json"),
+                          ("memory/proposed-rules", "ru1.json"), ("skill-proposals", "s1.md")):
+            d = os.path.join(t, ".agent-spec", sub)
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
+                fh.write("{}" if name.endswith(".json") else "# wf\n")
+
+        res = run(t, "health", "--json")
+        assert res.returncode == 0, res.stderr
+        h = json.loads(res.stdout)
+        assert h["facts"]["active"] == 2
+        assert h["handoff"]["exists"] is True and h["handoff"]["salvageable"] is True
+        assert h["staged"] == {"actionable": 1, "waiting_repeat": 1, "total_pending": 2}, h["staged"]
+        assert h["proposals"] == {"fact": 1, "retire": 1, "rule": 1, "skill": 1}, h["proposals"]
+        ready_ids = [r["id"] for r in h["rule_ready"]]
+        assert ready_ids == ["f-ready"], h["rule_ready"]
+
+
+def test_links_records_arch_briefs_and_keeps_digest_clean():
+    import json
+    with tempfile.TemporaryDirectory() as t:
+        _links_fixture(t)
+        os.makedirs(os.path.join(t, ".agent-spec", "arch"), exist_ok=True)
+        with open(os.path.join(t, ".agent-spec", "arch", "serve.md"), "w", encoding="utf-8") as fh:
+            fh.write("---\ntopic: platform-serve\nmodules: [bin/aspec_platform]\n"
+                     "files: [bin/aspec_platform/serve.py]\nupdated: 2026-12-14\n---\n# Serve\n")
+        assert run(t, "links").returncode == 0
+        data = json.load(open(os.path.join(t, ".agent-spec", "memory", "links.json")))
+        arch_items = [i for i in data["items"] if i.get("kind") == "arch"]
+        assert len(arch_items) == 1
+        assert ["mentions", "bin/aspec_platform/serve.py"] in arch_items[0]["edges"]
+        assert run(t, "digest").returncode == 0
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in tests:

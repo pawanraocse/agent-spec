@@ -1467,12 +1467,93 @@ def read_status():
         return {}
 
 
+def _arch_dir_stamp(root):
+    arch_dir = os.path.join(root, ".agent-spec", "arch")
+    if not os.path.isdir(arch_dir):
+        return []
+    out = []
+    for name in sorted(os.listdir(arch_dir)):
+        if not name.endswith(".md"):
+            continue
+        try:
+            st = os.stat(os.path.join(arch_dir, name))
+            out.append([name, int(st.st_mtime), st.st_size])
+        except OSError:
+            pass
+    return out
+
+
+def _parse_arch_frontmatter(path):
+    try:
+        raw = open(path, encoding="utf-8").read()
+    except OSError:
+        return None
+    m = re.match(r"---\r?\n(.*?)\r?\n---", raw, re.S)
+    if not m:
+        return None
+    meta = {"topic": "", "updated": "", "files": [], "modules": []}
+    cur_key = None
+    for line in m.group(1).splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        item_m = re.match(r"^\s+-\s+(.*)$", line)
+        if item_m and cur_key in ("files", "modules"):
+            val = item_m.group(1).strip().strip("\"'")
+            if val:
+                meta[cur_key].append(val)
+            continue
+        if ":" in line and not line[0].isspace():
+            k, v = line.split(":", 1)
+            cur_key = k.strip()
+            v = v.strip()
+            if cur_key in ("files", "modules"):
+                if v.startswith("[") and v.endswith("]"):
+                    inner = v[1:-1].strip()
+                    meta[cur_key] = [x.strip().strip("\"'") for x in inner.split(",") if x.strip()] if inner else []
+                elif v:
+                    meta[cur_key] = [v.strip("\"'")]
+                else:
+                    meta[cur_key] = []
+            elif cur_key in ("topic", "updated"):
+                meta[cur_key] = v.strip("\"'")
+    return meta
+
+
+def _collect_arch_briefs(root, valid_files):
+    arch_dir = os.path.join(root, ".agent-spec", "arch")
+    if not os.path.isdir(arch_dir):
+        return []
+    out = []
+    for name in sorted(os.listdir(arch_dir)):
+        if not name.endswith(".md"):
+            continue
+        meta = _parse_arch_frontmatter(os.path.join(arch_dir, name))
+        if not meta:
+            continue
+        resolved = []
+        for f in meta["files"]:
+            norm = f.lstrip("./")
+            if norm in valid_files or os.path.exists(os.path.join(root, norm)):
+                resolved.append(norm)
+        out.append({
+            "path": ".agent-spec/arch/" + name,
+            "slug": name[:-3],
+            "topic": meta["topic"] or name[:-3],
+            "modules": [mod.strip("/") for mod in meta["modules"] if mod.strip("/")],
+            "files": sorted(set(resolved)),
+            "updated": meta["updated"],
+        })
+    return out
+
+
 def unchanged_since_last_build(files, cache):
     """True when the last build succeeded and every file, stamp and the git state match it."""
     status = read_status()
     if status.get("state") != "ok" or not os.path.isfile(os.path.join(OUTPUT_DIR, "knowledge-graph.json")):
         return False
     if len(files) != len(cache) or status.get("files") is None:
+        return False
+    if (status.get("arch_stamp") or []) != _arch_dir_stamp(PROJECT_ROOT):
         return False
     for rel in files:
         hit = cache.get(rel)
@@ -1712,6 +1793,7 @@ def main():
     }
 
     conventions = detect_conventions(files)
+    arch_briefs = _collect_arch_briefs(PROJECT_ROOT, files_set)
 
     graph = {
         "version": "5.3",
@@ -1740,6 +1822,8 @@ def main():
                  "type=imports_ambiguous is a low-confidence import that matched several "
                  "files and is excluded from stats, cycles and layer violations."),
     }
+    if arch_briefs:
+        graph["arch_briefs"] = arch_briefs
     target_graph = os.path.join(OUTPUT_DIR, "knowledge-graph.json")
     if not graph_unchanged(target_graph, graph):
         _atomic_write_text(target_graph, json.dumps(graph, indent=2))
@@ -1755,7 +1839,8 @@ def main():
     # Freshness signal for the digest and the doctor: what this run did and how long it took.
     write_status({"state": "ok", "finished": datetime.now().isoformat(),
                   "duration_ms": int((time.monotonic() - started) * 1000),
-                  "reparsed": reparsed, "files": len(nodes), "git": graph["git"]})
+                  "reparsed": reparsed, "files": len(nodes), "git": graph["git"],
+                  "arch_stamp": _arch_dir_stamp(PROJECT_ROOT)})
 
     # Platform trend line (D-006): one JSON line per successful build; fail-silent.
     try:

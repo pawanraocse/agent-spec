@@ -116,7 +116,88 @@ def cmd_query(graph, args):
             print(f"\n[BLAST RADIUS depth {level}] {len(frontier)} files")
             for d in sorted(frontier):
                 print(f"  <- {d}")
+    _print_arch_briefs(graph, [node] + imports + dependents)
     return 0
+
+
+def _scan_arch_briefs_fallback():
+    arch_dir = os.path.join(os.getcwd(), ".agent-spec", "arch")
+    if not os.path.isdir(arch_dir):
+        return []
+    out = []
+    for name in sorted(os.listdir(arch_dir)):
+        if not name.endswith(".md"):
+            continue
+        try:
+            raw = open(os.path.join(arch_dir, name), encoding="utf-8").read()
+        except OSError:
+            continue
+        m = re.match(r"---\r?\n(.*?)\r?\n---", raw, re.S)
+        if not m:
+            continue
+        meta = {"topic": "", "files": [], "modules": []}
+        cur_key = None
+        for line in m.group(1).splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            item_m = re.match(r"^\s+-\s+(.*)$", line)
+            if item_m and cur_key in ("files", "modules"):
+                val = item_m.group(1).strip().strip("\"'")
+                if val:
+                    meta[cur_key].append(val)
+                continue
+            if ":" in line and not line[0].isspace():
+                k, v = line.split(":", 1)
+                cur_key = k.strip()
+                v = v.strip()
+                if cur_key in ("files", "modules"):
+                    if v.startswith("[") and v.endswith("]"):
+                        inner = v[1:-1].strip()
+                        meta[cur_key] = [x.strip().strip("\"'") for x in inner.split(",") if x.strip()] if inner else []
+                    elif v:
+                        meta[cur_key] = [v.strip("\"'")]
+                    else:
+                        meta[cur_key] = []
+                elif cur_key == "topic":
+                    meta["topic"] = v.strip("\"'")
+        out.append({
+            "path": ".agent-spec/arch/" + name,
+            "slug": name[:-3],
+            "topic": meta["topic"] or name[:-3],
+            "modules": [mod.strip("/") for mod in meta["modules"] if mod.strip("/")],
+            "files": [f.lstrip("./") for f in meta["files"]],
+        })
+    return out
+
+
+def _print_arch_briefs(graph, target_files, words=(), limit=3):
+    briefs = graph.get("arch_briefs")
+    if briefs is None:
+        briefs = _scan_arch_briefs_fallback()
+    if not briefs:
+        return
+    fset = {f.lstrip("./") for f in target_files}
+    wset = {w.lower() for w in words if len(w) >= 3}
+    scored = []
+    for b in briefs:
+        score = 0
+        b_files = set(b.get("files") or [])
+        score += 3 * len(fset & b_files)
+        for mod in b.get("modules") or []:
+            prefix = mod.rstrip("/") + "/"
+            if any(f == mod or f.startswith(prefix) for f in fset):
+                score += 2
+        if wset:
+            label = ((b.get("topic") or "") + " " + (b.get("slug") or "")).lower()
+            score += sum(1 for w in wset if w in label)
+        if score > 0:
+            scored.append((score, b["path"], b.get("topic") or b.get("slug") or ""))
+    if not scored:
+        return
+    scored.sort(key=lambda r: (-r[0], r[1]))
+    print("\n[ARCH BRIEFS] scoped context (<= 3 KB each)")
+    for _, path, topic in scored[:limit]:
+        print(f"  {path} — {topic}")
 
 
 def cmd_search(graph, args):
@@ -475,6 +556,7 @@ def cmd_context(graph, args):
         print(f"  {nid}")
         print(f"      {why} | layer={n.get('layer', '?')} | service={n.get('service') or '-'} "
               f"| dependents={fan_in[nid]}")
+    _print_arch_briefs(graph, [nid for nid, _ in picked[: args.budget]], words)
     print("\nRead these. Do not walk the tree for more — re-run with a sharper task "
           "description, or widen --budget.")
     return 0

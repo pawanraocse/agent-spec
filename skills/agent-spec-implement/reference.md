@@ -1,6 +1,13 @@
 # agent-spec-implement — reference
 
-Detail moved out of `SKILL.md` (H-067) so the steps stay small; `SKILL.md` names the section to read at each step.
+Detail moved out of `SKILL.md` (H-067) so the steps stay small; read only the section you need.
+
+## DEC-15 AI-First Rule (`bin/` and `hooks/`)
+When adding new code to `bin/` or `hooks/`, state the allowed-code reason in your Pre-Change Declaration: **security**, **exact computation**, **per-call latency**, or **plumbing**.
+
+## Deep Standards (read only if needed)
+- Simplicity & anti-overengineering rules: `.agent-spec/coding-standards/SIMPLICITY-FIRST.md`
+- Project-wide rules: `AGENTS.md` and `.agent-spec/rules/`
 
 ## Automated Gate Transition
 

@@ -1,7 +1,7 @@
 ---
 name: "agent-spec-wf-fix-plan"
 description: >-
-  RCA follow-on: turn an RCA result into a test-first fix plan a human approves before any edit. Run via /agent-spec-hub-runner. Input is an RCA run id or the root cause text.
+  Turn an RCA result into a human-gated test-first fix plan via hub-runner.
 ---
 
 # agent-spec-wf-fix-plan

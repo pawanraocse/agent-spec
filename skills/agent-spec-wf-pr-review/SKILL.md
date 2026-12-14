@@ -1,7 +1,7 @@
 ---
 name: "agent-spec-wf-pr-review"
 description: >-
-  Review a branch against its base: diff, deep review, validation of each finding. Run via /agent-spec-hub-runner. Input is a branch or PR.
+  Review a branch or PR against base with validated findings via hub-runner.
 ---
 
 # agent-spec-wf-pr-review

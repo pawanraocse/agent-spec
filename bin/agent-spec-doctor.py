@@ -116,6 +116,8 @@ def check_skills(ctx):
     if ctx.package:
         wanted = {n for n in os.listdir(os.path.join(ctx.package, "skills"))
                   if os.path.isfile(os.path.join(ctx.package, "skills", n, "SKILL.md"))}
+        if not os.path.isfile(os.path.join(ctx.skills_dir, ".agent-spec-internal")):
+            wanted.discard("agent-spec-wf-example")
         missing = sorted(wanted - installed)
         # --lean installs omit the SDLC design skills on purpose; only flag the rest.
         lean = {"agent-spec-intent", "agent-spec-hld", "agent-spec-lld", "agent-spec-prd",

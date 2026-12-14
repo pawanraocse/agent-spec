@@ -93,6 +93,29 @@ def check(root):
 
 
 SKILL_WARN_BYTES = 4096  # H-067: past this a skill body should move detail to reference.md
+SKILL_BUDGET_BYTES = 2048  # strict cap for non-workflow SKILL.md
+WF_BUDGET_BYTES = 2560     # strict cap for agent-spec-wf-* SKILL.md
+DESC_BUDGET_BYTES = 80     # strict cap for frontmatter description
+
+
+def _skill_description(text):
+    """Extract the single-line normalized frontmatter description from SKILL.md."""
+    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    if not m:
+        return ""
+    lines = m.group(1).splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("description:"):
+            val = line.split(":", 1)[1].strip()
+            if val in (">", ">-", "|", "|-"):
+                block = []
+                for nxt in lines[i + 1:]:
+                    if nxt and not nxt.startswith(" "):
+                        break
+                    block.append(nxt.strip())
+                return " ".join(block)
+            return val.strip("\"'")
+    return ""
 
 
 def size_warnings(root):
@@ -110,15 +133,44 @@ def size_warnings(root):
     return out
 
 
-def main():
-    root = sys.argv[1] if len(sys.argv) > 1 else "."
+def budget_warnings(root, max_body=SKILL_BUDGET_BYTES, max_wf_body=WF_BUDGET_BYTES, max_desc=DESC_BUDGET_BYTES):
+    """Strict per-skill body and description byte budgets."""
+    skills_dir = os.path.join(root, "skills")
+    out = []
+    for d in sorted(os.listdir(skills_dir)) if os.path.isdir(skills_dir) else []:
+        path = os.path.join(skills_dir, d, "SKILL.md")
+        if not os.path.isfile(path):
+            continue
+        size = os.path.getsize(path)
+        cap = max_wf_body if d.startswith("agent-spec-wf-") else max_body
+        if size > cap:
+            out.append("budget: skills/%s/SKILL.md is %d B (limit %d B)" % (d, size, cap))
+        try:
+            with open(path, encoding="utf-8") as fh:
+                desc_bytes = len(_skill_description(fh.read()).encode("utf-8"))
+        except OSError:
+            desc_bytes = 0
+        if desc_bytes > max_desc:
+            out.append("budget: skills/%s/SKILL.md description is %d B (limit %d B)" % (d, desc_bytes, max_desc))
+    return out
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    strict = False
+    if "--strict" in args:
+        strict = True
+        args.remove("--strict")
+    root = args[0] if args else "."
     problems = check(root)
     for w in size_warnings(root):
         print(w)
+    if strict:
+        problems.extend(budget_warnings(root))
     for p in problems:
         print(p)
     if problems:
-        print("%d dangling reference(s)" % len(problems))
+        print("%d problem(s)" % len(problems))
         return 1
     print("every path and skill name resolves")
     return 0

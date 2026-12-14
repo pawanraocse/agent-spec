@@ -1,7 +1,7 @@
 ---
 name: "agent-spec-debt"
 description: >-
-  Log technical debt to TECH-DEBT-REGISTER.md. Use for a real defect risk found outside the current task's scope.
+  Log out-of-scope defect risks to TECH-DEBT-REGISTER.md with line evidence.
 ---
 
 # debt

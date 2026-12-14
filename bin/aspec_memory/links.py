@@ -102,6 +102,7 @@ def _snapshot_files():
 def build_links():
     from .snapshots import _heading_name, _sections, _summary_line  # deferred: snapshots imports this module
     from .reinforce import chat_files  # deferred: reinforce imports this module
+    from .curate import iter_arch_briefs  # deferred: curate imports this module
     items = []
     for f in load_facts():
         edges = [["mentions", p] for p in resolve_paths(f.get("subject", "") + " " + f.get("body", ""))]
@@ -128,6 +129,13 @@ def build_links():
                 edges += [["touched", p] for p in sorted(chats.get(stamp.group(1), ("", set()))[1])]
             items.append({"kind": "section", "id": _heading_name(head), "title": _summary_line(body)[:140],
                           "where": os.path.relpath(path, ROOT), "edges": edges})
+    for brief in iter_arch_briefs():
+        paths = resolve_paths(" ".join(brief["files"]) + "\n" + brief["body"])
+        edges = [["mentions", p] for p in paths]
+        edges += [["module", m] for m in brief["modules"]]
+        edges += [["fact", fid] for fid in brief["facts"]]
+        items.append({"kind": "arch", "id": brief["slug"], "title": brief["topic"] or brief["slug"],
+                      "where": os.path.relpath(brief["path"], ROOT), "edges": edges})
     return {"version": 1, "built": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), "items": items}
 
 
@@ -141,6 +149,10 @@ def _sources_mtime():
         newest = max(newest, os.path.getmtime(p))
     if os.path.isdir(ARCHIVE):
         newest = max(newest, os.path.getmtime(ARCHIVE))
+    arch_dir = os.path.join(SPEC, "arch")
+    if os.path.isdir(arch_dir):
+        newest = max([newest, os.path.getmtime(arch_dir)] +
+                     [e.stat().st_mtime for e in os.scandir(arch_dir) if e.name.endswith(".md")])
     return newest
 
 
@@ -193,10 +205,12 @@ def cmd_links(args):
     data = write_links()
     facts = [i for i in data["items"] if i["kind"] == "fact"]
     secs = [i for i in data["items"] if i["kind"] == "section"]
-    print("links: %d facts (%d linked to files), %d snapshot sections (%d linked), %d edges -> %s"
+    arches = [i for i in data["items"] if i["kind"] == "arch"]
+    extra = (", %d arch brief(s)" % len(arches)) if arches else ""
+    print("links: %d facts (%d linked to files), %d snapshot sections (%d linked)%s, %d edges -> %s"
           % (len(facts), sum(1 for i in facts if any(e[0] in ("mentions", "source") for e in i["edges"])),
-             len(secs), sum(1 for i in secs if i["edges"]), sum(len(i["edges"]) for i in data["items"]),
-             os.path.relpath(LINKS, ROOT)))
+             len(secs), sum(1 for i in secs if i["edges"]), extra,
+             sum(len(i["edges"]) for i in data["items"]), os.path.relpath(LINKS, ROOT)))
     return 0
 
 

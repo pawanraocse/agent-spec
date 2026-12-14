@@ -11,7 +11,7 @@ On-demand workflows installed to `~/.cursor/skills/<name>/SKILL.md`. Standing ru
 | `/agent-spec-sdlc` | Gate routing (four tracks) |
 | `/agent-spec-implement` | Build with test-first discipline |
 | `/agent-spec-query-graph` | Structure without file walks |
-| `/agent-spec-raw-code-full` | Tool-traffic discipline |
+| `/agent-spec-raw-code` | Primary orchestrator (tiers + reply mode) |
 | `/agent-spec-investigate` | Diagnose before edit |
 | `/agent-spec-snapshot` | Session state on disk |
 | `/agent-spec-compact` | Snapshot + new Cursor chat |
@@ -23,6 +23,7 @@ On-demand workflows installed to `~/.cursor/skills/<name>/SKILL.md`. Standing ru
 | `/agent-spec-onboard` | Once per new project |
 | `/agent-spec-index-project` | After structural moves |
 | `/agent-spec-remember` | Durable facts |
+| `/agent-spec-curate-learning` | Curate snapshots, memory, arch briefs & indexes |
 | `/agent-spec-verbose` | Exit terse modes |
 
 ## SDLC pipeline
@@ -47,10 +48,10 @@ Gate skills: `/agent-spec-requirements` `/agent-spec-tech-spec` `/agent-spec-prd
 
 ## Context modes
 
-- `/agent-spec-raw-code` — short actionable replies (`tight` / `lite`)
-- `/agent-spec-raw-code-full` — batch, graph, Edit, cap output; Complexity Override for hard algorithms
+- `/agent-spec-raw-code` — primary smart orchestrator (`tight` / `lite` / `normal`)
+- `/agent-spec-raw-code-full` — compatibility alias for `/agent-spec-raw-code` (`tight` + full tool orchestration)
 - `/agent-spec-compact` — snapshot then new chat
-- `/agent-spec-verbose` — normal prose
+- `/agent-spec-verbose` — switches `/agent-spec-raw-code` to `normal` prose (tool orchestration stays on)
 
 ## Router and specialists
 

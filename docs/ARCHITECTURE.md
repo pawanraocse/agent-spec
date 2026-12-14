@@ -457,13 +457,13 @@ conversation:
 4. **Capped tool output.** Under 1% of the total.
 5. **Prose compression.** About 2%, last for that reason.
 
-`/agent-spec-raw-code` covers item 5; `/agent-spec-raw-code-full` covers all five.
+`/agent-spec-raw-code` is the primary tiered orchestrator covering items 1–5 (`tight` / `lite` / `normal`); `/agent-spec-raw-code-full` is its compatibility alias.
 
 Always-on context has three parts:
 
-- **Rule.** `agent-spec.mdc`, under 3,200 B.
+- **Rule.** `agent-spec.mdc`, under 3,200 B (`<= 2,400 B` target).
 - **Digest.** Cap 2,600 B; 2,493 B here.
-- **Skill descriptions.** One line each.
+- **Skill descriptions.** One crisp line each (`<= 80 B`).
 
 `agent-spec-tokens.py` measures it, and also measures Cursor transcripts (track A), the harness
 configuration (track B) and Claude Code JSONL (track C, `--claude`). `agent-spec-bench.py` and
@@ -506,7 +506,6 @@ Automations can be switched off one by one in `.agent-spec/automation.json`
 | Command | Covers |
 |---|---|
 | `bash bin/agent-spec-selftest.sh` | Everything: install, hooks, digest, memory, platform suites (`tests/platform-suites.txt`), doc refs |
-| `bash bin/test-platform-fast.sh` | Fast platform subset |
 | `python3 -m pytest -q tests/` | All Python tests |
 | `cd ui-src && npx vitest run` | UI tests, including the provenance check (`src/test/honesty.test.tsx`) |
 | `python3 bin/agent-spec-lint-refs.py` | Every path and skill name in docs and skills resolves |
@@ -536,6 +535,6 @@ dashboard launches must be in it):
 | `graphify-build.py`, `graphify-cli.py`, `graphify-mesh.py` | Code graph |
 | `agent-spec-index` (from `agent-spec-index.sh`) | Graph rebuild entry for git hooks |
 
-Package clone only: `install.sh`, `agent-spec-selftest.sh`, `test-platform-fast.sh`,
+Package clone only: `install.sh`, `agent-spec-selftest.sh`,
 `agent-spec-lint-refs.py`, `agent-spec-cursor-bench.py`, `agent-spec-ensure.py` (re-registers a
 project a skill runs in when it was never registered or is out of date), `agent-spec-check-all.sh`.
