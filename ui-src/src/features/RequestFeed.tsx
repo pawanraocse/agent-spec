@@ -52,6 +52,10 @@ export function RequestFeed({ data, loading, filters, setFilters, selected, onSe
               <span>Show CLI runs (<Num p="measured">{facets.cli_runs}</Num>)</span>
             </label>
           ) : null}
+          <label className="inline-flex h-7 items-center gap-1.5 text-xs text-muted-foreground" title="Chats archived in Cursor are hidden unless this is on.">
+            <input type="checkbox" checked={filters.archived === "all"} onChange={(e) => setFilters({ ...filters, archived: e.target.checked ? "all" : undefined })} />
+            <span>Show archived</span>
+          </label>
         </div>
         <p className="text-[11px] text-muted-foreground">
           {loading ? "Loading…" : <><Num p="measured">{data?.total ?? 0}</Num> {pl(data?.total ?? 0, "request")}</>}

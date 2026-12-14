@@ -70,7 +70,7 @@ LIVE_BATCH = 200
 
 
 def _filters(params):
-    return {k: _first(params, k) for k in ("session", "status", "skill", "source", "workspace", "since", "until", "q", "origin")
+    return {k: _first(params, k) for k in ("session", "status", "skill", "source", "workspace", "since", "until", "q", "origin", "archived")
             if _first(params, k)}
 
 

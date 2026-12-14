@@ -654,8 +654,20 @@ def all_traces(project: str, conn):
             target = joined[s["trace_id"]]
             s = dict(s, trace_id=target, parent_span_id=s["parent_span_id"] or target + "#root")
         spans.append(s)
+    archived = _archived_session_ids()
+    for t in traces:
+        t["archived"] = t.get("session_id") in archived
     traces.sort(key=lambda x: x.get("start") or "", reverse=True)
     return traces, spans
+
+
+def _archived_session_ids() -> set:
+    """Cursor chats archived in the local store (read-only, cached there). Empty when the store
+    is off or unreadable, so nothing is hidden by mistake."""
+    from . import cursor_sessions
+    if os.environ.get("AGENT_SPEC_CURSOR_STORE", "1") == "0":
+        return set()
+    return set(cursor_sessions.archived_composer_ids() or ())
 
 
 def persist(conn, traces, spans, sources) -> int:
@@ -689,6 +701,14 @@ def _match(t, f):
         return False
     if origin in ("cli", "ide") and t.get("origin") != origin:
         return False
+    # Archived in Cursor: hidden by default. archived="all" shows both, archived="only" just the archived.
+    # An explicit session lookup always finds its chat, so an archived chat's turns still open.
+    arch = f.get("archived")
+    if not f.get("session"):
+        if arch == "only" and not t.get("archived"):
+            return False
+        if arch not in ("all", "only") and t.get("archived"):
+            return False
     if f.get("session") and t["session_id"] != f["session"]:
         return False
     if f.get("status") and t.get("status") != f["status"]:
@@ -866,7 +886,7 @@ def context_overview(project, conn):
 
 def conversation_groups(traces, filters):
     """session_id -> its traces matching the conversation filters, oldest first."""
-    sub = {k: v for k, v in filters.items() if k in ("source", "workspace", "skill", "status", "since", "until", "origin")}
+    sub = {k: v for k, v in filters.items() if k in ("source", "workspace", "skill", "status", "since", "until", "origin", "archived")}
     groups = {}
     for t in traces:
         if not t.get("session_id") or not _match(t, sub):
@@ -925,8 +945,11 @@ def list_conversations(project, conn, filters, limit=200, offset=0, loaded=None)
         billed = _billed_by_session(traces, spans, wanted)
         for row in page:
             row["context"] = session_context(project, row["session_id"], usage, billed.get(row["session_id"]))
+    # Archived chats the default view hides, so the UI can say what the filter is doing.
+    hidden = {t["session_id"] for t in traces if t.get("archived") and t.get("session_id")} if not filters.get("archived") else set()
     return {"total": len(rows), "limit": limit, "offset": offset, "conversations": page,
-            "facets": {"workspaces": sorted({r["workspace"] for r in rows if r.get("workspace")})}}
+            "facets": {"workspaces": sorted({r["workspace"] for r in rows if r.get("workspace")})},
+            "archived_sessions": len(hidden)}
 
 
 def load_review(project, session_id):

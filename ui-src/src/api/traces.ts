@@ -237,6 +237,8 @@ export interface Filters {
   workspace?: string;
   /** Hidden by default: "cli" shows only Cursor CLI runs, "all" shows both. */
   origin?: string;
+  /** Archived in Cursor: hidden by default; "all" shows them too, "only" shows just the archived chats. */
+  archived?: "all" | "only";
 }
 
 function qs(f: Filters & { limit?: number }): string {
@@ -289,10 +291,12 @@ export interface ConversationList {
   total: number;
   conversations: Conversation[];
   facets: { workspaces: string[] };
+  /** Chats archived in Cursor that the default view is hiding (0 when none or unknown). */
+  archived_sessions?: number;
 }
 
 /** Every Cursor chat (hooks + Cursor's local store), one row per conversation. */
-export function useConversations(filters: Pick<Filters, "q" | "source" | "workspace" | "origin">, limit = 500) {
+export function useConversations(filters: Pick<Filters, "q" | "source" | "workspace" | "origin" | "archived">, limit = 500) {
   return useQuery({
     queryKey: ["conversations", filters, limit],
     queryFn: () => apiGet<ConversationList>(`/api/conversations${qs({ ...filters, limit })}`),

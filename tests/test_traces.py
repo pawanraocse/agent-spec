@@ -135,6 +135,15 @@ class BuilderTest(unittest.TestCase):
         self.assertEqual(shown({"origin": "all"}), ["gen-1", "gen-c"])
         self.assertEqual(shown({"origin": "cli"}), ["gen-c"])
 
+    def test_archived_chats_are_hidden_unless_asked_for(self):
+        trs = [{"trace_id": "a", "session_id": "s1", "origin": "ide"},
+               {"trace_id": "b", "session_id": "s2", "origin": "ide", "archived": True}]
+        shown = lambda f: sorted(t["trace_id"] for t in trs if traces._match(t, f))  # noqa: E731
+        self.assertEqual(shown({}), ["a"])
+        self.assertEqual(shown({"archived": "all"}), ["a", "b"])
+        self.assertEqual(shown({"archived": "only"}), ["b"])
+        self.assertEqual(shown({"session": "s2"}), ["b"])  # an explicit lookup still opens an archived chat
+
     def test_one_query_names_every_request_of_its_chat(self):
         home = self.with_home()
         rows = self.headless(home, ["only one query"], ["g1", "g2"])

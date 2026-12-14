@@ -2,8 +2,8 @@ import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
-  AlertTriangle, Bot, ChevronDown, ChevronRight, Copy, Download, FileText, FolderOpen,
-  MessageSquare, Pencil, Search, ShieldAlert, Sparkles, Terminal, Wrench,
+  AlertTriangle, Bot, ChevronDown, ChevronRight, Copy, Download, FileText, FolderOpen, LayoutGrid, List,
+  MessageSquare, Pencil, Search, ShieldAlert, Sparkles, Terminal, Wrench, X,
 } from "lucide-react";
 import { apiGet } from "../api/client";
 import { harnessOff, originLabel, useConversations, useRequests, type Conversation } from "../api/traces";
@@ -77,7 +77,15 @@ export function ConversationList() {
   const [selectedWs, setSelectedWs] = useState("");
   const [showSubagents, setShowSubagents] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
-  const { data, isLoading, error } = useConversations(source === "cli" ? { q, workspace, origin: "cli" } : { q, source, workspace });
+  // Memory map is the default: each chat is a tile, and a click loads its turns in the side panel.
+  const [view, setView] = useState<"map" | "list">("map");
+  const [selectedChat, setSelectedChat] = useState<string | null>(null);
+  const [archived, setArchived] = useState<"" | "all" | "only">("");
+  const { data, isLoading, error } = useConversations(
+    source === "cli"
+      ? { q, workspace, origin: "cli", archived: archived || undefined }
+      : { q, source, workspace, archived: archived || undefined },
+  );
   const wsQuery = useQuery({
     queryKey: ["cursor-workspaces"],
     queryFn: () => apiGet<CursorWorkspacesResponse>("/api/cursor/workspaces"),
@@ -180,6 +188,20 @@ export function ConversationList() {
         </div>
       </div>
 
+      {scope === "project" ? (
+        <div className="flex justify-end">
+          <div className="inline-flex rounded-lg border border-border bg-card p-0.5 text-xs" role="group" aria-label="Chat view">
+            <button type="button" aria-pressed={view === "map"} onClick={() => setView("map")}
+              className={cn("inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors", view === "map" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}>
+              <LayoutGrid size={12} />Memory map
+            </button>
+            <button type="button" aria-pressed={view === "list"} onClick={() => setView("list")}
+              className={cn("inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors", view === "list" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}>
+              <List size={12} />List
+            </button>
+          </div>
+        </div>
+      ) : null}
       {scope === "project" ? <TranscriptSources /> : null}
 
       <div className="flex flex-wrap items-center gap-2">
@@ -200,6 +222,11 @@ export function ConversationList() {
               <option value="hook">Cursor (live hooks)</option>
               <option value="cursor_store">Cursor history</option>
               <option value="cli">CLI runs (hidden by default)</option>
+            </select>
+            <select aria-label="Archived" value={archived} onChange={(e) => setArchived(e.target.value as "" | "all" | "only")} className="rounded-lg border border-border bg-card px-2 py-1.5 text-xs">
+              <option value="">Hide archived{data?.archived_sessions ? ` (${data.archived_sessions})` : ""}</option>
+              <option value="all">Show archived too</option>
+              <option value="only">Archived only</option>
             </select>
             <select aria-label="Workspace" value={workspace} onChange={(e) => setWorkspace(e.target.value)} className="rounded-lg border border-border bg-card px-2 py-1.5 text-xs">
               <option value="">All workspaces</option>
@@ -251,7 +278,10 @@ export function ConversationList() {
         </div>
       ) : null}
 
-      {scope === "project" ? (
+      {scope === "project" && view === "map" ? (
+        <MemoryMap rows={rows} isLoading={isLoading} error={error} selected={selectedChat}
+          onSelect={(id) => setSelectedChat(selectedChat === id ? null : id)} onClose={() => setSelectedChat(null)} />
+      ) : scope === "project" ? (
         <Card className="divide-y divide-border text-sm">
           {isLoading ? (
             <Skeleton lines={8} label="Loading chats" />
@@ -454,6 +484,83 @@ function Row({ c, open, onToggle }: { c: Conversation; open: boolean; onToggle: 
         </div>
       </button>
       {open ? <Detail c={c} /> : null}
+    </div>
+  );
+}
+
+// Tile span follows how much happened in the chat: busy chats get more room on the map.
+const TILE_SPAN = { xl: "col-span-2 row-span-2", wide: "col-span-2", base: "" } as const;
+
+function tileSpan(c: Conversation): keyof typeof TILE_SPAN {
+  if (c.requests >= 20) return "xl";
+  if (c.requests >= 6) return "wide";
+  return "base";
+}
+
+/** Sessions as a memory map: one tile per chat, the fill bar is context used. Click loads its turns beside the map. */
+function MemoryMap({ rows, isLoading, error, selected, onSelect, onClose }: {
+  rows: Conversation[]; isLoading: boolean; error: unknown; selected: string | null;
+  onSelect: (id: string) => void; onClose: () => void;
+}) {
+  if (isLoading) return <Card><Skeleton lines={6} label="Loading chats" /></Card>;
+  if (error) return <Card className="p-6 text-center text-xs text-danger">Could not load chats: {String((error as Error).message || error)}</Card>;
+  if (rows.length === 0) {
+    return <Card className="p-6 text-center text-xs text-muted-foreground">No chats match these filters.</Card>;
+  }
+  const chosen = rows.find((c) => c.session_id === selected) ?? null;
+  return (
+    <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(24rem,32rem)] xl:items-start">
+      <div className="grid auto-rows-[7.5rem] grid-flow-dense grid-cols-2 gap-2 sm:grid-cols-3 2xl:grid-cols-4">
+        {rows.map((c) => {
+          const pct = c.context?.budget?.percent ?? null;
+          const isSel = c.session_id === selected;
+          return (
+            <button
+              key={c.session_id}
+              type="button"
+              aria-pressed={isSel}
+              title={`${title(c)}${pct != null ? ` · context ${Math.round(pct)}%` : ""}`}
+              onClick={() => onSelect(c.session_id)}
+              className={cn(
+                "group flex min-w-0 flex-col justify-between overflow-hidden rounded-xl border bg-card p-3 text-left transition-all hover:border-primary/60 hover:shadow-sm",
+                TILE_SPAN[tileSpan(c)],
+                isSel ? "border-primary ring-2 ring-primary/30" : "border-border",
+              )}
+            >
+              <div className="min-w-0 space-y-1">
+                <div className="flex items-center gap-1.5">
+                  {c.running ? <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-primary" title="A request is still running" /> : null}
+                  {c.reviewed ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-success" title="Reviewed" /> : null}
+                  <span className="line-clamp-2 text-xs font-medium leading-snug text-foreground">{title(c)}</span>
+                </div>
+                <div className="truncate text-[10px] text-muted-foreground">{base(c.workspace)} · <span data-provenance="measured">{relTime(c.end || c.start)}</span></div>
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] tabular-nums text-muted-foreground">
+                  <span><Num p="measured">{c.requests}</Num> {pl(c.requests, "request")}</span>
+                  <span><Num p="measured">{c.tool_count}</Num> tools</span>
+                </div>
+                <div className="h-1 w-full overflow-hidden rounded-full bg-muted" aria-hidden>
+                  {pct != null ? <div className="h-full bg-primary/70" style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} /> : null}
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+      <aside className="xl:sticky xl:top-4 xl:max-h-[calc(100vh-7rem)] xl:overflow-y-auto rounded-xl border border-border bg-card">
+        {chosen ? (
+          <>
+            <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+              <span className="line-clamp-1 text-xs font-medium text-foreground">{title(chosen)}</span>
+              <Button size="sm" variant="ghost" aria-label="Close chat" onClick={onClose}><X size={12} /></Button>
+            </div>
+            <Detail key={chosen.session_id} c={chosen} />
+          </>
+        ) : (
+          <p className="p-6 text-center text-xs text-muted-foreground">Pick a chat on the map to load its turns here.</p>
+        )}
+      </aside>
     </div>
   );
 }

@@ -293,6 +293,41 @@ def _connect_ro(path):
         return None
 
 
+ARCHIVED_TTL_S = 20
+_ARCHIVED = {"at": 0.0, "ids": None}
+_ARCHIVED_LOCK = threading.Lock()
+
+
+def _archived_ids_now():
+    """composerIds with isArchived = 1 in every readable store. None when no store has the table."""
+    ids, read_any = set(), False
+    for _name, user_dir in store_dirs():
+        with using_store(user_dir):
+            conn = _connect_ro(global_vscdb())
+        if conn is None:
+            continue
+        try:
+            ids.update(r[0] for r in conn.execute("SELECT composerId FROM composerHeaders WHERE isArchived = 1"))
+            read_any = True
+        except sqlite3.Error:
+            pass  # an older store without composerHeaders: nothing to say about it
+        finally:
+            conn.close()
+    return ids if read_any else None
+
+
+def archived_composer_ids():
+    """Cached (ARCHIVED_TTL_S) set of archived Cursor chat ids, read-only. None when unknown."""
+    with _ARCHIVED_LOCK:
+        if time.time() - _ARCHIVED["at"] > ARCHIVED_TTL_S:
+            try:
+                _ARCHIVED["ids"] = _archived_ids_now()
+            except Exception:  # the unofficial store must never break the Requests feed
+                _ARCHIVED["ids"] = None
+            _ARCHIVED["at"] = time.time()
+        return _ARCHIVED["ids"]
+
+
 def _workspace_composers(ws_ids) -> dict:
     """composerId -> workspaceStorage id, from each workspace's `composer.composerData` item."""
     out = {}
