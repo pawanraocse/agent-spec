@@ -50,15 +50,7 @@ comment density matching the surrounding file.
 
 ## Delegate the wide reads
 
-A broad "where does this live" sweep is the single largest token cost in this skill, and
-none of what it reads is worth keeping. Send it to a subagent: its file reads stay in its
-own context and only the answer comes back.
-
-- Locating candidates across many files, directories or naming conventions → subagent.
-- Reading the two or three files you will actually reason about → do it here.
-
-Ask the graph before either: `./.agent-spec/bin/graphify-cli.py context --task "<task>"`
-returns the file list directly, and costs a few hundred tokens.
+Ask the graph first (`graphify-cli.py context --task`); send broad sweeps to a subagent and read only the two or three files you reason about. Detail: `reference.md` in this skill's folder, § Delegate the wide reads. Read it when you reach this step.
 
 ## Output
 
@@ -71,31 +63,11 @@ Tag every finding `[BLOCKER]`, `[MINOR]` or `[NIT]`, most severe first, each wit
   Anything needing a decision the user owns is reported as an open question, not silently
   chosen.
 
-> **Which review is this?** `/agent-spec-review` is the standalone, on-demand review of code someone
-> asks you to look at. [`self-review`](../agent-spec-self-review/SKILL.md) is the bounded loop that
-> runs *inside* `/agent-spec-hld`, `/agent-spec-lld`, `/agent-spec-prd`, `/agent-spec-tech-spec`, `/agent-spec-requirements` and `/agent-spec-implement`
-> before they report done. Same defect classes, different trigger. If you are finishing
-> your own work, it is `self-review`.
+> Finishing your own work? That is [`self-review`](../agent-spec-self-review/SKILL.md), not this skill. See `reference.md` § Which review is this?
 
 ## Write `.agent-spec/sdlc/06-REVIEW.md`
 
-Only when this is running as pipeline gate 6. A standalone review someone asked for is
-reported in the conversation and writes nothing.
-
-```markdown
-# Review — <feature> — <date>
-
-## Verdict
-<APPROVED | CHANGES REQUIRED>
-
-## Findings
-| Severity | file:line | Failure scenario | Fixed |
-|---|---|---|---|
-| BLOCKER | src/x.py:42 | empty list -> ZeroDivisionError | yes |
-
-## Left for the user
-<anything needing a decision you do not own>
-```
+Only as pipeline gate 6; a standalone review writes nothing. Verdict (APPROVED or CHANGES REQUIRED), a findings table (severity, file:line, failure scenario, fixed) and what is left for the user. Detail: `reference.md` in this skill's folder, § Write `.agent-spec/sdlc/06-REVIEW.md`. Read it when you reach this step.
 
 ## Next gate
 

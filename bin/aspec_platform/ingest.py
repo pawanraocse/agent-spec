@@ -768,11 +768,18 @@ def match_facts(lines, facts):
 
 def _ingest_injections(conn, spec, rows) -> int:
     facts = {fid: (r[1], r[2]) for fid, r in rows.items()}
-    by_conv = {}
+    by_conv, by_request = {}, []
     for row in injection_rows(spec):
-        by_conv.setdefault(str(row["conversation_id"]), set()).update(match_facts(row.get("facts"), facts))
+        found = match_facts(row.get("facts"), facts)
+        if row.get("source") == "first-touch" and row.get("generation_id"):
+            by_request += [(fid, str(row["generation_id"])) for fid in found]  # H-074: one request
+        else:
+            by_conv.setdefault(str(row["conversation_id"]), set()).update(found)
     conn.execute("DELETE FROM fact_injections")
     n = 0
+    for fid, tid in by_request:
+        n += conn.execute("INSERT OR IGNORE INTO fact_injections (fact_id, request_id) SELECT ?, trace_id "
+                          "FROM traces WHERE trace_id = ?", (fid, tid)).rowcount
     for conv, fids in by_conv.items():
         tids = [r[0] for r in conn.execute("SELECT trace_id FROM traces WHERE session_id = ?", (conv,))]
         for tid in tids:
@@ -889,17 +896,27 @@ def _ingest_run_dir(conn, rd, stats) -> None:
          str(run.get("status") or "running"), _to_utc(run["started"]) if run.get("started") else None,
          _to_utc(run["finished"]) if run.get("finished") else None, tin, tout, 1, cost,
          run.get("workflow_id"), run.get("workflow_version")))
+    plan = {str(x.get("id")): x for x in run.get("plan") or [] if isinstance(x, dict) and x.get("id")}
     for n, s in enumerate(steps):
         p, actor, tk = s.get("payload") or {}, s.get("actor") or {}, s.get("tokens") or {}
+        planned = plan.get(str(s["step_id"]), {})
         conn.execute(
             "INSERT INTO steps (step_id, request_id, ordinal, kind, name, status, started, duration_ms, tokens_input, "
             "tokens_output, detail_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             ("%s:%s" % (rid, s["step_id"]), rid, n, "ai" if actor.get("agent") else "run", str(s["step_id"]),
              str(p.get("status") or "success"), s.get("ts"), int(s.get("duration_ms") or 0),
              int(tk.get("input", 0)), int(tk.get("output", 0)),
-             json.dumps(redact_obj({"agent": actor.get("agent"), "model": actor.get("model"),
+             json.dumps(redact_obj({"agent": actor.get("agent"), "model": actor.get("model") or planned.get("model"),
                                     "skill": actor.get("skill"), "attempt": p.get("attempt"),
-                                    "error": p.get("error"), "context": _context_stats(p.get("context"))}))))
+                                    "error": p.get("error"), "context": _context_stats(p.get("context")),
+                                    # H-072: what the run page needs for cost per step and the critical path
+                                    "cost_usd": float(s.get("cost_usd") or 0),
+                                    "needs": [str(x) for x in planned.get("needs") or []],
+                                    # H-071: the step's write set, where it came from, and what it waited behind
+                                    "writes": [str(x) for x in p.get("writes") or planned.get("writes") or []],
+                                    "writes_from": planned.get("writes_from"),
+                                    "waited_for": p.get("waited_for") or [],
+                                    "sequential": bool(run.get("sequential"))}))))
         stats["steps"] += 1
     _run_trace(conn, run, rid, steps)
     stats["runs"] += 1

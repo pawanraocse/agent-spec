@@ -133,18 +133,20 @@ describe("page-level honesty (DV-005)", () => {
 
   it("Impact: every figure carries provenance", () => {
     const { container } = render(
-      <Impact impact={{
+      <MemoryRouter><Impact impact={{
         bytes_per_token: 4, median_file_bytes: 5602,
         tools: { graph: 2, memory: 1, search: 3, read_whole: 1, read_ranged: 4, shell: 2, edit: 0, in_subagents: 61, subagents: 2, guard_blocks: 1 },
         tokens: { context_in: 2440, avoided: 17741, plain_cursor: 20181, provenance: "estimated", avoided_by: { graph: 936, ranged_reads: 0, subagents: 16805 } },
         rules: [{ rule: "No whole-file reads in the main context", pass: false, detail: "1 whole-file read" }],
-        memory: { facts: Array.from({ length: 10 }, (_, i) => ({ fact_id: "f" + i, type: "constraint", subject: "fact " + i })), digest_bytes: 2379, provenance: "measured" },
+        memory: { facts: Array.from({ length: 10 }, (_, i) => ({ fact_id: "f" + i, type: "constraint", subject: "fact " + i })), digest_bytes: 2379, provenance: "measured",
+          touched: [{ fact_id: "t1", type: "gotcha", subject: "auth tokens expire", file: "src/auth.py", tool_name: "Read" }] },
         harness: { tokens: { rules: 3921, skills: 5642, subagents: 1454 }, total: 11017, provenance: "measured" },
         graph_queries: [{ name: "graphify context", target: "graphify-cli.py context", bytes: 1856, avoided: 3746 }],
         whole_reads: [{ target: "a.py", file_bytes: 1200 }],
-      }} />,
+      }} /></MemoryRouter>,
     );
     expect(container.textContent).toContain("17,741");
+    expect(container.querySelector("[data-testid=touched-facts]")?.textContent).toContain("src/auth.py");
     expect(unlabelledFigures(container)).toEqual([]);
   });
 

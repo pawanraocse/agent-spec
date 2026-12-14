@@ -110,6 +110,22 @@ def overview(project: str, conn=None) -> dict:
             "provenance": "measured"}
 
 
+MESH_GRAPH_MAX_NODES = 1500
+
+
+def graph(project: str) -> dict:
+    """H-081: the mesh graph's files and edges for the repo constellation, capped; edges keep
+    their type and whether they cross repos."""
+    g = _read(os.path.join(_spec(project), "graph", "mesh-graph.json")) or {}
+    nodes = [{"id": n["id"], "repo": n.get("repo") or str(n["id"]).split(":", 1)[0], "path": n.get("path"),
+              "lang": n.get("lang")} for n in g.get("nodes") or [] if isinstance(n, dict) and n.get("id")]
+    keep = {n["id"] for n in nodes[:MESH_GRAPH_MAX_NODES]}
+    edges = [{"source": e["source"], "target": e["target"], "type": e.get("type"), "cross_repo": bool(e.get("cross_repo"))}
+             for e in g.get("edges") or [] if isinstance(e, dict) and e.get("source") in keep and e.get("target") in keep]
+    return {"built": bool(g), "repos": sorted({n["repo"] for n in nodes}), "nodes": nodes[:MESH_GRAPH_MAX_NODES],
+            "edges": edges, "truncated": len(nodes) > MESH_GRAPH_MAX_NODES, "provenance": "measured"}
+
+
 def query(project: str, file_id: str) -> dict:
     cli = _mesh_cli(project)
     if not cli:

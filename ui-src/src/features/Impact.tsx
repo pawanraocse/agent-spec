@@ -91,6 +91,16 @@ export function Impact({ impact, session, harnessOff }: { impact?: ImpactData | 
           ) : (
             <p className="text-sm text-muted-foreground">{impact.memory.recorded ? "The digest for this chat carried no remembered facts." : "No injection recorded for this chat: it started before the sessionStart hook recorded injections, or without the harness hooks."}</p>
           )}
+          {impact.memory.touched?.length ? (
+            <div className="mt-3 border-t border-border pt-2" data-testid="touched-facts">
+              <p className="mb-1 text-xs text-muted-foreground">On first touch of a file in this request (<Num p="measured">{impact.memory.touched.length}</Num>)</p>
+              <ul className="space-y-1.5 text-sm">
+                {impact.memory.touched.map((f, i) => (
+                  <li key={f.fact_id + i} className="flex gap-2"><span className="shrink-0 rounded bg-muted px-1.5 text-[11px] uppercase text-muted-foreground">{f.type}</span><span data-figure-exempt>{f.subject}</span>{f.file ? <code className="ml-auto truncate text-xs text-muted-foreground">{f.file}</code> : null}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </div>
       </Card>
 

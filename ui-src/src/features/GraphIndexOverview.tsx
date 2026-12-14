@@ -4,7 +4,7 @@ import { Num, Stat } from "../components/Num";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardHeader, Empty } from "../components/ui/card";
-import { cn, fmtBytes, fmtTokens, relTime } from "../lib/utils";
+import { cn, fmtBytes, fmtTokens, pl, relTime } from "../lib/utils";
 import { layerColor, type GraphOverview } from "./graphTypes";
 
 type DetailTab = "hubs" | "wires" | "endpoints" | "checks" | "external";
@@ -72,7 +72,7 @@ export function GraphIndexOverview({ data, rebuilding, onRebuild, onInspectFile 
           label="Wires & endpoints"
           value={(stats.endpoints ?? 0) + wires.length}
           p="measured"
-          hint={<><Num p="measured">{topics.length}</Num> topics · <Num p="measured">{Object.keys(data.services ?? {}).length}</Num> services</>}
+          hint={<><Num p="measured">{topics.length}</Num> {pl(topics.length, "topic")} · <Num p="measured">{Object.keys(data.services ?? {}).length}</Num> {pl(Object.keys(data.services ?? {}).length, "service")}</>}
         />
         <Stat
           label="Architecture checks"

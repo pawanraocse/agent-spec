@@ -48,6 +48,20 @@ class LiveResultsTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(folder, name)), name)
         self.assertTrue(json.load(open(os.path.join(folder, "env.json")))["python"])
 
+    def test_subagent_model_rows_are_collected(self):
+        """H-070: the collector lists each subagentStart row's model, so the live check reads it, not a guess."""
+        os.makedirs(os.path.join(self.project, ".agent-spec", "metrics"))
+        rows = [{"event": "subagentStart", "ts": "t1", "subagent_type": "agent-spec-search", "subagent_model": "fast",
+                 "conversation_id": "c1", "task": "find x"},
+                {"event": "postToolUse", "ts": "t2", "tool_name": "Read"}]
+        with open(os.path.join(self.project, ".agent-spec", "metrics", "events.jsonl"), "w") as fh:
+            fh.writelines(json.dumps(r) + "\n" for r in rows)
+        folder = self.collect("H-070", self.project)
+        got = json.load(open(os.path.join(folder, "subagent-starts.json")))
+        self.assertEqual(got, [{"ts": "t1", "subagent_type": "agent-spec-search", "subagent_model": "fast",
+                                "conversation_id": "c1"}])
+        self.assertFalse(os.path.exists(os.path.join(folder, "missing.txt")))
+
     def test_missing_artifacts_are_named_not_fatal(self):
         folder = self.collect("H-005", self.project, "--port", "9")  # nothing listens on port 9
         missing = open(os.path.join(folder, "missing.txt")).read()

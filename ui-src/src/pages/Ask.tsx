@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, FileCode2, FileText, History, Lightbulb, ScrollText, Search, Sparkles, Star } from "lucide-react";
-import { apiGet } from "../api/client";
+import { apiGet, apiPost } from "../api/client";
 import { Num, Prov } from "../components/Num";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -11,15 +11,56 @@ import { cn, copyText, relTime } from "../lib/utils";
 
 export type Kind = "code" | "doc" | "rule" | "memory" | "request" | "review";
 export type Hit = {
-  chunk_id: number; kind: Kind; source: string; ref: string; title: string; start_line?: number | null; end_line?: number | null;
+  chunk_id: number | string; repo?: string; kind: Kind; source: string; ref: string; title: string; start_line?: number | null; end_line?: number | null;
   session_id?: string | null; ts?: string | null; snippet?: string; matched_by: string[]; rrf: number; bm25?: number; cosine?: number;
 };
 export type AskResult = {
   query: string; mode: "keyword" | "hybrid"; hits: Hit[]; warnings: string[]; related?: { path: string; relation: string }[];
-  cursor_prompt?: string; answer?: { text: string; model: string; cited: number[]; uncited: boolean; fallback_from?: string | null; invalid_cites?: number[] } | null;
+  cursor_prompt?: string; answer?: Answer | null;
   answer_model?: AnswerModel;
   graph?: { path: string; role: "match" | "neighbour"; dependents: number }[];
 };
+export type Answer = { text: string; model: string; cited: number[]; uncited: boolean; fallback_from?: string | null; invalid_cites?: number[]; phantoms?: string[] };
+export type Freshness = { indexed: boolean; ts?: string | null; age_s?: number | null; head?: string | null; current_head?: string | null; drift?: boolean; stale: boolean; reason?: string | null };
+export type MeshRepo = { repo_id: string; path: string; hub: boolean; indexed: boolean; freshness?: Freshness };
+
+/** "3h", "2d": how old a repo's Ask index is. */
+export function indexAge(s?: number | null): string {
+  if (s == null) return "age unknown";
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m`;
+  if (s < 86400) return `${Math.round(s / 3600)}h`;
+  return `${Math.round(s / 86400)}d`;
+}
+
+/** H-078: each stale repo index with why and a Rebuild that re-runs its ingest (an automation row). */
+export function RepoFreshness({ repos }: { repos: MeshRepo[] }) {
+  const qc = useQueryClient();
+  const rebuild = useMutation({
+    mutationFn: (repo_id: string) => apiPost<{ ok: boolean; output: string[] }>("/api/search/repos/rebuild", { repo_id }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["search-repos"] }),
+  });
+  const stale = repos.filter((r) => r.freshness?.stale);
+  if (!stale.length) return null;
+  return (
+    <ul className="space-y-1 rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-[11px]" aria-label="Stale repository indexes">
+      {stale.map((r) => (
+        <li key={r.repo_id} className="flex flex-wrap items-center gap-2">
+          <span className="font-medium text-warning">{r.repo_id}</span>
+          <span className="text-muted-foreground">
+            {r.freshness?.reason}
+            {r.freshness?.indexed ? <> · index <Num p="measured">{indexAge(r.freshness.age_s)}</Num> old</> : null}
+            {r.freshness?.drift ? <> · built at <code>{r.freshness.head}</code>, HEAD now <code>{r.freshness.current_head}</code></> : null}
+          </span>
+          <button type="button" className="ml-auto rounded border border-border px-2 py-0.5 hover:bg-muted disabled:opacity-50"
+            disabled={rebuild.isPending} onClick={() => rebuild.mutate(r.repo_id)}>
+            {rebuild.isPending && rebuild.variables === r.repo_id ? "Rebuilding…" : "Rebuild"}
+          </button>
+        </li>
+      ))}
+      {rebuild.data && !rebuild.data.ok ? <li className="text-danger">Rebuild failed: {rebuild.data.output.join(" ")}</li> : null}
+    </ul>
+  );
+}
 export type AnswerModel = {
   provider: "auto" | "cursor" | "ollama" | "none"; cursor: boolean; cursor_model?: string | null; cursor_down?: string | null; ollama?: string | null;
 };
@@ -86,19 +127,59 @@ function CitedText({ text, sources }: { text: string; sources: number }) {
   );
 }
 
-/** Measured facts about the answer's citations: how many sources it cites and whether any citation is invented.
+/** Measured facts about the answer's citations and names: how many sources it cites, whether any
+ *  citation is invented, and which backticked names the repo does not have (H-063).
  *  It cannot say the answer is right; the reader checks that by clicking a citation. */
-function Grounding({ cited, total, invalid }: { cited: number; total: number; invalid: number }) {
-  const ok = cited > 0 && invalid === 0;
+function Grounding({ cited, total, invalid, phantoms }: { cited: number; total: number; invalid: number; phantoms: string[] }) {
+  const ok = cited > 0 && invalid === 0 && phantoms.length === 0;
   return (
     <div className="flex flex-wrap items-center gap-3 border-t border-border px-4 py-2 text-[11px]">
       <span className={ok ? "text-success" : invalid ? "text-danger" : "text-warning"}
         title="Checks that each [n] names a source that was given; it does not judge whether the answer is right">
-        {ok ? "Every citation resolves to a source" : invalid ? "Cites sources that were never given" : "No citations"}</span>
+        {ok ? "Every citation and name resolves" : invalid ? "Cites sources that were never given" : cited ? "Names things the repo does not have" : "No citations"}</span>
       <span className="text-muted-foreground">cites <Num p="measured">{cited}</Num> of <Num p="measured">{total}</Num> sources</span>
       <span className={invalid ? "text-danger" : "text-muted-foreground"}><Num p="measured">{invalid}</Num> invented citations</span>
+      <span className={phantoms.length ? "text-danger" : "text-muted-foreground"}
+        title="Backticked paths and identifiers looked up in the graph, the files and the index">
+        <Num p="measured">{phantoms.length}</Num> names not in the repo
+        {phantoms.length ? <>: {phantoms.map((n) => <code key={n} className="ml-1 rounded bg-danger/10 px-1 font-mono">{n}</code>)}</> : null}
+      </span>
       <span className="ml-auto text-muted-foreground">click a number to check its source</span>
     </div>
+  );
+}
+
+/** Why an answer is unverified (H-064): no valid citation, an invented citation, or a phantom name.
+ *  Measured checks only; an empty list does not mean the answer is right. */
+export function unverifiedReasons(a: Answer): string[] {
+  const out: string[] = [];
+  if (!a.cited.length) out.push("cites no source");
+  if (a.invalid_cites?.length) out.push(`${a.invalid_cites.length} invented citation${a.invalid_cites.length === 1 ? "" : "s"}`);
+  if (a.phantoms?.length) out.push(`${a.phantoms.length} name${a.phantoms.length === 1 ? "" : "s"} not in the repo`);
+  return out;
+}
+
+/** The model's answer. An unverified one stays collapsed until the reader asks to see it anyway. */
+export function AnswerCard({ answer, sources }: { answer: Answer; sources: number }) {
+  const reasons = unverifiedReasons(answer);
+  const [open, setOpen] = useState(false);
+  useEffect(() => setOpen(false), [answer.text]);
+  const shown = reasons.length === 0 || open;
+  return (
+    <Card>
+      <CardHeader title="Answer" subtitle={<span className="font-mono">{answer.model} · from the sources below only</span>} right={<Prov p="ai_judged" />} />
+      {answer.fallback_from ? <p className="px-4 pb-2 text-xs text-warning">Fallback answer: {answer.fallback_from}</p> : null}
+      {reasons.length ? (
+        <div className="flex flex-wrap items-center gap-2 px-4 pb-3 text-xs text-warning">
+          <span>Unverified: {reasons.join(", ")}.</span>
+          <Button size="sm" variant="outline" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+            {open ? "Hide answer" : "Unverified: show anyway"}
+          </Button>
+        </div>
+      ) : null}
+      {shown ? <div className="whitespace-pre-wrap px-4 pb-4 text-sm leading-relaxed"><CitedText text={answer.text} sources={sources} /></div> : null}
+      <Grounding cited={answer.cited.length} total={sources} invalid={answer.invalid_cites?.length ?? 0} phantoms={answer.phantoms ?? []} />
+    </Card>
   );
 }
 
@@ -147,7 +228,8 @@ function HitRow({ h, n, cited }: { h: Hit; n: number; cited?: boolean }) {
   const [copied, setCopied] = useState(false);
   const title = cleanTitle(h.title);
   const target = h.kind === "request" ? `/requests/${encodeURIComponent(h.ref)}` : h.kind === "review" && h.session_id ? `/chats/${encodeURIComponent(h.session_id)}` : null;
-  const where = h.kind === "request" || h.kind === "review" ? `${h.kind} ${h.ref}` : h.ref;
+  const local = h.kind === "request" || h.kind === "review" ? `${h.kind} ${h.ref}` : h.ref;
+  const where = h.repo ? `${h.repo}:${local}` : local;
   return (
     <li id={`src-${n}`} className={cn("scroll-mt-4 px-4 py-3", cited && "border-l-2 border-primary bg-primary/5")}>
       <div className="flex items-center gap-2 text-xs">
@@ -155,6 +237,7 @@ function HitRow({ h, n, cited }: { h: Hit; n: number; cited?: boolean }) {
         <Icon size={14} className="shrink-0 text-muted-foreground" aria-hidden />
         {target ? <Link to={target} className="truncate font-medium hover:text-primary hover:underline" title={title}>{title}</Link> : <span className="truncate font-medium" title={title}>{title}</span>}
         <span className="ml-auto flex shrink-0 items-center gap-1">
+          {h.repo ? <Badge tone="accent">{h.repo}</Badge> : null}
           {h.matched_by.map((m) => <Badge key={m} tone={m === "semantic" ? "accent" : "primary"}>{m}</Badge>)}
         </span>
       </div>
@@ -184,17 +267,31 @@ export function Ask() {
   const [draft, setDraft] = useState(q);
   const [kinds, setKinds] = useState<Kind[]>([]);
   const [since, setSince] = useState("");
+  // "" = this repo, "all", or one repo id; in the URL so a shared or back-navigated link keeps it
+  const scope = params.get("repos") ?? "";
+  const setScope = (v: string) => {
+    const next = new URLSearchParams(params);
+    if (v) next.set("repos", v); else next.delete("repos");
+    setParams(next);
+  };
   const [copied, setCopied] = useState(false);
   useEffect(() => setDraft(q), [q]);
 
   const status = useQuery({ queryKey: ["index"], queryFn: () => apiGet<IndexStatus>("/api/index"), refetchInterval: 60_000 });
+  const mesh = useQuery({ queryKey: ["search-repos"], queryFn: () => apiGet<{ repos: MeshRepo[] }>("/api/search/repos"), staleTime: 60_000 });
+  const repos = mesh.data?.repos ?? [];
   const qs = new URLSearchParams({ q, limit: "10" });
   if (kinds.length) qs.set("kind", kinds.join(","));
   const s = sinceIso(since);
   if (s) qs.set("since", s);
-  const result = useQuery({ queryKey: ["ask", q, kinds, since], enabled: q.length > 0, queryFn: () => apiGet<AskResult>(`/api/ask?${qs}`) });
+  if (scope) qs.set("repos", scope);
+  const result = useQuery({ queryKey: ["ask", q, kinds, since, scope], enabled: q.length > 0, queryFn: () => apiGet<AskResult>(`/api/ask?${qs}`) });
 
-  const submit = (text: string) => setParams(text.trim() ? { q: text.trim() } : {});
+  const submit = (text: string) => {
+    const next: Record<string, string> = text.trim() ? { q: text.trim() } : {};
+    if (scope) next.repos = scope;
+    setParams(next);
+  };
   const toggle = (k: Kind) => setKinds((cur) => (cur.includes(k) ? cur.filter((x) => x !== k) : [...cur, k]));
   const st = status.data;
   const r = result.data;
@@ -218,10 +315,22 @@ export function Ask() {
               {st?.by_kind[k.id] ? <Num p="measured" className="text-[10px] opacity-70">{st.by_kind[k.id].sources}</Num> : null}
             </button>
           ))}
-          <select aria-label="Time range" value={since} onChange={(e) => setSince(e.target.value)} className="ml-auto h-7 rounded-md border border-border bg-card px-2 text-xs">
+          {repos.length > 1 ? (
+            <select aria-label="Repositories" value={scope} onChange={(e) => setScope(e.target.value)} className="ml-auto h-7 rounded-md border border-border bg-card px-2 text-xs">
+              <option value="">This repo</option>
+              <option value="all">All {repos.length} repos</option>
+              {repos.filter((x) => !x.hub).map((x) => (
+                <option key={x.repo_id} value={x.repo_id} disabled={!x.indexed}>
+                  {x.repo_id}{x.indexed ? ` · ${indexAge(x.freshness?.age_s)}${x.freshness?.stale ? " · stale" : ""}` : " (no index)"}
+                </option>
+              ))}
+            </select>
+          ) : null}
+          <select aria-label="Time range" value={since} onChange={(e) => setSince(e.target.value)} className={cn(repos.length > 1 ? "" : "ml-auto", "h-7 rounded-md border border-border bg-card px-2 text-xs")}>
             {SINCE.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
         </div>
+        {repos.length > 1 ? <RepoFreshness repos={repos} /> : null}
         <p className="text-[11px] text-muted-foreground">
           {st?.ready ? (
             <>Local index: <Num p="measured">{total}</Num> passages from <Num p="measured">{Object.values(st.by_kind).reduce((a, b) => a + b.sources, 0)}</Num> sources ·
@@ -247,13 +356,7 @@ export function Ask() {
       ) : (
         <>
           {r.answer ? (
-            <Card>
-              <CardHeader title="Answer" subtitle={<span className="font-mono">{r.answer.model} · from the sources below only</span>} right={<Prov p="ai_judged" />} />
-              {r.answer.fallback_from ? <p className="px-4 pb-2 text-xs text-warning">Fallback answer: {r.answer.fallback_from}</p> : null}
-              <div className="whitespace-pre-wrap px-4 pb-4 text-sm leading-relaxed"><CitedText text={r.answer.text} sources={r.hits.length} /></div>
-              {r.answer.uncited ? <p className="px-4 pb-3 text-xs text-warning">The answer cites no source; treat it as unverified.</p> : null}
-              <Grounding cited={r.answer.cited.length} total={r.hits.length} invalid={r.answer.invalid_cites?.length ?? 0} />
-            </Card>
+            <AnswerCard answer={r.answer} sources={r.hits.length} />
           ) : r.hits.length ? (
             <Card>
               <div className="flex flex-wrap items-center gap-3 px-4 py-3">

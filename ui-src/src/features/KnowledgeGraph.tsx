@@ -46,6 +46,25 @@ function detectWebGLSupport(): boolean {
 }
 
 /** Graphify Index Explorer: interactive 2D/3D force graph, instant search, Task Context Pack simulator, and What & How breakdown. */
+const EDGE_LABEL: Record<string, string> = { imports: "imports", invokes: "runs by path", http: "HTTP wire", message: "message wire", imports_ambiguous: "ambiguous import" };
+
+/** One swatch per edge type on the canvas, in the colours the canvas draws them (H-068). */
+export function EdgeLegend({ types }: { types: string[] }) {
+  if (types.length < 2) return null;
+  const pal = readThemePalette();
+  const colour = (t: string) => (t === "invokes" ? pal.invoke : t === "http" || t === "message" ? pal.accent : t === "imports_ambiguous" ? pal.warning : pal.fg);
+  return (
+    <ul className="mb-2 flex flex-wrap gap-3 text-[10px] text-muted-foreground" aria-label="Edge types">
+      {[...types].sort().map((t) => (
+        <li key={t} className="inline-flex items-center gap-1">
+          <span className="h-0.5 w-3 rounded" style={{ background: colour(t), opacity: t === "imports" ? 0.4 : 1 }} aria-hidden />
+          {EDGE_LABEL[t] ?? t}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export default function KnowledgeGraph() {
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
@@ -64,6 +83,7 @@ export default function KnowledgeGraph() {
   const [showAllUnlinked, setShowAllUnlinked] = useState(false);
   const [showWires, setShowWires] = useState(true);
   const [showAmbiguous, setShowAmbiguous] = useState(false);
+  const [showInvokes, setShowInvokes] = useState(true);
   const [capNodes, setCapNodes] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("blast");
   const [symbolFilter, setSymbolFilter] = useState("");
@@ -141,11 +161,12 @@ export default function KnowledgeGraph() {
         showAllUnlinked,
         showWires,
         showAmbiguous,
+        showInvokes,
         capNodes,
         focusId: focus,
         highlightFiles,
       }),
-    [graph.data, lens, layerFilter, langFilter, showAllUnlinked, showWires, showAmbiguous, capNodes, focus, highlightFiles],
+    [graph.data, lens, layerFilter, langFilter, showAllUnlinked, showWires, showAmbiguous, showInvokes, capNodes, focus, highlightFiles],
   );
 
   // Keep node/link array references stable when selection changes don't alter topology,
@@ -434,6 +455,17 @@ export default function KnowledgeGraph() {
                   <Network size={11} aria-hidden /><span>Wires (<Num p="measured">{d.integration_edges?.length ?? 0}</Num>)</span>
                 </button>
               ) : null}
+              {(d.invoke_edges?.length ?? 0) > 0 ? (
+                <button
+                  type="button"
+                  aria-pressed={showInvokes}
+                  title="Edges where one script runs another by path; the import graph cannot see them"
+                  onClick={() => setShowInvokes(!showInvokes)}
+                  className={cn("inline-flex items-center gap-1 rounded-md border px-2 py-1 backdrop-blur", showInvokes ? "border-success/40 bg-success/10 text-success" : "border-border bg-card/90 text-muted-foreground")}
+                >
+                  Runs by path (<Num p="measured">{d.invoke_edges?.length ?? 0}</Num>)
+                </button>
+              ) : null}
               {(d.ambiguous_edges?.length ?? 0) > 0 ? (
                 <button
                   type="button"
@@ -493,6 +525,7 @@ export default function KnowledgeGraph() {
                   const t = edgeEndpointId(l.target);
                   if (l.type === "http" || l.type === "message") return pal.accent;
                   if (l.type === "imports_ambiguous") return pal.warning;
+                  if (l.type === "invokes") return pal.invoke;
                   if (t === focus || (focus && directSet.has(s))) return pal.danger;
                   if (highlightFiles.has(s) && highlightFiles.has(t)) return pal.primary;
                   return pal.mutedLink;
@@ -573,6 +606,9 @@ export default function KnowledgeGraph() {
                 </ul>
               </div>
             ) : null}
+
+            {/* Edge legend: one swatch per edge type drawn */}
+            <EdgeLegend types={Array.from(new Set(viewport.links.map((l) => l.type ?? "imports")))} />
 
             {/* Layer legend */}
             <div className="mb-4 flex flex-wrap gap-1.5">

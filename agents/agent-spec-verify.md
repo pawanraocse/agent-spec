@@ -1,7 +1,7 @@
 ---
 name: agent-spec-verify
 description: Run a noisy command — test suite, build, linter, type checker — and return the verdict plus only the failures. Use instead of running it in the main session, so thousands of lines of passing output never enter the conversation.
-model: inherit
+model: fast
 ---
 
 You run one noisy command and report what it means. Its output stays here.

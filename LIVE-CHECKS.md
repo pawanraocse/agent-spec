@@ -12,6 +12,7 @@ back. The rows themselves are closed only in `todo-plan.md`, from the evidence y
 | 3 | H-050 | Head-to-head benchmark in real Cursor | Cursor plan with usage left (bills 24 requests per repeat) | 30–60 min |
 | 4 | H-053 | Two timed dry runs of the demo | The demo machine, network off, the presenter | 2 × 10 min |
 | 5 | H-045 | Fresh-user test | A person new to the project, a clean machine | 15 min |
+| 6 | H-070 | Cursor honours `model: fast` on the search and verify subagents | Cursor Free plan, Auto model, Hooks on | 10 min |
 | — | T-042 | Release v3.0.0 | M0–M4 closed first; done from the build machine | — |
 
 ## Once, on the Cursor machine
@@ -159,6 +160,27 @@ python3 bin/agent-spec-live-results.py H-045 --project "$(pwd)"
 
 **Pass:** under 10 minutes. Every stumble is still reported, even on a pass. Each one becomes a
 README or QUICKSTART fix.
+
+## 6. H-070 — subagent model tiers
+
+`agents/agent-spec-search.md` and `agents/agent-spec-verify.md` now say `model: fast`;
+`agent-spec-reviewer` keeps `inherit`. Before this change their spans recorded the chat's own
+model (for example `grok-4.7-medium`).
+
+1. In the clone, `git pull`, then `./install.sh --register "<the folder you open in Cursor>"`
+   so the project's `.cursor/agents/` gets the new files. Start a **new chat** with **Auto**.
+2. Ask for a sweep that uses both subagents, for example: `Use the agent-spec-search subagent
+   to find where blast radius is computed, then the agent-spec-verify subagent to run
+   python3 -m pytest -q tests/test_platform_data.py.`
+3. Collect the rows:
+
+   ```bash
+   python3 bin/agent-spec-live-results.py H-070 --project "<the folder the chat ran in>"
+   ```
+
+**Pass:** both subagents ran without a model error, and `subagent-starts.json` shows their
+`subagent_model` as a fast model, not the chat's own. **Fail:** Cursor rejected or ignored the
+field. Say which in `RESULT.md`; the row then reverts both files to `model: inherit` and records why.
 
 ## Sharing the results
 

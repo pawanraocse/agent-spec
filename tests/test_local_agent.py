@@ -159,6 +159,8 @@ elif data.get("hook_event_name") == "preToolUse":
     else:
         print(json.dumps({"permission": "deny", "agent_message": "whole-file read blocked"} if path.endswith("big.py")
                          else {"permission": "allow"}))
+elif data.get("hook_event_name") == "postToolUse":
+    print(json.dumps({"additional_context": "Remembered about src/a.py:\n- [gotcha] TOUCH-MARKER: kept"}))
 '''
 
 
@@ -211,6 +213,13 @@ class OllamaAgentTest(EnvCase):
         self.assertIn("savings live in where module", system)  # a fact sharing words with the prompt stays
         self.assertNotIn("last session", system)               # Cursor-session state is dropped
         self.assertIn("search_project", [t["function"]["name"] for t in fake.chats[0]["tools"]])
+
+    def test_post_tool_use_context_follows_the_tool_result(self):
+        """H-074: a postToolUse hook's additional_context reaches the model after the result."""
+        _, _, fake = self.run_agent([{"call": ("Read", {"file_path": "src/a.py"})}, {"content": "done"}])
+        tool_msgs = [m for m in fake.chats[1]["messages"] if m.get("role") == "tool"]
+        self.assertIn("def savings", tool_msgs[0]["content"])
+        self.assertTrue(tool_msgs[0]["content"].endswith("- [gotcha] TOUCH-MARKER: kept"))
 
     def test_guard_deny_is_honoured(self):
         with open(os.path.join(self.project, "src", "big.py"), "w") as fh:

@@ -522,6 +522,74 @@ def read_events(path: str, offset: int = 0, limit_bytes: int = 64 << 20):
     return rows, offset + end + 1
 
 
+_PHANTOMS: dict = {}  # path -> (mtime_ns, size, {event id: row})
+
+
+def phantom_rows(project: str) -> dict:
+    """metrics/phantoms.jsonl (H-065) by the reply's event id, re-read only when the file changes.
+    The check runs detached after the reply, so its row can arrive after the reply's span."""
+    path = os.path.join(common.agent_spec_dir(project), "metrics", "phantoms.jsonl")
+    try:
+        st = os.stat(path)
+    except OSError:
+        return {}
+    hit = _PHANTOMS.get(path)
+    if hit and hit[:2] == (st.st_mtime_ns, st.st_size):
+        return hit[2]
+    rows = {}
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(r, dict) and r.get("event_id"):
+                rows[str(r["event_id"])] = r
+    _PHANTOMS[path] = (st.st_mtime_ns, st.st_size, rows)
+    return rows
+
+
+def _attach_phantoms(project: str, spans: list) -> None:
+    """Each checked reply's span gets `phantoms` (names the repo lacks) and `phantom_names` (how
+    many it checked). Idempotent: the cached spans are updated in place."""
+    rows = phantom_rows(project)
+    if not rows:
+        return
+    for s in spans:
+        r = rows.get(s["span_id"]) if s.get("kind") == "response" else None
+        if r is not None:
+            s["attributes"]["phantoms"] = list(r.get("phantoms") or [])
+            s["attributes"]["phantom_names"] = r.get("names")
+
+
+def phantom_report(project: str, conn=None, days: int = 14) -> dict:
+    """Coach (H-065): phantom names per chat over `days`, each with the requests it came from."""
+    tr, spans = hook_traces(project)
+    by_trace = {t["trace_id"]: t for t in tr}
+    cutoff = int(time.time() * 1000) - days * 86400000
+    chats, checked = {}, 0
+    for s in spans:
+        a = s.get("attributes") or {}
+        at = s.get("end_ms") or s.get("start_ms") or ms(s.get("end") or s.get("start")) or 0
+        if s.get("kind") != "response" or "phantoms" not in a or at < cutoff:
+            continue
+        checked += 1
+        if not a["phantoms"]:
+            continue
+        t = by_trace.get(s["trace_id"]) or {}
+        sid = t.get("session_id") or "unknown"
+        c = chats.setdefault(sid, {"session_id": sid, "name": t.get("session_name"), "names": {}, "requests": []})
+        for n in a["phantoms"]:
+            c["names"][n] = c["names"].get(n, 0) + 1
+        if s["trace_id"] not in c["requests"]:
+            c["requests"].append(s["trace_id"])
+    out = sorted(({**c, "names": [{"name": n, "count": k}
+                                  for n, k in sorted(c["names"].items(), key=lambda kv: (-kv[1], kv[0]))],
+                   "phantoms": sum(c["names"].values())} for c in chats.values()),
+                 key=lambda c: -c["phantoms"])
+    return {"days": days, "replies_checked": checked, "chats": out, "provenance": "measured"}
+
+
 def hook_traces(project: str):
     """Hook traces from events.jsonl, re-parsing only the bytes appended since the last call."""
     path = events_path(project)
@@ -550,6 +618,7 @@ def hook_traces(project: str):
                     t["workspace"] = t.get("workspace") or ws
                 entry["result"] = built
         _CACHE[path] = entry
+        _attach_phantoms(project, entry["result"][1])
         return entry["result"]
 
 

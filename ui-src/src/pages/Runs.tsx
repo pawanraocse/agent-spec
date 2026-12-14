@@ -22,6 +22,15 @@ type Step = {
   tokens_cache_read?: number;
   bytes_in?: number;
   context?: StepContext | null;
+  /** H-072: model tier, cost and the steps it waited for. */
+  model?: string | null;
+  cost_usd?: number;
+  needs?: string[];
+  /** H-071: the step's write set, where it came from, and the steps it waited behind. */
+  writes?: string[];
+  writes_from?: string | null;
+  waited_for?: { step: string; shared: string[] }[];
+  sequential?: boolean;
 };
 // P4-015: a typed step's context, pruned to its handoff input vs the full pass-through.
 type StepContext = { schema?: string; pruned: boolean; passthrough_bytes: number; context_bytes: number; reason?: string | null };
@@ -30,9 +39,16 @@ type RunDetailPayload = {
   run?: Record<string, unknown>;
   steps?: Step[];
   subagents?: Subagent[];
-  waterfall?: { name: string; kind: string; ordinal: number; status: string; duration_ms?: number; tokens?: number }[];
+  waterfall?: { name: string; kind: string; ordinal: number; status: string; duration_ms?: number; tokens?: number; model?: string | null; cost_usd?: number }[];
+  critical_path?: { steps: string[]; duration_ms: number } | null;
   context?: { steps: number; pruned: number; passthrough_bytes: number; context_bytes: number } | null;
 };
+
+/** A step's recorded cost; the run CLI records 0 when the caller passed no --cost-usd. */
+function usd(v?: number): string {
+  const n = v ?? 0;
+  return "$" + n.toFixed(n > 0 && n < 0.01 ? 4 : 2);
+}
 
 function cut(full: number, kept: number): number {
   return full > 0 ? Math.round((100 * (full - kept)) / full) : 0;
@@ -238,6 +254,7 @@ export function RunDetail() {
   }, [detail?.subagents]);
 
   const waterfall = detail?.waterfall ?? [];
+  const critical = new Set(detail?.critical_path?.steps ?? []);
   const stepProv = rowProv(detail?.run as { source?: string; tokens_estimated?: number } | undefined);
 
   if (error || !detail) {
@@ -268,14 +285,22 @@ export function RunDetail() {
       )}
       <div className="rounded-lg border border-border p-3">
         <p className="mb-2 text-xs text-muted-foreground">Step graph (waterfall)</p>
+        {detail.critical_path?.steps.length ? (
+          <p className="mb-2 text-xs" data-testid="critical-path">
+            <span className="text-muted-foreground">Critical path: </span>
+            <span className="font-mono">{detail.critical_path.steps.join(" → ")}</span>{" "}
+            <span className="text-muted-foreground">(<Num p="measured">{detail.critical_path.duration_ms}</Num> ms, the longest dependency chain by wall time)</span>
+          </p>
+        ) : null}
         <ol className="flex flex-wrap gap-2 text-xs">
           {waterfall.map((s) => (
             <li key={`${s.ordinal}-${s.name}`}>
               <button
                 type="button"
+                aria-label={critical.has(s.name) ? `${s.name}, on the critical path` : undefined}
                 className={`rounded border px-2 py-1 ${
                   selectedStep?.name === s.name ? "border-primary bg-primary/10" : "border-border"
-                }`}
+                } ${critical.has(s.name) ? "ring-1 ring-warning" : ""}`}
                 onClick={() => {
                   const full = detail?.steps?.find((st) => st.name === s.name && st.ordinal === s.ordinal);
                   if (full) setSelectedStep(full);
@@ -283,6 +308,10 @@ export function RunDetail() {
               >
                 <span className="font-mono">{s.ordinal}.</span> {s.name}{" "}
                 <span className={s.status === "failed" ? "text-danger" : "text-success"}>({s.status})</span>
+                <span className="ml-1 text-muted-foreground">
+                  <Num p={stepProv}>{fmtTokens(s.tokens ?? 0)}</Num> tok · <Num p="measured">{usd(s.cost_usd)}</Num>
+                  {s.model ? <> · {s.model}</> : null}
+                </span>
               </button>
             </li>
           ))}
@@ -332,6 +361,41 @@ export function RunDetail() {
                 <dt className="text-muted-foreground">Tokens out</dt>
                 <dd><Num p={stepProv}>{selectedStep.tokens_output ?? 0}</Num></dd>
               </div>
+              <div>
+                <dt className="text-muted-foreground">Model</dt>
+                <dd>{selectedStep.model ?? "not recorded"}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Cost</dt>
+                <dd><Num p="measured">{usd(selectedStep.cost_usd)}</Num></dd>
+              </div>
+              {selectedStep.needs?.length ? (
+                <div>
+                  <dt className="text-muted-foreground">Needs</dt>
+                  <dd className="font-mono">{selectedStep.needs.join(", ")}</dd>
+                </div>
+              ) : null}
+              {selectedStep.writes?.length ? (
+                <div className="col-span-2 sm:col-span-3" data-testid="step-writes">
+                  <dt className="text-muted-foreground">Writes{selectedStep.writes_from ? ` (${selectedStep.writes_from})` : ""}</dt>
+                  <dd className="font-mono break-all">{selectedStep.writes.join(", ")}</dd>
+                </div>
+              ) : null}
+              {selectedStep.waited_for?.length ? (
+                <div className="col-span-2 sm:col-span-3" data-testid="step-waited">
+                  <dt className="text-muted-foreground">Waited behind</dt>
+                  <dd>
+                    {selectedStep.waited_for.map((w) => (
+                      <span key={w.step} className="mr-3">
+                        <span className="font-mono">{w.step}</span>{" "}
+                        <span className="text-muted-foreground">
+                          {w.shared.length ? <>shares <span className="font-mono">{w.shared.join(", ")}</span></> : selectedStep.sequential ? "run in sequence" : ""}
+                        </span>
+                      </span>
+                    ))}
+                  </dd>
+                </div>
+              ) : null}
               <div>
                 <dt className="text-muted-foreground">Bytes in</dt>
                 <dd><Num p="measured">{selectedStep.bytes_in ?? 0}</Num></dd>

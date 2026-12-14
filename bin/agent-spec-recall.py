@@ -139,7 +139,9 @@ def candidates(repo_id, path, want, local):
     for exp_id, (n, row) in latest.items():
         if decided.get(exp_id) == "deprecated":
             continue
-        hit = want & words(row.get("task"))
+        failed, worked = row.get("failed") or {}, row.get("worked") or {}
+        # H-075: a fail-then-fix line also matches on what failed, so the same error is found again.
+        hit = want & (words(row.get("task")) | words("%s %s" % (failed.get("target") or "", failed.get("error") or "")))
         if len(hit) < min_overlap(want):
             continue
         tok = row.get("tokens") or {}
@@ -151,6 +153,10 @@ def candidates(repo_id, path, want, local):
             "corrections": row.get("corrections") or 0, "tokens": total,
             "workflow_id": row.get("workflow_id"), "task": (row.get("task") or "")[:200],
             "ts": row.get("ts"), "citation": "%s:%s:%d" % (repo_id, EXP, n),
+            **({"kind": "fail-fix", "fix": "%s %s failed (%s); it worked%s" % (
+                failed.get("tool"), failed.get("target"), failed.get("error"),
+                " after editing " + ", ".join(row.get("files") or []) if row.get("files") else " on retry")}
+               if row.get("kind") == "fail-fix" else {}),
         })
     return out
 
@@ -203,6 +209,8 @@ def main(argv=None):
         for r in rows:
             print("%s | %s | gates %s | retries %s | %s  [%s]" % (
                 r["exp_id"], r["status"], r["gates"], r["retries"], r["task"][:100], r["citation"]))
+            if r.get("fix"):
+                print("    " + r["fix"][:300])
     return 0
 
 

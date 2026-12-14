@@ -340,6 +340,16 @@ def test_search_ranks_free_text_questions():
         assert "0 facts" in run(t, "search", "kubernetes").stdout
 
 
+def test_search_splits_identifiers():
+    """`rank_for_digest` is found by "ranked digests": search splits identifiers (snake and camel case).
+    6745ebe added a second `_words` for snapshot retention that shadowed this one module-wide."""
+    with tempfile.TemporaryDirectory() as t:
+        write_fact(t, "r", "decision", "ranking", "rank_for_digest orders facts; useWorkingSet feeds it.")
+        out = run(t, "search", "ranked digests").stdout  # no substring of the body: only split words match
+        assert "ranking" in out, out
+        assert "ranking" in run(t, "search", "set working").stdout
+
+
 def test_search_exact_phrase_leads():
     with tempfile.TemporaryDirectory() as t:
         write_fact(t, "a", "gotcha", "cache", "Cache reads bill at 0.1x while the prefix is stable.")

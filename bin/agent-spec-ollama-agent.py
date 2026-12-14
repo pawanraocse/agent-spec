@@ -591,13 +591,17 @@ def main(argv: list) -> int:
                 out, ok, tool_input = "denied by harness: " + str(denied.get("agent_message") or ""), False, logged_input
             else:
                 logged_name, tool_input, out, ok = run_tool(workspace, name, args)
-            hooks.fire("postToolUse" if ok else "postToolUseFailure",
-                       {"tool_name": logged_name, "tool_input": tool_input, "tool_output": out,
-                        "tool_use_id": tool_use_id, "duration": int((time.time() - started) * 1000),
-                        **({} if ok else {"error_message": out[:300]})})
+            after = hooks.fire("postToolUse" if ok else "postToolUseFailure",
+                               {"tool_name": logged_name, "tool_input": tool_input, "tool_output": out,
+                                "tool_use_id": tool_use_id, "duration": int((time.time() - started) * 1000),
+                                **({} if ok else {"error_message": out[:300]})})
+            # H-074: a postToolUse hook's additional_context goes after the tool result, as
+            # Cursor documents it (cursor.com/docs/hooks).
+            added = "\n".join(str(o.get("additional_context")) for o in after if o.get("additional_context"))
             emit({"type": "tool_call", "subtype": "completed", "name": logged_name, "call_id": tool_use_id,
                   "status": "completed" if ok else "error"})
-            messages.append({"role": "tool", "content": out[:TOOL_OUT_CAP], "tool_name": name})
+            messages.append({"role": "tool", "content": out[:TOOL_OUT_CAP] + ("\n\n" + added if added else ""),
+                             "tool_name": name})
             results.append("%s %s ->\n%s" % (name, json.dumps(args)[:200], out[:1500]))
         if last:
             break

@@ -18,6 +18,7 @@ Read-only: no step edits source. The output is a diagnosis, never a fix.
 - id: fetch
   ai: true
   agent: generalPurpose
+  model: fast
   writes: []
   retries: 1
   timeout_s: 300
@@ -25,12 +26,14 @@ Read-only: no step edits source. The output is a diagnosis, never a fix.
   needs: [fetch]
   ai: true
   agent: agent-spec-search
+  model: fast
   writes: []
   retries: 1
 - id: logs
   needs: [fetch]
   ai: true
   agent: generalPurpose
+  model: fast
   writes: []
   retries: 1
 - id: rca

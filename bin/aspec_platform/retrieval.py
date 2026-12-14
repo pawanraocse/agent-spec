@@ -34,7 +34,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import common, llm, ollama, redact
+from . import common, llm, ollama, phantoms, redact
 
 # ---- configuration --------------------------------------------------------------------------
 
@@ -472,7 +472,8 @@ def ingest_index(conn, project: str) -> dict:
         except EmbedError:
             stats["errors"] += 1
     conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('index:last', ?)",
-                 (json.dumps({"ts": now, **stats, "embedder": embedder.name if embedder else None}),))
+                 (json.dumps({"ts": now, **stats, "embedder": embedder.name if embedder else None,
+                              "head": git_head(project)}),))
     return stats
 
 
@@ -723,16 +724,18 @@ def fuse(lists: list, limit: int, weights: dict | None = None) -> list:
 PER_SOURCE = 2
 
 
-def diversify(hits: list, limit: int, per_source: int = PER_SOURCE) -> list:
+def diversify(hits: list, limit: int, per_source: int = PER_SOURCE, key=None) -> list:
     """At most `per_source` chunks from one file, so ten hits name more than three files.
 
     A long file whose every chunk shares the query's words otherwise fills the list, and the
     agent reading the hits never sees the second file it needed."""
     out, seen = [], {}
+    key = key or (lambda h: h["source"])
     for h in hits:
-        n = seen.get(h["source"], 0)
+        k = key(h)
+        n = seen.get(k, 0)
         if n < per_source:
-            seen[h["source"]] = n + 1
+            seen[k] = n + 1
             out.append(h)
             if len(out) >= limit:
                 break
@@ -873,14 +876,19 @@ ASK_SYSTEM = (
 
 def cite(hit: dict) -> str:
     if hit["kind"] in ("request", "review"):
-        return "%s %s" % (hit["kind"], hit["ref"])
-    return hit["ref"]
+        ref = "%s %s" % (hit["kind"], hit["ref"])
+    else:
+        ref = hit["ref"]
+    return "%s:%s" % (hit["repo"], ref) if hit.get("repo") else ref
 
 
 def _sources_block(conn, hits: list, chars: int = 1200) -> str:
+    """`conn` is one connection, or {repo id: connection} for hits tagged with a repo."""
     blocks = []
     for i, h in enumerate(hits, 1):
-        body = conn.execute("SELECT body FROM chunks WHERE chunk_id = ?", (h["chunk_id"],)).fetchone()
+        c = conn.get(h.get("repo")) if isinstance(conn, dict) else conn
+        body = c.execute("SELECT body FROM chunks WHERE chunk_id = ?",
+                         (h.get("local_chunk_id", h["chunk_id"]),)).fetchone() if c is not None else None
         blocks.append("[%d] %s (%s)\n%s" % (i, cite(h), h["kind"], (body[0] if body else "")[:chars]))
     return "\n\n".join(blocks)
 
@@ -923,8 +931,11 @@ def ask(conn, project: str, question: str, filters: dict | None = None, limit: i
             # fact the page shows next to the answer, not a judgement of the answer.
             out["answer"] = {"text": text, "model": res["model"], "provenance": "ai_judged",
                              "cited": cited, "uncited": not cited, "fallback_from": res["fallback_from"],
-                             "invalid_cites": sorted(n for n in refs if not 0 < n <= len(hits))}
-        _log_answer(project, out["answer"], len(hits), len(graph))
+                             "invalid_cites": sorted(n for n in refs if not 0 < n <= len(hits)),
+                             # Backticked names the repo does not have (H-063): measured, not judged.
+                             "phantoms": phantoms.check(text, [(None, project, conn)])}
+        if out["answer"]:  # the model failed: nothing to log, the warning says why
+            _log_answer(project, out["answer"], len(hits), len(graph))
     # After the call: a failed Cursor attempt marks it down, and the page's model line says so.
     out["answer_model"] = llm.status()
     return out
@@ -935,7 +946,8 @@ def _log_answer(project: str, answer: dict, sources: int, graph_files: int) -> N
     Counts only, never the question or the answer; Today's proof panel reads it. Best effort."""
     row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "model": answer["model"],
            "fallback": bool(answer.get("fallback_from")), "sources": sources, "graph_files": graph_files,
-           "cited": len(answer["cited"]), "invalid": len(answer["invalid_cites"])}
+           "cited": len(answer["cited"]), "invalid": len(answer["invalid_cites"]),
+           "phantoms": len(answer.get("phantoms") or [])}
     try:
         path = os.path.join(common.agent_spec_dir(project), "metrics", "asks.jsonl")
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -943,3 +955,255 @@ def _log_answer(project: str, answer: dict, sources: int, graph_files: int) -> N
             fh.write(json.dumps(row) + "\n")
     except OSError:
         pass
+
+
+# ---- several repositories: the hub's mesh, each repo searched in its own index -------------
+#
+# Every repo keeps its own `.agent-spec/platform/platform.db`; nothing is copied into the hub.
+# A query runs against each repo's index, the per-repo rankings are merged by reciprocal rank
+# (no score is comparable across indexes, ranks are), and every hit carries its repo id, so a
+# citation reads `repo:path:L1-L2`. The client names repos by id only; their paths come from the
+# hub's own mesh.json, so no request can point the server at an arbitrary directory.
+
+HUB_ID = "hub"
+ASK_SYSTEM_MULTI = (
+    "You answer questions about several related software repositories using ONLY the numbered "
+    "sources provided. Each source names its repository before the path. Cite every claim with [n] "
+    "and say which repository it is in. If the sources do not answer the question, say so and name "
+    "what to look at next. Never invent repositories, file paths, functions or session events.")
+
+
+INDEX_STALE_AFTER_S = 24 * 3600  # H-078: an index a day old is worth a warning
+
+
+def git_head(path: str) -> str | None:
+    """HEAD's commit from the files under .git, without starting git (the repo list is read on
+    every Ask page load). Handles a worktree's `.git` file and packed refs; None if unknown."""
+    git = os.path.join(path, ".git")
+    try:
+        if os.path.isfile(git):
+            with open(git, encoding="utf-8") as fh:
+                line = fh.read().strip()
+            git = os.path.join(path, line[len("gitdir:"):].strip()) if line.startswith("gitdir:") else git
+        with open(os.path.join(git, "HEAD"), encoding="utf-8") as fh:
+            head = fh.read().strip()
+        if not head.startswith("ref:"):
+            return head or None
+        ref = head[4:].strip()
+        common_dir = git
+        if os.path.isfile(os.path.join(git, "commondir")):
+            with open(os.path.join(git, "commondir"), encoding="utf-8") as fh:
+                common_dir = os.path.normpath(os.path.join(git, fh.read().strip()))
+        for base in (git, common_dir):
+            try:
+                with open(os.path.join(base, ref), encoding="utf-8") as fh:
+                    return fh.read().strip() or None
+            except OSError:
+                pass
+        with open(os.path.join(common_dir, "packed-refs"), encoding="utf-8") as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) == 2 and parts[1] == ref:
+                    return parts[0]
+    except OSError:
+        return None
+    return None
+
+
+def repo_freshness(path: str, hub: bool = False, now: float | None = None) -> dict:
+    """H-078: how old a repo's Ask index is and whether HEAD moved since it was built. Read-only."""
+    import sqlite3
+    import time as _time
+    db = repo_db_path(path, hub)
+    if not os.path.isfile(db):
+        return {"indexed": False, "stale": True, "reason": "no index"}
+    try:
+        conn = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+        try:
+            row = conn.execute("SELECT value FROM meta WHERE key = 'index:last'").fetchone()
+        finally:
+            conn.close()
+        last = json.loads(row[0]) if row else {}
+    except Exception:  # noqa: BLE001 - an unreadable index is reported, never raised
+        last = {}
+    ts = last.get("ts")
+    age = None
+    if ts:
+        try:
+            from datetime import datetime
+            age = int((now or _time.time()) - datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp())
+        except ValueError:
+            age = None
+    built, current = last.get("head"), git_head(path)
+    drift = bool(built and current and built != current)
+    reasons = [r for r, on in (("never indexed", ts is None), ("HEAD moved since the index was built", drift),
+                               ("index older than a day", age is not None and age > INDEX_STALE_AFTER_S)) if on]
+    return {"indexed": True, "ts": ts, "age_s": age, "head": (built or "")[:12] or None,
+            "current_head": (current or "")[:12] or None, "drift": drift, "stale": bool(reasons),
+            "reason": "; ".join(reasons) or None}
+
+
+def rebuild_repo(project: str, repo_id: str, timeout: int = 600) -> dict:
+    """H-078: re-run the incremental ingest in one mesh repo (its own index; only the hub honours
+    AGENT_SPEC_DB), recorded as an `index-rebuild` automation row in the hub's automation.jsonl."""
+    import time as _time
+    from . import health
+    repo = select_repos(project, repo_id)[0]
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "agent-spec-platform.py")
+    env = dict(os.environ)
+    if not repo["hub"]:
+        env.pop("AGENT_SPEC_DB", None)
+    started = _time.monotonic()
+    try:
+        res = subprocess.run([sys.executable, script, "ingest", "--project", repo["path"]], cwd=repo["path"],
+                             capture_output=True, text=True, timeout=timeout, env=env)
+        ok, tail = res.returncode == 0, (res.stderr or res.stdout or "").strip().splitlines()[-3:]
+    except subprocess.TimeoutExpired:
+        ok, tail = False, ["timed out after %ds" % timeout]
+    duration = int((_time.monotonic() - started) * 1000)
+    health._log_automation(project, {"name": "index-rebuild", "status": "built" if ok else "failed",
+                                     "reason": "dashboard Ask: rebuild the %s index" % repo["repo_id"],
+                                     "duration_ms": duration, **({} if ok else {"error": " | ".join(tail)[:300]})})
+    return {"ok": ok, "repo_id": repo["repo_id"], "duration_ms": duration, "output": tail,
+            "freshness": repo_freshness(repo["path"], repo["hub"])}
+
+
+def mesh_repos(project: str) -> list:
+    """[{repo_id, path, hub}] for the hub itself and every repo in its mesh.json that exists."""
+    hub = os.path.realpath(project)
+    manifest = common.read_json(os.path.join(common.agent_spec_dir(project), "mesh.json"))
+    out = [{"repo_id": HUB_ID, "path": hub, "hub": True}]
+    for r in (manifest or {}).get("repos") or []:
+        if not isinstance(r, dict) or not r.get("repo_id") or not r.get("path"):
+            continue
+        path = os.path.realpath(r["path"])
+        if path == hub:
+            out[0]["repo_id"] = r["repo_id"]  # the hub is a member of its own mesh: one entry, its id
+            continue
+        if os.path.isdir(path):
+            out.append({"repo_id": r["repo_id"], "path": path, "hub": False})
+    return out
+
+
+def select_repos(project: str, wanted: str | None) -> list:
+    """`wanted` is "all" or a comma list of repo ids; unknown ids raise ValueError."""
+    repos = mesh_repos(project)
+    if not wanted or wanted.strip() == "all":
+        return repos
+    ids = [w.strip() for w in wanted.split(",") if w.strip()]
+    known = {r["repo_id"]: r for r in repos}
+    if HUB_ID in ids and HUB_ID not in known:
+        ids = [repos[0]["repo_id"] if i == HUB_ID else i for i in ids]
+    missing = [i for i in ids if i not in known]
+    if missing:
+        raise ValueError("unknown repo id(s): %s (known: %s)" % (", ".join(missing), ", ".join(known)))
+    return [known[i] for i in dict.fromkeys(ids)]
+
+
+def repo_db_path(path: str, hub: bool = False) -> str:
+    """A repo's own index. Only the hub honours AGENT_SPEC_DB, which names the hub's database."""
+    if hub:
+        from . import db
+        return db.db_path(path)
+    return os.path.join(common.agent_spec_dir(path), "platform", "platform.db")
+
+
+def open_repos(repos: list, hub_conn=None):
+    """({repo id: read-only connection}, warnings, opened) for repos with an index; the hub's
+    connection is reused. Close only the `opened` ones."""
+    from . import db
+    conns, warnings, opened = {}, [], []
+    for r in repos:
+        if r["hub"] and hub_conn is not None:
+            conns[r["repo_id"]] = hub_conn
+            continue
+        path = repo_db_path(r["path"], r["hub"])
+        if not os.path.isfile(path):
+            warnings.append("%s has no index yet: run `agent-spec-platform.py ingest index` there" % r["repo_id"])
+            continue
+        try:
+            c = db.connect(path, readonly=True)
+        except Exception as exc:  # noqa: BLE001
+            warnings.append("%s index unreadable: %s" % (r["repo_id"], exc))
+            continue
+        conns[r["repo_id"]] = c
+        opened.append(c)
+    return conns, warnings, opened
+
+
+def search_repos(conns: dict, q: str, filters: dict | None = None, limit: int = 10) -> dict:
+    """One query over several repo indexes, merged by reciprocal rank across repos."""
+    limit = max(1, min(int(limit or 10), 50))
+    acc, warnings, modes, per_repo = {}, [], set(), {}
+    for rid, conn in conns.items():
+        try:
+            r = search(conn, q, filters, max(limit * 2, 20))
+        except Exception as exc:  # noqa: BLE001 - one bad index must not sink the others
+            warnings.append("%s: search failed: %s" % (rid, exc))
+            continue
+        modes.add(r["mode"])
+        warnings += ["%s: %s" % (rid, w) for w in r["warnings"]]
+        per_repo[rid] = len(r["hits"])
+        for rank, h in enumerate(r["hits"]):
+            key = "%s:%s" % (rid, h["chunk_id"])
+            acc[key] = dict(h, repo=rid, chunk_id=key, local_chunk_id=h["chunk_id"],
+                            rrf=round(1.0 / (RRF_K + rank + 1), 5))
+    # Each repo's own #1 ties on rank, and BM25 scores from indexes of different sizes do not
+    # compare; the tie goes to the hit that covers more of the query's words (H-079 measured
+    # hit@1 at 42% when ties fell to the alphabetically first repo).
+    words = [w.lower() for w in WORD.findall(q) if len(w) > 2 and w.lower() not in STOP]
+
+    def coverage(h):
+        text = " ".join(str(h.get(k) or "") for k in ("source", "title", "snippet")).lower()
+        return sum(1 for w in set(words) if w[:5] in text)
+
+    ranked = sorted(acc.values(), key=lambda e: (-e["rrf"], -coverage(e), e["chunk_id"]))
+    hits = diversify(ranked, limit, key=lambda h: (h["repo"], h["source"]))
+    return {"query": q, "mode": "hybrid" if "hybrid" in modes else "keyword", "filters": filters or {},
+            "hits": hits, "warnings": warnings, "repos": per_repo, "provenance": "measured"}
+
+
+def ask_repos(conns: dict, repos: list, question: str, filters: dict | None = None, limit: int = 8,
+              hub: str | None = None) -> dict:
+    """`ask` across repos: merged hits, each repo's Graphify selection, one cited answer."""
+    result = search_repos(conns, question, filters, limit)
+    kinds = (filters or {}).get("kinds") or []
+    paths = {r["repo_id"]: r["path"] for r in repos}
+    graph, extra, related = [], [], []
+    have = {(h["repo"], h["source"]) for h in result["hits"]}
+    for rid, conn in conns.items():
+        g = graph_context(paths[rid], question, budget=3) if (not kinds or "code" in kinds) else []
+        graph += [dict(x, repo=rid) for x in g]
+        added = _graph_hits(conn, question, g, {s for r, s in have if r == rid})
+        extra += [dict(h, repo=rid, chunk_id="%s:%s" % (rid, h["chunk_id"]), local_chunk_id=h["chunk_id"])
+                  for h in added]
+        code = [h["source"] for h in result["hits"] if h["repo"] == rid and h["kind"] == "code"][:3]
+        related += [dict(x, repo=rid) for x in related_files(paths[rid], code, limit=4)]
+    hits = result["hits"] + extra
+    prompt_for_cursor = cursor_prompt(question, hits) + (
+        "\n\nThese sources span several repositories (cited as repo:path); re-query with "
+        "`agent-spec-platform.py ask --repos %s`." % ",".join(conns))
+    out = dict(result, hits=hits, graph=graph, related=related, cursor_prompt=prompt_for_cursor, answer=None)
+    if hits and llm.spec()[0] != "none":
+        block = "\n".join("- %s:%s (%s, %d dependents)" % (g["repo"], g["path"], g["role"], g["dependents"])
+                          for g in graph)
+        prompt = "Question: %s\n\n%s\n\nSources:\n%s" % (
+            question, ("Files the Graphify import graph selects, per repository:\n" + block) if block else "",
+            _sources_block(conns, hits))
+        try:
+            res = llm.complete(ASK_SYSTEM_MULTI, prompt)
+        except llm.LLMError as exc:
+            out["warnings"] = out["warnings"] + ["answer model unavailable: %s" % exc]
+        else:
+            text = res["text"]
+            refs = {int(n) for n in re.findall(r"\[(\d+)\]", text)}
+            out["answer"] = {"text": text, "model": res["model"], "provenance": "ai_judged",
+                             "cited": sorted(n for n in refs if 0 < n <= len(hits)),
+                             "uncited": not any(0 < n <= len(hits) for n in refs),
+                             "fallback_from": res["fallback_from"],
+                             "invalid_cites": sorted(n for n in refs if not 0 < n <= len(hits)),
+                             "phantoms": phantoms.check(text, [(rid, paths[rid], c) for rid, c in conns.items()])}
+        if hub and out["answer"]:
+            _log_answer(hub, out["answer"], len(hits), len(graph))
+    out["answer_model"] = llm.status()
+    return out

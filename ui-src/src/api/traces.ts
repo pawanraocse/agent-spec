@@ -125,10 +125,11 @@ export interface Impact {
   tools: { graph: number; memory: number; search: number; read_whole: number; read_ranged: number; shell: number;
     edit: number; in_subagents: number; subagents: number; guard_blocks: number };
   tokens: { context_in: number; avoided: number; plain_cursor: number; provenance: "estimated";
-    avoided_by: { graph: number; ranged_reads: number; subagents: number } };
+    avoided_by: { graph: number; ranged_reads: number; subagents: number; writes?: number }; model?: string };
   /** pass: null = the rule did not apply to this request (left out of the score). */
   rules: { rule: string; pass: boolean | null; detail: string }[];
-  memory: { facts: { fact_id: string; type: string; subject: string; updated?: string }[]; digest_bytes: number | null; recorded?: boolean; provenance: "measured" };
+  memory: { facts: { fact_id: string; type: string; subject: string; updated?: string }[];
+    touched?: { fact_id: string; type: string; subject: string; file?: string; tool_name?: string }[]; digest_bytes: number | null; recorded?: boolean; provenance: "measured" };
   harness: {
     tokens: Partial<Record<"rules" | "skills" | "subagents", number>>;
     total: number | null;

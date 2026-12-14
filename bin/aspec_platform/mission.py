@@ -212,7 +212,8 @@ def _pulse(all_t) -> list:
 def _value(project, conn, errors, all_t, all_s) -> dict:
     from . import automations, memory_view, skill_savings
 
-    sv = _guard(errors, "skill-savings", lambda: skill_savings.overview(project, conn, all_t, all_s), {}) or {}
+    # H-077: the savings ledger is the one model; Today shows its totals, not a second sum.
+    sv = _guard(errors, "skill-savings", lambda: skill_savings.ledger(project, conn, all_t, all_s), {}) or {}
     auto = _guard(errors, "automations", lambda: automations.overview(project), {}) or {}
     facts = _guard(errors, "memory", lambda: memory_view.facts(project, conn), []) or []
     real = [t for t in all_t if t.get("status") != "demo_seed" and t.get("origin") != "cli"]
@@ -265,7 +266,8 @@ def _proof(project: str, value: dict) -> dict:
     metrics = os.path.join(common.agent_spec_dir(project), "metrics")
     asks = _jsonl(os.path.join(metrics, "asks.jsonl"))
     revs = observe.reviews(project)
-    inj = _jsonl(os.path.join(metrics, "injections.jsonl"))
+    # First-touch rows (H-074) are single facts mid-chat, not a digest: they would skew both means.
+    inj = [r for r in _jsonl(os.path.join(metrics, "injections.jsonl")) if r.get("source") != "first-touch"]
     digest = [int(r["digest_bytes"]) for r in inj if isinstance(r.get("digest_bytes"), int)]
     facts = [len(r["facts"]) for r in inj if isinstance(r.get("facts"), list)]
     return {

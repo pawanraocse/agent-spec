@@ -114,6 +114,7 @@ def _build_index(raw: dict) -> dict:
     import_edges = []
     integration_edges = []
     ambiguous_edges = []
+    invoke_edges = []  # script run by path (H-068): a dependency the import graph cannot see
     import_out: dict[str, set[str]] = defaultdict(set)
     import_in: dict[str, set[str]] = defaultdict(set)
     wires_by_file: dict[str, list[dict]] = defaultdict(list)
@@ -129,6 +130,12 @@ def _build_index(raw: dict) -> dict:
                 import_in[tgt].add(src)
         elif etype in ("http", "message"):
             integration_edges.append(e)
+            if src:
+                wires_by_file[src].append(e)
+            if tgt and tgt != src:
+                wires_by_file[tgt].append(e)
+        elif etype == "invokes":
+            invoke_edges.append(e)
             if src:
                 wires_by_file[src].append(e)
             if tgt and tgt != src:
@@ -240,6 +247,7 @@ def _build_index(raw: dict) -> dict:
         "import_edges": import_edges,
         "integration_edges": integration_edges,
         "ambiguous_edges": ambiguous_edges,
+        "invoke_edges": invoke_edges,
         "import_out": {k: sorted(v) for k, v in import_out.items()},
         "import_in": {k: sorted(v) for k, v in import_in.items()},
         "wires_by_file": dict(wires_by_file),
@@ -438,6 +446,7 @@ def overview(project: str, conn, include: str = "imports") -> dict:
             "edges": [],
             "integration_edges": [],
             "ambiguous_edges": [],
+            "invoke_edges": [],
             "stats": db_stats,
             "services": {},
             "layer_violations": [],
@@ -466,8 +475,9 @@ def overview(project: str, conn, include: str = "imports") -> dict:
         {"route": route, "file": fid, "service": svc}
         for _, _, route, fid, svc in idx["endpoint_entries"][:200]
     ]
-    orphans = [
-        n["id"] for n in nodes if n["in_degree"] == 0 and n["out_degree"] == 0
+    invoked = {x for e in idx["invoke_edges"] for x in (e.get("source"), e.get("target")) if x}
+    orphans = [  # a script only ever run by path is wired, not an orphan
+        n["id"] for n in nodes if n["in_degree"] == 0 and n["out_degree"] == 0 and n["id"] not in invoked
     ]
 
     # The graph file is what the canvas draws; the DB row only moves on ingest and is often
@@ -487,6 +497,7 @@ def overview(project: str, conn, include: str = "imports") -> dict:
         "edges": edges,
         "integration_edges": idx["integration_edges"],
         "ambiguous_edges": idx["ambiguous_edges"][:200],
+        "invoke_edges": idx["invoke_edges"][:500],
         "stats": stats,
         "services": raw.get("services") or {},
         "layer_violations": raw.get("layer_violations") or [],

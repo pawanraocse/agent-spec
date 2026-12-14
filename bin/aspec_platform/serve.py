@@ -40,6 +40,7 @@ MAX_LIMIT = 500
 RUN_ID = re.compile(r"^/api/runs/([^/]+)$")
 SESSION_ID = re.compile(r"^/api/sessions/([^/]+)$")
 SESSION_CONTEXT = re.compile(r"^/api/sessions/([^/]+)/context$")
+SESSION_GALAXY = re.compile(r"^/api/sessions/([^/]+)/galaxy$")
 SESSION_EXPLAIN = re.compile(r"^/api/sessions/([^/]+)/explain-turn$")
 
 RUN_EVENTS = re.compile(r"^/api/runs/([^/]+)/events$")
@@ -96,11 +97,35 @@ def _search(project, conn, q, ask=False):
     text = (_first(q, "q") or "").strip()[:500]
     if not text:
         raise ApiError(400, "q is required")
+    wanted = (_first(q, "repos") or "").strip()
+    if wanted:
+        return _search_repos(project, conn, text, wanted, q, ask)
     if conn is None:
         return dict(NOT_INDEXED, query=text)
     if ask:
         return retrieval.ask(conn, project, text, _search_filters(q), _limit(q, 8))
     return retrieval.search(conn, text, _search_filters(q), _limit(q, 10))
+
+
+def _search_repos(project, conn, text, wanted, q, ask):
+    """`repos=all` or `repos=<id>,<id>`: the same query over each mesh repo's own index."""
+    try:
+        repos = retrieval.select_repos(project, wanted)
+    except ValueError as exc:
+        raise ApiError(400, str(exc))
+    conns, warnings, opened = retrieval.open_repos(repos, conn)
+    try:
+        if not conns:
+            return dict(NOT_INDEXED, query=text, warnings=warnings or NOT_INDEXED["warnings"], repos={})
+        if ask:
+            out = retrieval.ask_repos(conns, repos, text, _search_filters(q), _limit(q, 8), hub=project)
+        else:
+            out = retrieval.search_repos(conns, text, _search_filters(q), _limit(q, 10))
+    finally:
+        for c in opened:
+            c.close()
+    out["warnings"] = warnings + out["warnings"]
+    return out
 
 
 # DV-012/DV-041/DV-050/DV-056: read routes that need the project as well as the connection.
@@ -110,6 +135,7 @@ PROJECT_ROUTES = {
     "/api/coach/lag": lambda project, conn, q: traces.lag(project, conn, _first(q, "since")),
     "/api/context": lambda project, conn, q: traces.context_overview(project, conn),
     "/api/coach/issues": lambda project, conn, q: observe.coach_issues(project, conn),
+    "/api/coach/phantoms": lambda project, conn, q: traces.phantom_report(project, conn),
     "/api/learning": lambda project, conn, q: observe.learning(project, conn, _limit(q, 10)),
     "/api/panels": lambda project, conn, q: observe.panels(project),
     "/api/catalog": lambda project, conn, q: observe.catalog(project, conn),
@@ -120,14 +146,19 @@ PROJECT_ROUTES = {
     "/api/proposals": lambda project, conn, q: proposals.overview(project),
     "/api/mesh": lambda project, conn, q: mesh_view.overview(project, conn),
     "/api/mesh/query": lambda project, conn, q: _mesh_query(project, q),
+    "/api/mesh/graph": lambda project, conn, q: mesh_view.graph(project),
     "/api/audit-export": lambda project, conn, q: _audit_export(project, conn, q),
     "/api/showcase": lambda project, conn, q: showcase.overview(project, conn),
     "/api/today": lambda project, conn, q: mission.overview(project, conn),
     "/api/compare": lambda project, conn, q: api_compare(project, conn, q),
     "/api/skill-savings": lambda project, conn, q: skill_savings.overview(project, conn, *traces.all_traces(project, conn)),
+    "/api/savings/ledger": lambda project, conn, q: skill_savings.ledger(project, conn, *traces.all_traces(project, conn)),
     "/api/search": lambda project, conn, q: _search(project, conn, q),
     "/api/ask": lambda project, conn, q: _search(project, conn, q, ask=True),
     "/api/index": lambda project, conn, q: retrieval.index_status(conn) if conn is not None else {"ready": False, "by_kind": {}},
+    "/api/search/repos": lambda project, conn, q: {"repos": [
+        dict(r, indexed=fresh["indexed"], freshness=fresh)
+        for r in retrieval.mesh_repos(project) for fresh in [retrieval.repo_freshness(r["path"], r["hub"])]]},
     "/api/signals": lambda project, conn, q: _signals(project, conn, q),
     "/api/livetest": lambda project, conn, q: livetest_view.overview(project),
     "/api/graph": lambda project, conn, q: _graph_overview(project, conn, q),
@@ -337,6 +368,8 @@ def api_session_detail(conn, session_id, project=None):
     if not PATH_ID.match(session_id or ""):
         raise ApiError(404, "session not found")
     detail = insights.session_detail(conn, session_id, project=project)
+    if detail is None and project:
+        detail = views.session_from_traces(project, conn, session_id)
     if detail is None:
         raise ApiError(404, "session not found")
     if project:
@@ -557,6 +590,13 @@ def make_handler(project: str, token: str | None):
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
                 return self._json(200, dict(result, risk=risk_view.overview(project)))
+            if path == "/api/search/repos/rebuild":
+                # H-078: rebuild one mesh repo's Ask index; logged as an index-rebuild automation row.
+                try:
+                    result = retrieval.rebuild_repo(project, str(body.get("repo_id") or ""))
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                return self._json(200 if result["ok"] else 500, result)
             if path == "/api/index-health":
                 # H-020: Rebuild graph / Refresh mesh. Same guards as /api/automations; each run
                 # is written to automation.jsonl so the Automations panel shows it.
@@ -694,33 +734,59 @@ def make_handler(project: str, token: str | None):
             if stream:
                 return self._agent_stream(stream.group(1))
             sc_match = SESSION_CONTEXT.match(path)
-            if path in PROJECT_ROUTES or REQUEST_ID.match(path) or sc_match:
-                try:
-                    conn = self._open()
-                except (sqlite3.Error, ApiError):
-                    conn = None  # hook traces still come from events.jsonl
-                try:
+            sg_match = SESSION_GALAXY.match(path)
+            if path in PROJECT_ROUTES or REQUEST_ID.match(path) or sc_match or sg_match:
+                def _run_project_route(c):
                     if path in PROJECT_ROUTES:
-                        try:
-                            payload = PROJECT_ROUTES[path](project, conn, query)
-                        except ApiError as exc:
-                            return self._json(exc.status, {"error": exc.message})
-                    elif sc_match:
+                        return PROJECT_ROUTES[path](project, c, query)
+                    if sg_match:  # H-080: the chat's context galaxy
+                        sid = unquote(sg_match.group(1))
+                        if not PATH_ID.match(sid):
+                            raise ApiError(400, "invalid session id")
+                        res = views.session_galaxy(project, c, sid)
+                        if res is None:
+                            raise ApiError(404, "session not found")
+                        return res
+                    if sc_match:
                         sid = unquote(sc_match.group(1))
                         if not PATH_ID.match(sid):
-                            return self._json(400, {"error": "invalid session id"})
+                            raise ApiError(400, "invalid session id")
                         try:
                             raw_cap = int(_first(query, "node_cap") or 1200)
                         except (TypeError, ValueError):
                             raw_cap = 1200
                         node_cap = max(50, min(2000, raw_cap))
-                        payload = context_explorer_view.build(project, conn, sid, node_cap=node_cap)
-                        if payload is None:
-                            return self._json(404, {"error": "session not found"})
-                    else:
-                        payload = views.request_detail(project, conn, unquote(REQUEST_ID.match(path).group(1)))
-                        if payload is None:
-                            return self._json(404, {"error": "request not found"})
+                        res = context_explorer_view.build(project, c, sid, node_cap=node_cap)
+                        if res is None:
+                            raise ApiError(404, "session not found")
+                        return res
+                    res = views.request_detail(project, c, unquote(REQUEST_ID.match(path).group(1)))
+                    if res is None:
+                        raise ApiError(404, "request not found")
+                    return res
+
+                try:
+                    conn = self._open()
+                except (sqlite3.Error, ApiError):
+                    conn = None  # hook traces still come from events.jsonl
+                try:
+                    try:
+                        payload = _run_project_route(conn)
+                    except sqlite3.Error:
+                        # Retry without SQLite if the db locked mid-query so the socket never drops.
+                        if conn is None:
+                            return self._json(503, {"error": "database unavailable; retry shortly"})
+                        try:
+                            conn.close()
+                        except sqlite3.Error:
+                            pass
+                        conn = None
+                        try:
+                            payload = _run_project_route(None)
+                        except sqlite3.Error:
+                            return self._json(503, {"error": "database unavailable; retry shortly"})
+                    except ApiError as exc:
+                        return self._json(exc.status, {"error": exc.message})
                 finally:
                     if conn is not None:
                         conn.close()

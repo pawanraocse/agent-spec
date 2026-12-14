@@ -70,6 +70,41 @@ class RunsIngestTest(RunsCase):
         self.assertEqual(len(events), len(self.sb.events(rid)))
         self.assertIn("step.finished", {e["type"] for e in events})
 
+    def test_run_detail_has_model_cost_needs_and_critical_path(self):
+        """H-072: each step's model tier, cost and needs reach the run page, with the critical path."""
+        from _run_helpers import workflow_text
+        from aspec_platform import insights
+        self.sb.write_workflow(workflow_text(steps=[("a", []), ("b", ["a"]), ("c", ["a"])]))
+        rid = self.sb.start("tiers")
+        for sid, tier, cost in (("a", "fast", "0.001"), ("b", "deep", "0.05"), ("c", None, "0")):
+            self.sb.run("step-start", rid, sid, "--agent", "generalPurpose", *(("--model", tier) if tier else ()))
+            self.sb.run("step-end", rid, sid, "--status", "success", "--output-json", "{}",
+                        "--tokens-in", "100", "--tokens-out", "20", "--cost-usd", cost)
+        self.sb.run("finish", rid)
+        self.assertEqual(self.ingest("runs")["runs"]["errors"], 0)
+        conn = db.connect(os.environ["AGENT_SPEC_DB"])
+        try:
+            d = insights.run_detail(conn, rid)
+        finally:
+            conn.close()
+        by = {s["name"]: s for s in d["steps"]}
+        self.assertEqual((by["a"]["model"], by["b"]["model"], by["c"]["model"]), ("fast", "deep", None))
+        self.assertEqual((by["b"]["cost_usd"], by["b"]["needs"]), (0.05, ["a"]))
+        self.assertEqual([w["cost_usd"] for w in d["waterfall"]], [0.001, 0.05, 0.0])
+        self.assertEqual(d["critical_path"]["steps"][0], "a")
+        self.assertEqual(len(d["critical_path"]["steps"]), 2, "a, then whichever of b and c took longer")
+
+    def test_critical_path_is_the_longest_chain_by_wall_time(self):
+        from aspec_platform.insights import critical_path
+        steps = [{"name": "fetch", "duration_ms": 100, "needs": []},
+                 {"name": "graph", "duration_ms": 50, "needs": ["fetch"]},
+                 {"name": "logs", "duration_ms": 400, "needs": ["fetch"]},
+                 {"name": "rca", "duration_ms": 300, "needs": ["graph", "logs", "skipped-step"]}]
+        self.assertEqual(critical_path(steps), {"steps": ["fetch", "logs", "rca"], "duration_ms": 800})
+        self.assertEqual(critical_path([]), {"steps": [], "duration_ms": 0})
+        loop = [{"name": "x", "duration_ms": 1, "needs": ["y"]}, {"name": "y", "duration_ms": 2, "needs": ["x"]}]
+        self.assertEqual(critical_path(loop)["duration_ms"], 3, "a cycle is cut, not followed forever")
+
     def test_reingest_is_idempotent(self):
         self.finished_run()
         self.ingest("runs")

@@ -1,12 +1,12 @@
 # Agent-Spec: Enterprise AI Context Intelligence
 
-> **Pitch:** *"The infrastructure layer between AI agents and your codebase — eliminates amnesia, saves 99.6% of structural query tokens, enforces engineering discipline through deterministic pipeline gates, and preserves organizational knowledge across every session."*
+> **Pitch:** *"The infrastructure layer between AI agents and your codebase — eliminates amnesia, answers structural questions from a dependency graph instead of whole-file reads, enforces engineering discipline through deterministic pipeline gates, and preserves organizational knowledge across every session."*
 
 ---
 
 ## What This Is
 
-Agent-spec is a **harness** that wraps Cursor (and Gemini CLI) with structural awareness, bounded memory, and deterministic engineering gates. Every component listed below ships in this repo and passes the self-test suite (`bin/agent-spec-selftest.sh`, 10/10).
+Agent-spec is a **harness** that wraps Cursor with structural awareness, bounded memory, and deterministic engineering gates. Every component listed below ships in this repo and passes the self-test suite (`bin/agent-spec-selftest.sh`: 129 checks, all green on 2026-12-14).
 
 ---
 
@@ -177,7 +177,7 @@ Converts day-to-day developer corrections into persistent organizational intelli
 | Company Priority | Harness Mechanism | Concrete Demo Proof |
 |------------------|-------------------|---------------------|
 | **Efficiency** | `sessionStart` digest (<100ms) | Turns 5-min manual context setup into 0 seconds |
-| **Token Savings** | Graphify AST + `preToolUse` | 152B vs 36KB per structural lookup (99.6% savings) |
+| **Token Savings** | Graphify AST + `preToolUse` | One measured lookup: 152 B from the graph against a 35,966 B file read; the dashboard's savings ledger prices every chat's graph answers and ranged reads |
 | **Better Results** | 6-Gate SDLC + `@REVIEWER` | Eliminates speculative code and regressions before commit |
 | **Transparency** | Local dashboard & token metrics | Real-time session timeline, waterfall, and gate receipts |
 | **Security** | Local execution + secrets filter | No IP/prompts leave workstation; hard stop on secrets |
@@ -227,4 +227,4 @@ git clone <repo-url> && cd agent-spec
 # Open the project in Cursor → new session → digest loads automatically
 ```
 
-Self-test: `./bin/agent-spec-selftest.sh` — expects 10/10 green.
+Self-test: `./bin/agent-spec-selftest.sh` — expects every check green (129 on 2026-12-14).

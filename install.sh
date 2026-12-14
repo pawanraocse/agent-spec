@@ -431,6 +431,10 @@ EOF
   cp "${REPO_DIR}/bin/agent-spec-digest.py" "${project_root}/.agent-spec/bin/agent-spec-digest.py"
   cp "${REPO_DIR}/bin/agent-spec-gate.py"   "${project_root}/.agent-spec/bin/agent-spec-gate.py"
   cp "${REPO_DIR}/bin/agent-spec-memory.py" "${project_root}/.agent-spec/bin/agent-spec-memory.py"
+  # H-083: agent-spec-memory.py is a thin entry point; its code is the aspec_memory package beside it.
+  rm -rf "${project_root}/.agent-spec/bin/aspec_memory"
+  cp -R "${REPO_DIR}/bin/aspec_memory" "${project_root}/.agent-spec/bin/aspec_memory"
+  rm -rf "${project_root}/.agent-spec/bin/aspec_memory/__pycache__"
   cp "${REPO_DIR}/bin/agent-spec-tokens.py" "${project_root}/.agent-spec/bin/agent-spec-tokens.py"
   cp "${REPO_DIR}/bin/agent-spec-doctor.py" "${project_root}/.agent-spec/bin/agent-spec-doctor.py"
   cp "${REPO_DIR}/bin/agent-spec-receipt.py" "${project_root}/.agent-spec/bin/agent-spec-receipt.py"
@@ -439,7 +443,7 @@ EOF
   # The Ollama agent ships too: without it the dashboard Console has no free local backend in a
   # registered project (agent_exec.OLLAMA_AGENT resolves next to aspec_platform/).
   for b in agent-spec-backlog.py agent-spec-blast-radius agent-spec-run.py agent-spec-platform.py agent-spec-mcp-filter.py agent-spec-risk.py agent-spec-recall.py \
-           agent-spec-ollama-agent.py agent-spec-bench.py agent-spec-live.py agent-spec-livetest.py; do
+           agent-spec-phantoms.py agent-spec-ollama-agent.py agent-spec-bench.py agent-spec-live.py agent-spec-livetest.py; do
     cp "${REPO_DIR}/bin/${b}" "${project_root}/.agent-spec/bin/${b}"
   done
   rm -rf "${project_root}/.agent-spec/bin/aspec_platform"
@@ -547,6 +551,12 @@ if [ "$SKIP_HARNESS" = "false" ]; then
       done < "${PROJECTS_FILE}"
     fi
   fi
+
+  # H-084: the dashboard bundle is not in git. Build it (Node) or download the release asset
+  # before any project copies bin/aspec_platform; a failure here never stops the install.
+  echo -e "${YELLOW}Dashboard bundle${NC}"
+  python3 "${REPO_DIR}/bin/agent-spec-ui-dist.py" ensure || true
+  echo ""
 
   # Dedupe TARGETS
   declare -a UNIQUE=()

@@ -29,6 +29,7 @@ import os
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -149,7 +150,8 @@ LEGACY_RE = re.compile(r"^(pipeline|sub_agents):", re.M)
 FENCE_RE = re.compile(r"^```steps[ \t]*\n(.*?)^```[ \t]*$", re.M | re.S)
 KEY_ITEM_RE = re.compile(r"^-\s+([A-Za-z_][\w-]*):\s*(.*)$")
 KEY_LINE_RE = re.compile(r"^\s+([A-Za-z_][\w-]*):\s*(.*)$")
-STEP_KEYS = ("id", "needs", "ai", "agent", "model", "skill", "writes", "gate", "when", "retries", "timeout_s")
+STEP_KEYS = ("id", "needs", "ai", "agent", "model", "skill", "writes", "targets", "gate", "when", "retries",
+             "timeout_s")
 LEGACY_MSG = ("legacy template format (pipeline:/sub_agents: keys) is not supported; migrate to a skill "
               "skills/agent-spec-wf-<name>/SKILL.md with name/description frontmatter and a ```steps block "
               "(see skills/agent-spec-wf-example/SKILL.md)")
@@ -252,7 +254,7 @@ def _parse_steps(block):
             continue
         if not STEP_ID_RE.match(sid):
             errors.append("%s: id must match [A-Za-z0-9_.-]" % label)
-        for list_key in ("needs", "writes"):
+        for list_key in ("needs", "writes", "targets"):
             if list_key in keys and not (isinstance(keys[list_key], list)
                                          and all(isinstance(v, str) and v for v in keys[list_key])):
                 errors.append("%s: %s must be a list like [a, b]" % (label, list_key))
@@ -279,6 +281,7 @@ def _parse_steps(block):
             "model": keys.get("model") if isinstance(keys.get("model"), str) else None,
             "skill": keys.get("skill") if isinstance(keys.get("skill"), str) else None,
             "writes": keys["writes"] if isinstance(keys.get("writes"), list) else [],
+            "targets": keys["targets"] if isinstance(keys.get("targets"), list) else [],
             "gate": keys.get("gate") if keys.get("gate") == "human" else None,
             "when": keys.get("when") if isinstance(keys.get("when"), str) else None,
             "retries": keys["retries"] if isinstance(keys.get("retries"), int)
@@ -512,13 +515,133 @@ def summarize(run, checkpoint):
     return counts, steps, tokens, cost
 
 
-def ready_steps(run, checkpoint, candidates):
-    out = []
+def _needs_met(run, checkpoint, sid):
+    needs = (plan_step(run, sid) or {}).get("needs", [])
+    return all(checkpoint.get(n, {}).get("status") in SATISFIED for n in needs)
+
+
+def schedule(run, checkpoint, candidates):
+    """(ready, waiting) for the pending `candidates` (H-071).
+
+    A step is ready when its needs are done and its `writes` share no file with a running step
+    or with a step admitted before it in plan order; disjoint steps run in parallel. A run
+    started with the parallel-steps automation off (`run["sequential"]`) admits one step at a
+    time. `waiting` maps each held step to why: the step it waits behind and the shared files.
+    """
+    running = {sid: set(e.get("writes") or []) for sid, e in checkpoint.items() if e.get("status") == "running"}
+    ready, waiting, admitted = [], {}, dict(running)
     for sid in candidates:
-        needs = (plan_step(run, sid) or {}).get("needs", [])
-        if all(checkpoint.get(n, {}).get("status") in SATISFIED for n in needs):
-            out.append(sid)
+        if not _needs_met(run, checkpoint, sid):
+            continue
+        if run.get("sequential") and admitted:
+            waiting[sid] = {"behind": next(iter(admitted)), "shared": [], "reason": "run in sequence"}
+            continue
+        mine = set((plan_step(run, sid) or {}).get("writes") or [])
+        clash = next(((other, sorted(mine & theirs)) for other, theirs in admitted.items() if mine & theirs), None)
+        if clash:
+            waiting[sid] = {"behind": clash[0], "shared": clash[1], "reason": "writes overlap"}
+            continue
+        ready.append(sid)
+        admitted[sid] = mine
+    return ready, waiting
+
+
+def _iso_ms(value):
+    dt = parse_iso(value)
+    return int(dt.timestamp() * 1000) if dt else None
+
+
+def _finished_ms(entry):
+    return entry.get("finished_ms") or _iso_ms(entry.get("finished"))
+
+
+def _waited_behind(run, checkpoint, step, needs, writes):
+    """The steps `step` waited behind (H-071), measured at its start: once its needs were done
+    (or the run began), a step that shares a file with it (any step, in a sequential run) was
+    still running then. A step that finished before the needs were met held nothing back."""
+    done = [_finished_ms(checkpoint[n]) for n in needs if n in checkpoint]
+    ready_at = max([d for d in done if d] or [_iso_ms(run.get("started")) or 0])
+    out = []
+    for other, e in checkpoint.items():
+        if other == step or e.get("started_ms") is None:
+            continue
+        shared = sorted(set(writes) & set(e.get("writes") or []))
+        end = _finished_ms(e)
+        if (shared or run.get("sequential")) and (end is None or end > ready_at):
+            out.append({"step": other, "shared": shared})
     return out
+
+
+def ready_steps(run, checkpoint, candidates):
+    return schedule(run, checkpoint, candidates)[0]
+
+
+GRAPH_DEPTH = 1  # direct importers only: deeper levels reach shared modules and serialize every step
+
+
+def _graphify_cli(root):
+    for path in (os.path.join(root, ".agent-spec", "bin", "graphify-cli.py"),
+                 os.path.join(os.path.dirname(os.path.abspath(__file__)), "graphify-cli.py")):
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def blast_radius(root, path):
+    """Files that import `path` (one level), from `graphify-cli.py query`; None when the graph cannot say."""
+    cli = _graphify_cli(root)
+    if cli is None or not os.path.isfile(os.path.join(root, ".agent-spec", "graph", "knowledge-graph.json")):
+        return None
+    try:
+        res = subprocess.run([sys.executable, cli, "query", "--file", path, "--depth", str(GRAPH_DEPTH)],
+                             cwd=root, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    return [line.strip()[3:].strip() for line in res.stdout.splitlines() if line.strip().startswith("<- ")]
+
+
+def derive_writes(root, steps):
+    """Fill `writes` for a step that declares `targets` and no `writes`: the targets and their
+    direct importers (H-071). Records where each set came from in `writes_from`."""
+    for step in steps:
+        if step.get("writes") or not step.get("targets"):
+            step["writes_from"] = "declared" if step.get("writes") else None
+            continue
+        files, unknown = set(step["targets"]), []
+        for target in step["targets"]:
+            dependents = blast_radius(root, target)
+            if dependents is None:
+                unknown.append(target)
+            else:
+                files.update(dependents)
+        step["writes"] = sorted(files)
+        step["writes_from"] = "targets only (no graph answer for %s)" % ", ".join(unknown) if unknown \
+            else "blast radius of %s" % ", ".join(step["targets"])
+    return steps
+
+
+def log_automation(root, row):
+    """One parallel-steps row in metrics/automation.jsonl, so the dashboard's automation shows its runs."""
+    metrics = os.path.join(root, ".agent-spec", "metrics")
+    try:
+        os.makedirs(metrics, exist_ok=True)
+        row = dict({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "source": "agent-spec-run",
+                    "name": "parallel-steps"}, **row)
+        with open(os.path.join(metrics, "automation.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
+
+def parallel_steps_enabled(root):
+    """The dashboard's parallel-steps automation; off means the next run goes in sequence."""
+    try:
+        with open(os.path.join(root, ".agent-spec", "automation.json"), encoding="utf-8") as fh:
+            return "parallel-steps" not in (json.load(fh).get("disabled") or [])
+    except (OSError, ValueError, AttributeError):
+        return True
 
 
 def over_budget(run, cost):
@@ -534,6 +657,8 @@ def cmd_start(args):
     if errors:
         raise Refused("; ".join("%s: %s" % (wf_file, e) for e in errors))
     run_id = new_ulid()
+    root = find_root()
+    derive_writes(root, info["steps"])
     rd = os.path.join(runs_dir(), run_id)
     os.makedirs(os.path.join(rd, "steps"))
     sha = file_sha(wf_file)
@@ -550,16 +675,23 @@ def cmd_start(args):
         "source": "ide",
         "budgets": {"max_cost_usd": args.budget_usd},
         "plan": info["steps"],
+        "sequential": not parallel_steps_enabled(root),
         "drift_accepted": [],
         "started": iso_from_ms(now_ms()),
     }
     write_json_atomic(os.path.join(rd, "run.json"), run)
+    derived = [st["id"] for st in info["steps"] if (st.get("writes_from") or "").startswith(("blast", "targets"))]
+    if derived and not run["sequential"]:
+        log_automation(root, {"status": "ok", "run_id": run_id,
+                              "reason": "writes derived for %s" % ", ".join(derived)})
     with RunLock(rd):
         open(os.path.join(rd, "events.jsonl"), "a").close()
         emit(rd, run, "run.received", payload={"workflow_id": args.workflow, "workflow_sha": sha,
                                                "request": run["request"], "steps": plan_ids(run)})
     return {"ok": True, "run_id": run_id, "trace_id": run["trace_id"], "dir": rd,
-            "workflow_sha": sha, "steps": plan_ids(run)}
+            "workflow_sha": sha, "steps": plan_ids(run), "sequential": run["sequential"],
+            "writes": {st["id"]: {"files": st["writes"], "from": st.get("writes_from")}
+                       for st in info["steps"] if st.get("writes")}}
 
 
 def cmd_step_start(args):
@@ -592,10 +724,12 @@ def cmd_step_start(args):
                                             args.skill or (planned or {}).get("skill")])
         span = "s-" + secrets.token_hex(6)
         attempts = (prior.get("attempts", 0) if prior else 0) + 1
+        writes = csv(args.writes) or (planned["writes"] if planned else [])
+        waited_for = _waited_behind(run, checkpoint, args.step, needs, writes)
         checkpoint[args.step] = {
             "status": "running", "key": key, "attempts": attempts, "span_id": span,
             "started": iso_from_ms(now_ms()), "started_ms": now_ms(), "needs": needs,
-            "writes": csv(args.writes) or (planned["writes"] if planned else []),
+            "writes": writes, "waited_for": waited_for,
             "agent": args.agent, "model": args.model, "skill": args.skill, "context": ctx_stats,
         }
         save_checkpoint(rd, checkpoint)
@@ -755,7 +889,8 @@ def cmd_step_end(args):
         rel = os.path.join("steps", args.step, "output.json")
         write_json_atomic(os.path.join(rd, rel), {
             "step_id": args.step, "status": args.status, "attempt": entry["attempts"],
-            "output": output, "output_sha": out_sha, "error": error, "finished": iso_from_ms(finished_ms)})
+            "output": output, "output_sha": out_sha, "error": error, "finished": iso_from_ms(finished_ms),
+            "finished_ms": finished_ms})
         given = args.tokens_in is not None or args.tokens_out is not None
         tokens = {"input": args.tokens_in or 0,
                   "output": args.tokens_out if args.tokens_out is not None else
@@ -771,7 +906,9 @@ def cmd_step_end(args):
                     "skill": entry.get("skill")},
              span_id=entry["span_id"], payload={"status": args.status, "attempt": entry["attempts"],
                                                 "output_sha": out_sha, "error": error,
-                                                "context": entry.get("context")},
+                                                "context": entry.get("context"),
+                                                "writes": entry.get("writes") or [],
+                                                "waited_for": entry.get("waited_for") or []},
              tokens={"input": tokens["input"], "output": tokens["output"], "cache_read": 0,
                      "estimated": not given},
              cost_usd=cost, duration_ms=duration)
@@ -808,9 +945,10 @@ def cmd_status(args):
     run, checkpoint = load_run(rd), load_checkpoint(rd)
     counts, steps, tokens, cost = summarize(run, checkpoint)
     pending = [s for s in steps if steps[s]["status"] == "pending"]
+    ready, waiting = schedule(run, checkpoint, pending)
     return {"ok": True, "run_id": run["run_id"], "workflow_id": run["workflow_id"], "status": run["status"],
             "derived": derive_status(counts["success"], sum(counts.values())), "counts": counts,
-            "steps": steps, "ready": ready_steps(run, checkpoint, pending), "tokens": tokens,
+            "steps": steps, "ready": ready, "waiting": waiting, "tokens": tokens,
             "cost_usd": cost, "budget_usd": run["budgets"]["max_cost_usd"],
             "budget_exceeded": over_budget(run, cost), "started": run["started"],
             "finished": run.get("finished")}

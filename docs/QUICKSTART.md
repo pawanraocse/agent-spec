@@ -32,6 +32,12 @@ chmod +x install.sh check-install.sh uninstall.sh
 `./install.sh` copies skills to `~/.cursor/skills/` (global) and
 applies the harness to this package repo. Restart Cursor or start a **new chat**.
 
+The dashboard bundle is not in git. `install.sh` builds it with npm when Node is installed (about
+10 s once dependencies are in) and otherwise downloads the release's `dashboard-dist.tar.gz`,
+checking its sha256. Without either, hooks, skills and the CLIs still work; only the dashboard
+waits. `AGENT_SPEC_UI=build|download|skip` forces one path, and
+`python3 bin/agent-spec-ui-dist.py check` says whether the bundle matches this checkout.
+
 Harness on an app workspace (rules / hooks / `.agent-spec/`):
 
 ```bash

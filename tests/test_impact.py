@@ -83,7 +83,7 @@ class ImpactTest(unittest.TestCase):
         out = impact.for_request(self.root, sqlite3.connect(":memory:"), {"trace_id": "t", "session_id": "c"}, self.spans())
         self.assertEqual(out["median_file_bytes"], 3000)
         # graph: 3000 - 400; ranged: 5000 - 1000; subagent: 3000 kept in the child context
-        self.assertEqual(out["tokens"]["avoided_by"], {"graph": 650, "ranged_reads": 1000, "subagents": 750})
+        self.assertEqual(out["tokens"]["avoided_by"], {"graph": 650, "ranged_reads": 1000, "subagents": 750, "writes": 0})
         # main context: graph 400 + grep 200 + ranged 1000 + whole 1000
         self.assertEqual(out["tokens"]["context_in"], 650)
         self.assertEqual(out["tokens"]["plain_cursor"], 650 + 650 + 1000 + 750)

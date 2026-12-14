@@ -36,8 +36,9 @@ export function Proposals() {
   if (!d) return q.isError ? <p className="p-6 text-xs text-danger">Could not load proposals.</p> : <PageSkeleton label="Loading proposals" />;
   return (
     <div className="space-y-5 p-6">
-      <div className="grid gap-3 sm:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-5">
         <Stat label="Facts proposed" value={d.counts.fact ?? 0} p="measured" hint={<code>agent-spec-memory.py propose</code>} />
+        <Stat label="Retirements" value={d.counts.retire ?? 0} p="measured" hint={<span data-figure-exempt>from memory consolidation</span>} />
         <Stat label="Learned rules" value={d.counts.rule ?? 0} p="measured" hint={<span data-figure-exempt>from memory consolidation</span>} />
         <Stat label="Workflow skills" value={d.counts.skill ?? 0} p="measured" hint={<code>/agent-spec-learn propose</code>} />
         <Stat label="Experiences to judge" value={d.counts.experience ?? 0} p="measured" hint={<span data-figure-exempt>reused 3+ times</span>} />

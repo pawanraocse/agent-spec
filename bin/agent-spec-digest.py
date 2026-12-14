@@ -93,8 +93,25 @@ def _bullets(body, heading, limit):
     return out[:limit]
 
 
+CLAUSE_ENDS = (". ", "; ", ": ", " — ")
+
+
 def _clip_text(text, cap):
-    return text if len(text) <= cap else text[:cap - 1].rstrip() + "…"
+    """`text` within `cap` chars, cut at the last sentence or clause end (H-066), else at a word end.
+
+    A clause end in the first half of the cap is too early to keep, so the word end wins there.
+    The same rule cuts fact rule lines in agent-spec-memory.py (`rule_line`); both scripts are
+    installed standalone, so neither imports the other.
+    """
+    if len(text) <= cap:
+        return text
+    cut = text[:cap - 1]
+    end = max(cut.rfind(sep) + (1 if sep[0] in ".;:" else 0) for sep in CLAUSE_ENDS)
+    if end >= cap // 2:
+        cut = cut[:end]
+    elif text[cap - 1] != " " and " " in cut:
+        cut = cut[:cut.rfind(" ")]
+    return cut.rstrip(" ,;:—-") + "…"
 
 
 def resume_lines():

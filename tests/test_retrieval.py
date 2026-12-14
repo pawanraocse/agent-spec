@@ -353,13 +353,15 @@ class HybridTest(Project):
         self.index()
         conn = self.conn()
         with mock.patch.object(retrieval.llm, "complete",
-                               return_value={"text": "See [1] and [99].", "model": "ollama:fake", "fallback_from": None}):
+                               return_value={"text": "See [1] and [99]: `buildFromEvents` in `src/traces.py`, "
+                                             "not `buildFromHooks`.", "model": "ollama:fake", "fallback_from": None}):
             out = retrieval.ask(conn, self.project, "where are traces built", {}, 5)
         self.assertEqual(out["answer"]["cited"], [1])
         self.assertEqual(out["answer"]["invalid_cites"], [99])
+        self.assertEqual(out["answer"]["phantoms"], ["buildFromHooks"], "H-063: the invented name, only")
         with open(os.path.join(self.project, ".agent-spec", "metrics", "asks.jsonl")) as fh:
             row = json.loads(fh.readlines()[-1])
-        self.assertEqual((row["cited"], row["invalid"]), (1, 1))
+        self.assertEqual((row["cited"], row["invalid"], row["phantoms"]), (1, 1, 1))
         self.assertNotIn("where are traces built", json.dumps(row), "the log keeps counts, never the question")
 
     def test_ask_appends_graphify_files_and_sends_the_map(self):

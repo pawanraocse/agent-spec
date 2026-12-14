@@ -17,7 +17,6 @@ __pycache__/
 # Dependencies / build (if any appear)
 node_modules/
 dist/
-!bin/aspec_platform/ui/dist/
 build/
 target/
 

@@ -334,6 +334,7 @@ def _id_words(text):
 # Tuned on this repo's commit history (subject as task, changed files as gold): hit@4
 # went from 20% (path substrings) to 56%, recall@12 from 27% to 53%.
 W_BASE, W_SYM, W_DIR, TEST_FACTOR = 4, 2, 1, 0.6
+SYM_DAMP_PCT, SYM_DAMP_EXP = 0.98, 0.5  # damp symbol hits in files above this symbol-count percentile
 
 
 def _is_test(fid):
@@ -377,11 +378,14 @@ def _score_files(graph, words):
             prefix_cache[word] = hits
         return prefix_cache[word]
 
-    def credit(fid, word, weight):
+    via_symbol = defaultdict(set)  # terms whose best credit in a file came from a symbol
+
+    def credit(fid, word, weight, symbol=False):
         for t, penalty in matches(word).items():
             w = max(1, weight - penalty)
             if per_file[fid].get(t, 0) < w:
                 per_file[fid][t] = w
+                (via_symbol[fid].add if symbol else via_symbol[fid].discard)(t)
 
     for n in graph.get("nodes", []):
         fid = n["id"]
@@ -390,16 +394,29 @@ def _score_files(graph, words):
             credit(fid, w, W_BASE)
         for w in _id_words(os.path.dirname(fid)):
             credit(fid, w, W_DIR)
+    sym_count = Counter()
     for s in graph.get("symbols", []):
         name = s["id"].split("::", 1)[-1]
+        sym_count[s["file"]] += 1
         for w in _id_words(name):
-            credit(s["file"], w, W_SYM)
+            credit(s["file"], w, W_SYM, symbol=True)
     # Inverse document frequency: a term found in half the repo ('file', 'session') says
     # little; one found in two files says almost everything.
     total = max(1, len(graph.get("nodes", [])))
     df = Counter(t for hits in per_file.values() for t in hits)
     idf = {t: math.log(1 + total / df[t]) for t in df}
-    return Counter({fid: round(sum(w * idf[t] for t, w in hits.items()), 3)
+    # A file with hundreds of symbols names almost every word, so its symbol hits say little:
+    # damp them by its symbol count against the typical file's. Without this one 3,000-line
+    # module led the list for unrelated tasks ('dashboard today page').
+    counts = sorted(sym_count.values())
+    typical = counts[min(len(counts) - 1, int(len(counts) * SYM_DAMP_PCT))] if counts else 1
+
+    def damp(fid):
+        n = sym_count.get(fid, 0)
+        return 1.0 if n <= typical else (typical / n) ** SYM_DAMP_EXP
+
+    return Counter({fid: round(sum(w * idf[t] * (damp(fid) if t in via_symbol[fid] else 1.0)
+                                   for t, w in hits.items()), 3)
                     for fid, hits in per_file.items() if hits})
 
 

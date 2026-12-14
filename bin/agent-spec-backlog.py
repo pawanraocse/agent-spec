@@ -23,7 +23,8 @@ STATUSES = {"[ ]": "[ ]", "[~]": "[~]", "[x]": "[x]", "[-]": "[-]",
             " ": "[ ]", "~": "[~]", "x": "[x]", "-": "[-]",
             "open": "[ ]", "wip": "[~]", "done": "[x]", "deferred": "[-]"}
 ROW = re.compile(r"^\| `\[([ ~x-])\]` \| (.+) \|\s*$")
-SLICE = re.compile(r"^## Slice (\S+)")
+# Legacy plans head sections "## Slice 5"; the live plan heads them "## M7 — ...".
+SLICE = re.compile(r"^## (?:Slice (\S+)|(M\d+)\b)")
 GUIDE_ROW = re.compile(r"^\| (P\d+\.\d+) \| (\S+)[^|]*\| ([^|]*) \|")
 
 
@@ -69,7 +70,7 @@ def parse(plan, guide):
         for n, line in enumerate(fh, 1):
             s = SLICE.match(line)
             if s:
-                slice_ = s.group(1)
+                slice_ = s.group(1) or s.group(2)
                 continue
             m = ROW.match(line)
             if not m:

@@ -584,7 +584,10 @@ export const V2_ROUTES: Record<string, unknown> = {
     "tokens_input": 9000,
     "tokens_output": 4900,
     "tokens_cache_read": 0,
-    "bytes_in": 12
+    "bytes_in": 12,
+    "writes": ["src/y.py"],
+    "writes_from": "blast radius of src/y.py",
+    "waited_for": [{"step": "Read", "shared": ["src/y.py"]}]
    }
   ],
   "subagents": [
@@ -611,10 +614,18 @@ export const V2_ROUTES: Record<string, unknown> = {
     "ordinal": 2,
     "status": "failed",
     "duration_ms": 2500,
-    "tokens": 13900
+    "tokens": 13900,
+    "model": "fast",
+    "cost_usd": 0.0042
    }
   ],
+  "critical_path": {"steps": ["Read", "agent-spec-search"], "duration_ms": 2700},
   "context": {"steps": 1, "pruned": 1, "passthrough_bytes": 4800, "context_bytes": 120}
+ },
+ "/api/coach/phantoms": {
+  "days": 14, "replies_checked": 9, "provenance": "measured",
+  "chats": [{"session_id": "conv-1", "name": "fix login", "phantoms": 2,
+             "names": [{"name": "session_cache.py", "count": 2}], "requests": ["req-1"]}]
  },
  "/api/runs/req-1/events": {
   "events": []

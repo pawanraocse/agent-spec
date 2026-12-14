@@ -92,20 +92,36 @@ function CopyCompact({ label = "Copy " + COMPACT }: { label?: string }) {
 /** Per-request billed input as bars; the current request is highlighted. */
 function BilledBars({ points, generations, current }: { points: number[]; generations?: string[]; current?: string }) {
   const max = Math.max(...points, 1);
-  const w = 100 / points.length;
+  const slot = 100 / points.length;
+  const barW = Math.min(slot * 0.7, 16);
   return (
-    <svg viewBox="0 0 100 32" preserveAspectRatio="none" className="h-12 w-full" role="img" aria-label="Input tokens billed per request">
-      {points.map((v, i) => {
-        const h = Math.max(1.5, (v / max) * 30);
-        const on = current && generations?.[i] === current;
-        return (
-          <rect key={i} x={i * w + w * 0.15} width={w * 0.7} y={32 - h} height={h} rx={0.6}
-            fill={on ? "hsl(var(--primary))" : "hsl(var(--muted-foreground))"} opacity={on ? 1 : 0.45}>
-            <title>{`Request ${i + 1}: ${v.toLocaleString("en-US")} input tokens billed`}</title>
-          </rect>
-        );
-      })}
-    </svg>
+    <div className="space-y-1.5">
+      <svg viewBox="0 0 100 32" preserveAspectRatio="none" className="h-12 w-full rounded bg-muted/30" role="img" aria-label="Input tokens billed per request">
+        {points.map((v, i) => {
+          const h = Math.max(2, (v / max) * 28);
+          const on = current && generations?.[i] === current;
+          const x = i * slot + (slot - barW) / 2;
+          return (
+            <rect key={i} x={x} width={barW} y={32 - h} height={h} rx={0.8}
+              fill={on ? "hsl(var(--primary))" : "hsl(var(--muted-foreground))"} opacity={on ? 1 : 0.55}>
+              <title>{`Request ${i + 1}: ${v.toLocaleString("en-US")} input tokens billed`}</title>
+            </rect>
+          );
+        })}
+      </svg>
+      {points.length <= 6 ? (
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-muted-foreground">
+          {points.map((v, i) => {
+            const on = current && generations?.[i] === current;
+            return (
+              <span key={i} className={on ? "font-medium text-primary" : undefined}>
+                <span data-figure-exempt>Req {i + 1}</span>: <Num p="measured">{fmtTokens(v)}</Num> in
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
   );
 }
 

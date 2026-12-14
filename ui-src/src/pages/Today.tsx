@@ -229,6 +229,7 @@ function ProofBand({ p }: { p: Proof }) {
         lines={[
           t.resend_avoided ? <><Num p="estimated">{fmtTokens(t.resend_avoided)}</Num> not re-sent on later model calls</> : "Re-sends appear once a chat makes several calls",
           t.graph ? <><Num p="estimated">{fmtTokens(t.graph)}</Num> of them from graph answers instead of file reads</> : null,
+          t.kept_out && t.graph && t.kept_out > t.graph ? <>+ <Num p="estimated">{fmtTokens(t.kept_out - t.graph)}</Num> from subagent sweeps & ranged reads</> : null,
         ].filter(Boolean)} />
       <Claim icon={CheckCircle2} tone="success" title="Grounded answers" prov="measured" to="/ask" cta={g.answers ? "Ask another question" : "Ask the first question"}
         big={g.answers ? <><Num p="measured">{g.resolved}</Num><span className="text-lg text-muted-foreground">/<Num p="measured">{g.answers}</Num></span></> : "—"}
@@ -242,7 +243,7 @@ function ProofBand({ p }: { p: Proof }) {
         big={<Num p="measured">{pr.chats}</Num>} unit="chats started with the project digest"
         lines={[
           pr.digest_tokens != null ? <>~<Num p="estimated">{pr.digest_tokens}</Num> tokens each: stack, graph, open work{pr.facts_per_chat != null ? <> and <Num p="measured">{pr.facts_per_chat}</Num> facts</> : null}</> : null,
-          <><Num p="measured">{pr.facts}</Num> remembered facts · <Num p="measured">{pr.facts_injected}</Num> injections</>,
+          <><Num p="measured">{pr.facts}</Num> remembered facts · <Num p="measured">{pr.facts_injected}</Num> hit-tracked injections</>,
           pr.graph_answers ? <><Num p="measured">{pr.graph_answers}</Num> Ask answer{pr.graph_answers === 1 ? "" : "s"} given the import-graph map</> : null,
         ].filter(Boolean)} />
     </section>
@@ -423,7 +424,7 @@ function LearnedWeek({ l }: { l: Learned }) {
   return (
     <Card>
       <CardHeader title={<span className="flex items-center gap-2"><Sparkles size={14} className="text-primary" />Learned this week</span>}
-        subtitle={`Memory changes in the last ${l.days} days`} right={<Link to="/memory" className="whitespace-nowrap text-xs text-primary hover:underline">Memory →</Link>} />
+        subtitle={`Memory changes in the last ${l.days} days`} right={<Link to="/project/memory" className="whitespace-nowrap text-xs text-primary hover:underline">Memory →</Link>} />
       <div className="space-y-2 p-4 text-xs">
         {total === 0 ? <p className="text-muted-foreground">Nothing new this week. Facts arrive from /agent-spec-remember and the background consolidation.</p> : rows.map(([key, label, items, t]) => items.length ? (
           <div key={key}>

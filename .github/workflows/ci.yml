@@ -63,6 +63,8 @@ jobs:
   install:
     name: Install matrix (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      AGENT_SPEC_UI: skip  # H-084: install mechanics only; the ui job builds, tests/test_ui_dist.py downloads
     strategy:
       fail-fast: false
       matrix:
@@ -89,6 +91,8 @@ jobs:
     # developer machine is still owed; this job catches path and shell regressions first.
     name: Install matrix (windows-latest, Git Bash)
     runs-on: windows-latest
+    env:
+      AGENT_SPEC_UI: skip  # H-084: install mechanics only; the ui job builds, tests/test_ui_dist.py downloads
     defaults:
       run:
         shell: bash

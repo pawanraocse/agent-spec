@@ -46,6 +46,34 @@ def cases(graph, commits):
     return out
 
 
+# Hand-picked guards for this repository: (task, file, must be in the top 3?). The history
+# cases above measure recall; these pin known failures, such as one symbol-heavy module
+# leading unrelated tasks. A guard whose file left the graph is skipped.
+GUARDS = [
+    ("dashboard today page", "bin/agent-spec-memory.py", False),
+    ("multi repo ask search", "bin/agent-spec-memory.py", False),
+    ("multi repo ask search", "bin/aspec_platform/retrieval.py", True),
+    ("memory reinforce decay", "bin/agent-spec-memory.py", True),
+]
+
+
+def guards(cli, graph, fan_in):
+    ids = {n["id"] for n in graph["nodes"]}
+    passed = failed = 0
+    failures = []
+    for task, fid, wanted in GUARDS:
+        if fid not in ids:
+            continue
+        words = [w for w in dict.fromkeys(cli._id_words(task)) if w not in cli._STOP]
+        top = cli._rank(cli._score_files(graph, words), fan_in, task)[:3]
+        if (fid in top) == wanted:
+            passed += 1
+        else:
+            failed += 1
+            failures.append("%s: %s %s the top 3" % (task, fid, "missing from" if wanted else "in"))
+    return passed, failed, failures
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--cli", default=os.path.join(ROOT, "bin", "graphify-cli.py"))
@@ -79,13 +107,18 @@ def main(argv=None):
             recall += found / len(gold)
         result["hit@%d" % k] = round(hit / len(rows), 4)
         result["recall@%d" % k] = round(recall / len(rows), 4)
+    passed, failed, failures = guards(cli, graph, fan_in)
+    result["guards_passed"], result["guards_failed"] = passed, failed
     if args.json:
         print(json.dumps(result))
     else:
         print("%d cases  hit@4=%.0f%%  recall@4=%.0f%%  hit@12=%.0f%%  recall@12=%.0f%%" % (
             result["cases"], result["hit@4"] * 100, result["recall@4"] * 100,
             result["hit@12"] * 100, result["recall@12"] * 100))
-    return 0
+        print("guards %d/%d" % (passed, passed + failed))
+        for line in failures:
+            print("  guard failed: " + line)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

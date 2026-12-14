@@ -21,6 +21,8 @@ import re
 from . import common, ollama, retrieval
 
 GOLDEN = os.path.join("eval", "rag-golden.jsonl")
+GOLDEN_REPOS = os.path.join("eval", "rag-golden-repos.jsonl")  # H-079: `expect` is "<repo id>:<path>"
+REPOS_META_KEY = "rag:eval:repos"
 META_KEY = "rag:eval"
 HISTORY_KEY = "rag:eval:history"
 HISTORY_MAX = 20
@@ -103,10 +105,10 @@ def build_golden(conn, project: str, n: int = 30, model: str | None = None) -> d
     return {"path": path, "cases": len(rows), "model": model}
 
 
-def load_golden(project: str) -> list:
+def load_golden(project: str, path: str | None = None) -> list:
     out = []
     try:
-        with open(golden_path(project), encoding="utf-8") as fh:
+        with open(path or golden_path(project), encoding="utf-8") as fh:
             for line in fh:
                 try:
                     row = json.loads(line)
@@ -192,6 +194,45 @@ def run(conn, project: str, k: int = 5, label: str | None = None) -> dict:
     conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
                  (HISTORY_KEY, json.dumps(hist[-HISTORY_MAX:])))
     return result
+
+
+def run_repos(conn, project: str, repos: list, golden: str | None = None, k: int = 5) -> dict:
+    """H-079: retrieval accuracy across the mesh. Each case's answer lives in one repo; the query
+    runs over every selected repo's own index (`search_repos`), and hit@1, hit@k and MRR are
+    reported per answering repo and overall. Stored in the hub's meta under `rag:eval:repos`."""
+    path = golden or os.path.join(common.agent_spec_dir(project), GOLDEN_REPOS)
+    cases = [c for c in load_golden(project, path) if ":" in str(c.get("expect"))]
+    if not cases:
+        return {"ok": False, "error": "no cross-repo golden set at %s (rows: q, expect=<repo>:<path>)" % path}
+    conns, warnings, opened = retrieval.open_repos(repos, conn)
+    try:
+        per, ranks, examples = {}, [], []
+        for c in cases:
+            res = retrieval.search_repos(conns, c["q"], {}, max(k * 4, 20))
+            hits = [{"source": "%s:%s" % (h.get("repo"), h.get("source"))} for h in res["hits"]]
+            r = _rank(hits, c["expect"])
+            per.setdefault(c["expect"].split(":", 1)[0], []).append(r)
+            ranks.append(r)
+            if r != 1 and len(examples) < 6:
+                examples.append({"q": c["q"], "expect": c["expect"], "rank": r,
+                                 "top": hits[0]["source"] if hits else None})
+    finally:
+        for c in opened:
+            c.close()
+    result = {"ok": True, "ts": common.utc_now(), "k": k, "cases": len(cases), "golden": path,
+              "repos": {rid: dict(_score(rs, k), cases=len(rs)) for rid, rs in sorted(per.items())},
+              "all": _score(ranks, k), "searched": sorted(conns), "warnings": warnings, "misses": examples,
+              "provenance": "measured"}
+    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (REPOS_META_KEY, json.dumps(result)))
+    return result
+
+
+def latest_repos(conn) -> dict | None:
+    try:
+        row = conn.execute("SELECT value FROM meta WHERE key = ?", (REPOS_META_KEY,)).fetchone()
+    except Exception:  # noqa: BLE001
+        return None
+    return json.loads(row[0]) if row else None
 
 
 def history(conn) -> list:

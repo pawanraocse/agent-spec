@@ -184,6 +184,8 @@ def _filters(args) -> dict:
 def _print_hits(hits) -> None:
     for i, h in enumerate(hits, 1):
         where = h["ref"] if h["kind"] not in ("request", "review") else "%s %s" % (h["kind"], h["ref"])
+        if h.get("repo"):
+            where = "%s:%s" % (h["repo"], where)
         print("[%d] %-7s %s  (%s)" % (i, h["kind"], where, "+".join(h.get("matched_by") or [])))
         print("    %s" % h["title"][:120])
         snip = (h.get("snippet") or "").replace("\n", " ")
@@ -197,7 +199,10 @@ def cmd_search(args) -> int:
     project = common.find_project(args.project)
     conn = _index_conn(project, not args.no_refresh)
     try:
-        result = retrieval.search(conn, " ".join(args.query), _filters(args), args.limit)
+        if args.repos:
+            result = _across_repos(project, conn, args, ask=False)
+        else:
+            result = retrieval.search(conn, " ".join(args.query), _filters(args), args.limit)
     finally:
         conn.close()
     if args.json:
@@ -239,6 +244,25 @@ def cmd_rag_eval(args) -> int:
     from aspec_platform import rag_eval
     project = common.find_project(args.project)
     conn = _index_conn(project, not args.no_refresh)
+    if args.repos:  # H-079: the cross-repo golden set over the mesh
+        from aspec_platform import retrieval
+        try:
+            with conn:
+                result = rag_eval.run_repos(conn, project, retrieval.select_repos(project, args.repos),
+                                            args.golden, args.k)
+        except ValueError as exc:
+            raise SystemExit("error: %s" % exc)
+        finally:
+            conn.close()
+        if args.json or not result.get("ok"):
+            print(json.dumps(result, indent=1))
+            return 0 if result.get("ok") else 1
+        print("# %d cross-repo cases, k=%d, searched %s" % (result["cases"], result["k"], ", ".join(result["searched"])))
+        for rid, sc in list(result["repos"].items()) + [("all", result["all"])]:
+            print("%-14s hit@1=%.0f%%  hit@%d=%.0f%%  MRR=%.3f" % (rid, sc["hit1"] * 100, result["k"], sc["hitk"] * 100, sc["mrr"]))
+        for w in result["warnings"]:
+            print("warning: %s" % w)
+        return 0
     try:
         if args.build or not rag_eval.load_golden(project):
             built = rag_eval.build_golden(conn, project, n=args.n, model=args.model)
@@ -256,15 +280,41 @@ def cmd_rag_eval(args) -> int:
     return 0
 
 
+def _across_repos(project, conn, args, ask, sources=0) -> dict:
+    """--repos all|<id>,<id>: the query over each mesh repo's own index (the hub's is `conn`)."""
+    from aspec_platform import retrieval
+    try:
+        repos = retrieval.select_repos(project, args.repos)
+    except ValueError as exc:
+        raise SystemExit("error: %s" % exc)
+    conns, warnings, opened = retrieval.open_repos(repos, conn)
+    try:
+        q = " ".join(args.query)
+        if ask:
+            result = retrieval.ask_repos(conns, repos, q, _filters(args), args.limit, hub=project)
+        else:
+            result = retrieval.search_repos(conns, q, _filters(args), args.limit)
+        if sources:
+            result["sources"] = retrieval._sources_block(conns, result["hits"], sources)
+    finally:
+        for c in opened:
+            c.close()
+    result["warnings"] = warnings + result["warnings"]
+    return result
+
+
 def cmd_ask(args) -> int:
     """PI-004: retrieval + citations; cursor-agent, else the local Ollama, writes the answer (llm.py)."""
     from aspec_platform import retrieval
     project = common.find_project(args.project)
     conn = _index_conn(project, not args.no_refresh)
     try:
-        result = retrieval.ask(conn, project, " ".join(args.query), _filters(args), args.limit)
-        if args.sources:
-            result["sources"] = retrieval._sources_block(conn, result["hits"], args.sources)
+        if args.repos:
+            result = _across_repos(project, conn, args, ask=True, sources=args.sources)
+        else:
+            result = retrieval.ask(conn, project, " ".join(args.query), _filters(args), args.limit)
+            if args.sources:
+                result["sources"] = retrieval._sources_block(conn, result["hits"], args.sources)
     finally:
         conn.close()
     if args.json:
@@ -436,6 +486,7 @@ def main(argv=None) -> int:
         p.add_argument("--session", help="one conversation_id")
         p.add_argument("--limit", type=int, default=8)
         p.add_argument("--no-refresh", action="store_true", help="skip the incremental index pass")
+        p.add_argument("--repos", help="search the hub's mesh too: all, or a comma list of repo ids (hub = this repo)")
         p.add_argument("--json", action="store_true")
         if name == "ask":
             p.add_argument("--sources", type=int, default=0, metavar="CHARS",
@@ -451,6 +502,8 @@ def main(argv=None) -> int:
     p.add_argument("--k", type=int, default=5)
     p.add_argument("--model", help="Ollama model that writes the questions")
     p.add_argument("--label", help="name this run in the dashboard's accuracy history")
+    p.add_argument("--repos", help="all | <id>,<id>: score the cross-repo golden set over the mesh (H-079)")
+    p.add_argument("--golden", help="cross-repo golden JSONL (default .agent-spec/eval/rag-golden-repos.jsonl)")
     p.add_argument("--no-refresh", action="store_true")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_rag_eval)
