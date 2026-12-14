@@ -211,7 +211,7 @@ Waves run in order: hallucination quick wins (1.25d), then orchestration, the ha
 
 | Status | ID | Item | Acceptance | Est |
 |--------|----|------|------------|-----|
-| `[~]` | H-065 | **Phantom names in agent replies** | Each Cursor reply is checked detached by `bin/agent-spec-phantoms.py` (14.5 ms in process here; the hook never waits), rows in `metrics/phantoms.jsonl` join the reply span, Coach lists phantom names per chat over 14 days with request links. Done 2026-12-13 · [evidence](docs/evidence/H-065.md). Owed: the transcript fallback for a client that sends no reply text. | 1d |
+| `[x]` | H-065 | **Phantom names in agent replies** | Each Cursor reply is checked detached by `bin/agent-spec-phantoms.py` (14.5 ms in process here; the hook never waits), rows in `metrics/phantoms.jsonl` join the reply span, Coach lists phantom names per chat over 14 days with request links. Done 2026-12-13 · [evidence](docs/evidence/H-065.md). Owed: the transcript fallback for a client that sends no reply text. | 1d |
 | `[x]` | H-067 | **Skill bodies under 3 KB** | Done 2026-12-13 · [evidence](docs/evidence/H-067.md). The nine 46,222 → 32,201 B; all skills 118,460 → 104,439 B; `lint-refs` warns past 4,096 B; sixteen skills between 3,072 and 4,096 B listed in the evidence for a later pass. | 1.5d |
 
 **Wave 4 — learning during the session.**

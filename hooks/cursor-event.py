@@ -293,6 +293,43 @@ def _record(metrics: str, event: str, data: dict, redact) -> None:
         fh.write("\n")
 
 
+def _transcript_reply(path) -> str:
+    """H-065 fallback: last assistant text from transcript_path when afterAgentResponse omits text."""
+    if not isinstance(path, str) or not path or not os.path.isfile(path):
+        return ""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - 65536))
+            raw = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    lines = raw.splitlines()
+    if size > 65536 and lines:
+        lines = lines[1:]  # first line may be a partial UTF-8/JSON line after seek
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        msg = entry.get("message") if isinstance(entry.get("message"), dict) else {}
+        if entry.get("role") != "assistant" and msg.get("role") != "assistant":
+            continue
+        content = msg.get("content") if "content" in msg else entry.get("content")
+        if isinstance(content, str) and content.strip():
+            return content
+        if isinstance(content, list):
+            parts = [b.get("text", "") for b in content
+                     if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
+            joined = "\n".join(p for p in parts if p)
+            if joined.strip():
+                return joined
+    return ""
+
+
 def check_reply(root: str, row: dict, text) -> bool:
     """H-065: start the phantom-name check on the full reply, detached; the hook never waits.
 
@@ -464,7 +501,7 @@ def main() -> int:
             # opening it is the whole cost on the per-tool-call path.
             open(os.path.join(root, ".agent-spec", ".graph-dirty"), "a").close()
         if row["event"] == "afterAgentResponse" and isinstance(data, dict):
-            check_reply(root, row, data.get("text"))
+            check_reply(root, row, data.get("text") or _transcript_reply(data.get("transcript_path")))
         context = first_touch(root, row, data) if row["event"] == "postToolUse" else None
         if context:
             sys.stdout.write(json.dumps({"additional_context": context}))

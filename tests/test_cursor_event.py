@@ -163,6 +163,34 @@ class CursorEventTest(unittest.TestCase):
         self.run_hook(payload)
         self.assertFalse(os.path.exists(os.path.join(self.root, ".agent-spec", "metrics", "phantoms.jsonl")))
 
+    def test_reply_check_falls_back_to_transcript_when_text_missing(self):
+        """H-065: clients that omit afterAgentResponse.text fall back to the last assistant reply."""
+        import shutil
+        import time
+        bin_dir = os.path.join(self.root, ".agent-spec", "bin")
+        os.makedirs(bin_dir)
+        shutil.copy(os.path.join(REPO, "bin", "agent-spec-phantoms.py"), bin_dir)
+        with open(os.path.join(self.root, "auth.py"), "w") as fh:
+            fh.write("def login():\n    pass\n")
+        transcript = os.path.join(self.root, "chat.jsonl")
+        with open(transcript, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"role": "user", "message": {"content": [{"type": "text", "text": "hi"}]}}) + "\n")
+            fh.write(json.dumps({"role": "assistant", "message": {"content": [
+                {"type": "text", "text": "Checked `auth.py`; `ghost_helper.py` is missing."}
+            ]}}) + "\n")
+        payload = fixture("afterAgentResponse", self.root)
+        payload.pop("text", None)
+        payload["transcript_path"] = transcript
+        rows = self.run_hook(payload)
+        out = os.path.join(self.root, ".agent-spec", "metrics", "phantoms.jsonl")
+        deadline = time.monotonic() + 10
+        while not os.path.isfile(out) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        with open(out, encoding="utf-8") as fh:
+            got = json.loads(fh.readlines()[-1])
+        self.assertEqual(got["event_id"], rows[0]["id"])
+        self.assertEqual((got["names"], got["phantoms"]), (2, ["ghost_helper.py"]))
+
     def test_pre_compact(self):
         row = self.one("preCompact")
         self.assertEqual((row["trigger"], row["context_tokens"], row["context_usage_percent"]), ("auto", 120000, 85))

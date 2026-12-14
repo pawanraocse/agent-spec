@@ -311,6 +311,8 @@ def test_this_repos_open_and_remembered_lines_never_end_mid_word():
     facts_dir = os.path.join(spec_dir, "memory", "facts")
     if not (os.path.isfile(snap) and os.path.isdir(facts_dir)):
         return
+    if not any(n.endswith(".md") for n in os.listdir(facts_dir)):
+        return
     digest_mod = _load(os.path.join(BIN, "agent-spec-digest.py"), "digest_repo")
     sys.path.insert(0, BIN)  # H-083: the memory code is the aspec_memory package beside the script
     from aspec_memory.common import parse_fact

@@ -62,6 +62,9 @@ class ApiTest(ApiCase):
         self.assertNotIn(b"Traceback", body)
 
     def test_index_served_with_token_and_has_no_external_urls(self):
+        dist = os.path.join(REPO_DIR, "bin", "aspec_platform", "ui", "dist", "index.html")
+        if not os.path.isfile(dist):
+            self.skipTest("ui dist not built; run: (cd ui-src && npm run build)")
         status, headers, body = self.request("/?token=%s" % self.token, token=False)
         self.assertEqual(status, 200)
         self.assertIn("text/html", headers["content-type"])
@@ -175,6 +178,10 @@ class ApiTest(ApiCase):
         import http.client
         import json
         import threading
+
+        dist = os.path.join(REPO_DIR, "bin", "aspec_platform", "ui", "dist", "index.html")
+        if not os.path.isfile(dist):
+            self.skipTest("ui dist not built; run: (cd ui-src && npm run build)")
 
         httpd, tok = self.serve.make_server(self.project, "127.0.0.1", 0, require_token=False)
         self.assertIsNone(tok)

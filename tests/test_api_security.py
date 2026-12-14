@@ -9,7 +9,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _api_support import ApiCase  # noqa: E402
+from _api_support import REPO_DIR, ApiCase  # noqa: E402
 from aspec_platform import serve  # noqa: E402
 
 
@@ -49,6 +49,9 @@ class SecurityTest(ApiCase):
                 self.serve.make_server(self.project, host, 0)
 
     def test_root_with_token_sets_strict_httponly_cookie_and_cookie_authorizes_api(self):
+        dist = os.path.join(REPO_DIR, "bin", "aspec_platform", "ui", "dist", "index.html")
+        if not os.path.isfile(dist):
+            self.skipTest("ui dist not built; run: (cd ui-src && npm run build)")
         status, headers, body = self.request("/?token=%s" % self.token, token=False)
         self.assertEqual(status, 200)
         cookie = headers.get("set-cookie", "")
