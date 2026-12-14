@@ -7,6 +7,10 @@ import sys
 import tempfile
 import unittest
 
+# Child processes run with a redirected HOME, where an asdf python3 shim fails (exit 126).
+# Put the interpreter running this test first on PATH so `python3` is the real binary.
+os.environ["PATH"] = os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", "")
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(REPO, "bin", "agent-spec-cursor-bench.py")
 

@@ -42,6 +42,8 @@ echo "[3] skills install + register idempotent"
 UH="$WORK/home"
 P="$WORK/proj"
 mkdir -p "$UH" "$P"
+# asdf shims resolve their data dir from HOME; keep the real one so later suites' python3 still runs.
+export ASDF_DATA_DIR="${ASDF_DATA_DIR:-$HOME/.asdf}"
 export HOME="$UH"
 mkdir -p "$HOME/.cursor"
 

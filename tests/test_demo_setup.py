@@ -24,6 +24,9 @@ class DemoSetupTest(unittest.TestCase):
         cls.demo = os.path.join(cls.tmp, "demo")
         cls.env = dict(os.environ, HOME=cls.home, AGENT_SPEC_CURSOR_STORE="0")
         cls.env.pop("AGENT_SPEC_DB", None)
+        # The demo calls bare `python3`. An asdf shim cannot resolve a version under the redirected HOME
+        # (exit 126), so put the interpreter running this test first on PATH.
+        cls.env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + cls.env.get("PATH", "")
         proc = subprocess.run(["bash", SETUP, cls.demo], env=cls.env, capture_output=True, text=True, timeout=600)
         cls.out, cls.code, cls.err = proc.stdout, proc.returncode, proc.stderr
         cls.hub = os.path.join(cls.demo, "orders-api")

@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -23,7 +24,10 @@ class MeshDemoTest(unittest.TestCase):
     def test_demo_mesh_has_every_edge_type_and_no_false_edges(self):
         hub = tempfile.mkdtemp()
         try:
-            res = subprocess.run(["bash", os.path.join(DEMO, "build.sh"), hub], capture_output=True, text=True, timeout=180)
+            # build.sh calls bare `python3`; use the interpreter running this test, not an asdf shim.
+            env = dict(os.environ, PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", ""))
+            res = subprocess.run(["bash", os.path.join(DEMO, "build.sh"), hub], capture_output=True, text=True,
+                                 timeout=180, env=env)
             self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
             with open(os.path.join(hub, ".agent-spec", "graph", "mesh-graph.json")) as fh:
                 edges = [e for e in json.load(fh)["edges"] if e.get("cross_repo")]
