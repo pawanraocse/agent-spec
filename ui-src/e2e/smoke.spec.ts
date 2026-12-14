@@ -11,7 +11,6 @@ test("live request, inspector, coach and learning", async ({ page }) => {
   await expect(page.locator(".react-flow__node").first()).toBeVisible();
 
   // inspector from the waterfall: the subagent span shows its task and summary
-  await page.getByRole("tab", { name: "Waterfall" }).click();
   await page.locator("button", { hasText: "agent-spec-search" }).first().click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
@@ -88,4 +87,30 @@ test("context explorer: donut, per-turn breakdown, interactive tree, and turn in
   await page.getByRole("button", { name: "Savings" }).click();
   await page.getByRole("button", { name: "Context Explorer" }).click();
   await expect(page.getByText(/why does the login test fail/).first()).toBeVisible();
+});
+
+// H-076: ledger row -> chat savings tab -> request -> span, and the breadcrumb walks back.
+test("savings ledger drills to a span and the breadcrumbs lead back", async ({ page }) => {
+  await page.goto("/?token=e2e");
+  await page.goto("/impact");
+  const ledger = page.getByRole("button", { name: /^Ranged reads instead of whole files/ });
+  await expect(ledger).toBeVisible({ timeout: 20_000 });
+  await ledger.click();
+  await page.locator('a[href*="/chats/conv-fixture-1?tab=savings"]').first().click();
+  await expect(page).toHaveURL(/\/chats\/conv-fixture-1\?.*tab=savings/);
+  const crumbs = page.getByRole("navigation", { name: "Breadcrumb" });
+  await expect(crumbs.getByRole("link", { name: "Savings ledger" })).toBeVisible();
+
+  await page.getByRole("link", { name: /request #1/ }).click();
+  await expect(page).toHaveURL(/\/requests\/gen-fixture-1/);
+  await expect(crumbs.getByRole("link", { name: "Chat savings" })).toBeVisible();
+  await page.getByRole("tab", { name: /Orchestration/ }).click();
+  await page.locator("button", { hasText: "agent-spec-search" }).first().click();
+  await expect(page).toHaveURL(/span=/);
+  await page.keyboard.press("Escape");
+
+  await crumbs.getByRole("link", { name: "Chat savings" }).click();
+  await expect(page).toHaveURL(/\/chats\/conv-fixture-1\?.*tab=savings/);
+  await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Savings ledger" }).click();
+  await expect(page).toHaveURL(/\/impact$/);
 });

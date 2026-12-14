@@ -2,6 +2,100 @@
 
 ## Unreleased
 
+- **The dashboard bundle left git.** `install.sh` builds it with npm, or downloads the release's
+  sha256-checked `dashboard-dist.tar.gz` on a machine without Node; each `v*` tag attaches it.
+  A UI change no longer adds about 0.14 MiB of built assets to the repository.
+- **Memory search splits identifiers again.** A helper added on 2026-12-13 for snapshot retention
+  shadowed the word splitter, so `search` and the digest's working-set ranking stopped matching
+  `rank_for_digest` or camelCase names by their parts. Fixed, with a regression test.
+- **`agent-spec-memory.py` is a package.** The 3,139-line script is now a thin entry point over
+  `bin/aspec_memory/` (seven modules, none over 900 lines); every command and flag is unchanged.
+  Re-run `install.sh --register` to update a registered project.
+- **Repo cleanup.** The unused `core/` folder is gone, and `demo.md` states measured numbers instead
+  of the old "99.6%" headline.
+- **3D views.** A chat's 3D context tab shows every file that entered its contexts, sized by
+  tokens and coloured by how it got there, with what the ledger counts as kept out faded beside it.
+  Project › Repos can show the mesh as a constellation; clicking a file plays its cross-repo blast
+  radius. All 3D views share one camera, lighting and bloom setup, and the command palette flies
+  the camera to a node by name. The 3D background is now the theme's colour (post-processing had
+  lifted it to slate grey).
+- **Fail-then-fix experiences.** At session end, a failed tool call that a later call on the
+  same target got through becomes one redacted experience line (what failed, what worked, files
+  edited), deduplicated by target and error; `/agent-spec-learn recall` finds it by the failing
+  command and prints the fix.
+- **Breadcrumbs and one savings model.** Following a saving from the ledger to a chat, a request
+  and a span keeps a breadcrumb back in the URL. Today's card and every request's Impact tab now
+  read the savings ledger, so all savings figures agree. A chat known only from hook traces no
+  longer opens as "session not found".
+- **Ask shows each repository's index age.** Stale repos (HEAD moved, or older than a day) get a
+  warning and a Rebuild button that re-runs ingest there, logged as an automation row.
+- **Cross-repo retrieval is measured.** `rag-eval --repos all` scores 12 questions over the
+  mesh demo per repository. Rank ties across repos now go to the hit covering more of the query:
+  hit@1 42% → 75%, MRR 0.628 → 0.850.
+- **A fact on first touch.** The first time a chat reads or edits a file, the event hook returns
+  the one active fact linked to that file (`.agent-spec/memory/links.json`), at most 400 bytes, once per
+  file per chat, skipping facts the session digest already carried. Each injection is logged
+  for reinforcement and shows on the request's Impact tab. The local Ollama agent passes a
+  postToolUse hook's `additional_context` to the model. `AGENT_SPEC_FIRST_TOUCH=0` turns it off.
+- **Agent replies are checked for names the repo does not have.** After each Cursor reply the
+  event hook starts `agent-spec-phantoms.py` detached on the reply text; it writes the names
+  only to `metrics/phantoms.jsonl`. The reply's span shows them, and Coach lists phantom names
+  per chat over 14 days with links to the requests. The check is the same one Ask uses, now a
+  core script so hooks can run it. `AGENT_SPEC_PHANTOMS=0` turns it off.
+- **Smaller skill bodies.** The nine skills over 4 KB keep their steps and move detail to a
+  `reference.md` in the same folder, read only at the step that needs it: 46,222 → 32,201 bytes
+  re-sent per invocation. `agent-spec-lint-refs.py` warns on a `SKILL.md` over 4,096 bytes.
+- **Workflow steps that touch the same files run in sequence by themselves.** A step can name
+  `targets:`; at `start` its `writes` become the targets plus their direct importers from the
+  graph. `agent-spec-run.py status` lists the steps that are `ready` (disjoint ones in
+  parallel) and the ones `waiting`, with the step they wait behind and the shared files. The
+  run page shows each step's write set and what it waited behind. Turning the new
+  parallel-steps automation off runs the next workflow run in sequence.
+- **Model tier and cost per workflow step.** Only analysis steps use the `deep` tier; gathering
+  and summarising steps say `fast`, and the PR review's validation says `standard`. The run page
+  shows tokens, cost and model per step and marks the critical path, the longest dependency
+  chain by wall time.
+- **Search and verify subagents ask for the fast model.** `agent-spec-search` and
+  `agent-spec-verify` declare `model: fast`; the reviewer keeps the chat's model. The savings
+  ledger shows the model each subagent ran on. Whether Cursor honours the field on the Free plan
+  is a live check (LIVE-CHECKS.md, H-070).
+- **Ask flags names the repo does not have.** Every backticked path and identifier in an Ask
+  answer is looked up in the Graphify graph (files, symbols, external modules), then on disk,
+  then in the indexed code, docs and rules; past requests do not count as proof. The answer
+  carries `phantoms: [...]`, the grounding strip shows "N names not in the repo" with the names,
+  and `asks.jsonl` gains a `phantoms` count. Under `repos=`, a `repo:path` name is looked up only
+  in that repo. The check is `bin/aspec_platform/phantoms.py`, stdlib only and fail-open, about
+  11 ms warm on this repo.
+- **Unverified answers start collapsed.** An answer with no valid citation, an invented
+  citation or a phantom name shows the reasons and an "Unverified: show anyway" button instead
+  of its text.
+- **Digest lines end on a clause.** `last session`, `load` and `open` lines, and the rule line
+  of each remembered fact, are cut at the last sentence or clause end under the cap (`. ; : —`),
+  else at a word end, never mid-word.
+- **The knowledge graph draws scripts run by path.** `invokes` edges (one script running
+  another by path) reach the dashboard as `invoke_edges`, drawn in their own colour with a
+  "Runs by path" toggle and an edge legend, listed in the file panel, and a script that is only
+  ever invoked is no longer counted as an orphan.
+
+- **Graph context no longer favours the module with the most symbols.** `graphify-cli.py context`
+  damps symbol hits in files above the 98th percentile of symbol count, so `agent-spec-memory.py`
+  (139 symbols) stops leading tasks such as "dashboard today page". The history eval is unchanged
+  or better (35 cases, hit@4 63%, recall@4 46%, hit@12 69%, recall@12 54%), and
+  `evals/graph_context_eval.py` now checks four guard cases and exits non-zero when one fails.
+- **One savings ledger.** `/api/savings/ledger` attributes every saving to its source (graphify
+  answers, ranged reads, targeted edits, each subagent by name) and to the skills steering the
+  request, each skill netted against its own size re-sent. Every row lists the chats it mattered
+  most in. Its total equals the Impact hero's. Impact shows it as a ledger card whose rows open
+  onto those chats' savings tabs, with the potential savings from remaining whole-file reads.
+- **Search and Ask across repositories.** `repos=all` or `repos=<id>,<id>` on `/api/search` and
+  `/api/ask`, and `--repos` on `agent-spec-platform.py search|ask`, run the query against each
+  repo's own index from the hub's `mesh.json`. Rankings merge by reciprocal rank, hits and
+  citations carry their repo (`repo:path:lines`), and each source's text is read from its own
+  index. Repos are named by id only. `/api/search/repos` lists them with their index state, and
+  the Ask page has a repository selector when the mesh has more than one.
+- **Fix.** Ask no longer raises a `TypeError` when the answer model fails: it logged an answer
+  that was never written.
+
 - **Today proves its three claims side by side.** A new band under the hero shows fewer tokens
   (the savings model, estimated), grounded answers (every Ask answer's citation check, measured,
   plus hallucination findings from session reviews) and smarter prompts (chats started with the

@@ -1,6 +1,8 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import ForceGraph3D, { type ForceGraph3DInstance, type LinkObject, type NodeObject } from "3d-force-graph";
 import { edgeEndpointId, layerColor, readThemePalette, type GraphEdge, type GraphLens, type GraphNode } from "./graphTypes";
+import { applySceneDefaults, flyCamera, hasWebGL, paintBackground, prefersReducedMotion } from "./Scene3D";
+import { register3D } from "../lib/fly3d";
 
 export type Graph3DHandle = {
   flyTo: (nodeId: string) => void;
@@ -21,18 +23,7 @@ type Props = {
   onUnsupported: (reason: string) => void;
 };
 
-function hasWebGL(): boolean {
-  try {
-    const canvas = document.createElement("canvas");
-    return !!(canvas.getContext("webgl2") || canvas.getContext("webgl"));
-  } catch {
-    return false;
-  }
-}
 
-function prefersReducedMotion(): boolean {
-  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-}
 
 type FGNode = NodeObject & GraphNode;
 type FGLink = LinkObject<FGNode> & GraphEdge;
@@ -75,9 +66,7 @@ export const Graph3D = forwardRef<Graph3DHandle, Props>(function Graph3D(props, 
 
     let instance: ForceGraph3DInstance | null = null;
     try {
-      const pal = readThemePalette();
       instance = new ForceGraph3D(el, { controlType: "orbit" })
-        .backgroundColor(pal.bg)
         .showNavInfo(false)
         .nodeRelSize(3.2)
         .nodeResolution(12)
@@ -92,15 +81,15 @@ export const Graph3D = forwardRef<Graph3DHandle, Props>(function Graph3D(props, 
       latest.current.onUnsupported(err instanceof Error ? err.message : "Could not initialize WebGL.");
       return;
     }
+    // H-082: the shared camera, lighting and bloom, and a fly-to entry in the command palette.
+    const stopScene = applySceneDefaults(instance, Math.max(200, latest.current.width), Math.max(260, latest.current.height));
+    const unregister = register3D("Knowledge graph", () => latest.current.nodes.map((n) => ({ id: n.id, label: n.id })),
+      (id) => (instRef.current ? flyCamera(instRef.current, id, 120) : false));
 
-    const obs = new MutationObserver(() => {
-      if (!instRef.current) return;
-      instRef.current.backgroundColor(readThemePalette().bg);
-    });
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
 
     return () => {
-      obs.disconnect();
+      unregister();
+      stopScene();
       if (instRef.current) {
         try {
           instRef.current.pauseAnimation();
@@ -141,8 +130,8 @@ export const Graph3D = forwardRef<Graph3DHandle, Props>(function Graph3D(props, 
     const { focusId, directSet, haloSet, highlightSet } = props;
     const reduced = prefersReducedMotion();
 
-    g.backgroundColor(pal.bg)
-      .nodeVal((n) => {
+    paintBackground(g);
+    g.nodeVal((n) => {
         const node = n as FGNode;
         if (node.id === focusId || highlightSet.has(node.id)) return 6 + Math.min(node.in_degree ?? 0, 10);
         return 1.5 + Math.min(node.in_degree ?? 0, 12);
@@ -164,6 +153,7 @@ export const Graph3D = forwardRef<Graph3DHandle, Props>(function Graph3D(props, 
         const s = edgeEndpointId(link.source as string | GraphNode);
         const t = edgeEndpointId(link.target as string | GraphNode);
         if (link.type === "http" || link.type === "message") return pal.accent;
+        if (link.type === "invokes") return pal.invoke;
         if (t === focusId || (focusId && directSet.has(s) && haloSet.has(t))) return pal.danger;
         if (highlightSet.has(s) && highlightSet.has(t)) return pal.primary;
         return pal.mutedLink;

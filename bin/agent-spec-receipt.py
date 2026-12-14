@@ -497,6 +497,86 @@ def build_experience(project, receipt, session=None, transcript=None):
             "facts_injected": receipt.get("facts_injected"), "run_id": None}
 
 
+EDIT_TOOLS = ("Write", "Edit", "StrReplace", "MultiEdit", "search_replace", "edit_file", "write")
+
+
+def _redactor():
+    try:  # loaded by path: the core never imports the platform package (DEC-03)
+        spec = importlib.util.spec_from_file_location("aspec_redact", os.path.join(HERE, "aspec_platform", "redact.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.redact
+    except Exception:
+        return None
+
+
+def error_signature(message):
+    """The first line of an error with digits folded, so "exit 1" and "exit 2", or two line
+    numbers, are the same failure."""
+    first = next((ln.strip() for ln in str(message or "").splitlines() if ln.strip()), "")
+    return re.sub(r"\d+", "N", first)[:120]
+
+
+def fail_fix_experiences(project, session_id):
+    """H-075 (extends LL-008): one experience line per failed tool call that a later call with the
+    same tool and target in the same chat got through. Lines carry the request's prompt as the
+    task, what failed, what worked and the files edited in between, redacted. `exp_id` hashes the
+    target and the error signature, so the same failure fixed again replaces its line."""
+    import hashlib
+    path = os.path.join(project, ".agent-spec", "metrics", "events.jsonl")
+    redact = _redactor()
+    if not session_id or redact is None or not os.path.isfile(path):
+        return []  # no redactor: nothing is stored rather than stored raw
+    needle, rows = session_id.encode(), []
+    with open(path, "rb") as fh:
+        for raw in fh:
+            if needle in raw:
+                try:
+                    r = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(r, dict) and r.get("conversation_id") == session_id:
+                    rows.append(r)
+    prompts, pending, out = {}, {}, {}
+    root = os.path.realpath(project)
+
+    def rel(p):
+        full = os.path.realpath(p) if os.path.isabs(p) else os.path.realpath(os.path.join(root, p))
+        return os.path.relpath(full, root) if full.startswith(root + os.sep) else None
+
+    for r in rows:
+        ev, key = r.get("event"), (r.get("tool_name"), r.get("target"))
+        if ev == "beforeSubmitPrompt":
+            prompts[r.get("generation_id")] = r.get("prompt") or ""
+            continue
+        edited = None
+        if ev == "afterFileEdit" and r.get("file_path"):
+            edited = rel(str(r["file_path"]))
+        elif ev == "postToolUse" and r.get("tool_name") in EDIT_TOOLS and str(r.get("target") or "").startswith("file_path="):
+            edited = rel(str(r["target"])[len("file_path="):])
+        if edited:
+            for fail in pending.values():
+                if edited not in fail["files"]:
+                    fail["files"].append(edited)
+        if ev == "postToolUseFailure" and key[1]:
+            fail = pending.setdefault(key, {"row": r, "files": [], "attempts": 0})
+            fail["attempts"] += 1
+        elif ev == "postToolUse" and key in pending:
+            fail = pending.pop(key)
+            sig = error_signature(fail["row"].get("error_message"))
+            target = str(key[1])
+            exp_id = "fix:" + hashlib.sha1(("%s|%s" % (target, sig)).encode()).hexdigest()[:12]
+            task = prompts.get(fail["row"].get("generation_id")) or prompts.get(r.get("generation_id")) or ""
+            out[exp_id] = {
+                "schema": 1, "exp_id": exp_id, "kind": "fail-fix", "ts": str(r.get("ts") or "")[:19],
+                "session_id": session_id, "task": redact(" ".join(task.split()))[:200], "status": "success",
+                "failed": {"tool": key[0], "target": redact(target)[:200], "error": redact(sig)},
+                "worked": {"tool": r.get("tool_name"), "target": redact(target)[:200]},
+                "files": sorted(set(fail["files"]))[:10], "retries": fail["attempts"], "corrections": 0,
+                "tokens": {}, "gates": None, "run_id": None}
+    return list(out.values())
+
+
 def upsert_experience(project, line):
     """Replace this session's line in `.agent-spec/experience.jsonl` (the stop hook fires every turn)."""
     try:

@@ -91,13 +91,25 @@ export function ConversationList() {
     const counts = new Map<string, number>();
     for (const w of workspaces) counts.set(w.name, (counts.get(w.name) ?? 0) + 1);
     const labels = new Map<string, string>();
+    const dupes = new Map<string, typeof workspaces>();
     for (const w of workspaces) {
       if ((counts.get(w.name) ?? 0) > 1) {
         const parts = (w.path || "").replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
         const hint = parts.length >= 2 ? parts[parts.length - 2] : w.id.slice(0, 6);
-        labels.set(w.id, `${w.name} · ${hint}`);
+        const label = `${w.name} · ${hint}`;
+        labels.set(w.id, label);
+        dupes.set(label, [...(dupes.get(label) ?? []), w]);
       } else {
         labels.set(w.id, w.name);
+      }
+    }
+    // If parent folder names also collide (e.g. two clones in .../personal/agent-spec), disambiguate with id.
+    for (const [label, group] of dupes) {
+      if (group.length <= 1) continue;
+      for (const w of group) {
+        const parts = (w.path || "").replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
+        const rootHint = parts.length >= 3 ? parts[0] : "";
+        labels.set(w.id, rootHint ? `${label} (${rootHint} · ${w.id.slice(0, 6)})` : `${label} (${w.id.slice(0, 6)})`);
       }
     }
     return labels;
@@ -276,6 +288,7 @@ export function ConversationList() {
           ) : (
             flatWorkspaceSessions.slice(0, 200).map(({ ws, s }) => (
               <WorkspaceSessionRow
+                label={wsLabel.get(ws.id)}
                 key={s.composerId}
                 ws={ws}
                 s={s}
@@ -290,7 +303,7 @@ export function ConversationList() {
   );
 }
 
-function WorkspaceSessionRow({ ws, s, open, onToggle }: { ws: CursorWorkspace; s: CursorSessionItem; open: boolean; onToggle: () => void }) {
+function WorkspaceSessionRow({ ws, s, open, onToggle, label }: { label?: string; ws: CursorWorkspace; s: CursorSessionItem; open: boolean; onToggle: () => void }) {
   return (
     <div>
       <button type="button" onClick={onToggle} aria-expanded={open} className={cn("flex w-full items-start gap-3 p-3 text-left transition-colors hover:bg-muted/50", open && "bg-muted/40")}>
@@ -302,7 +315,7 @@ function WorkspaceSessionRow({ ws, s, open, onToggle }: { ws: CursorWorkspace; s
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-muted-foreground">
             <span>{s.relativeTime}</span>
-            <span className="font-medium text-foreground/80" title={ws.path}>{ws.name}</span>
+            <span className="font-medium text-foreground/80" title={ws.path}>{label ?? ws.name}</span>
             {s.tokens > 0 ? <span><Num p="measured">{fmtTokens(s.tokens)}</Num> ctx tokens</span> : null}
             {(s.linesAdded > 0 || s.linesRemoved > 0) ? (
               <span>+<Num p="measured">{s.linesAdded}</Num> / −<Num p="measured">{s.linesRemoved}</Num> lines</span>

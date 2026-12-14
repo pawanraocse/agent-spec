@@ -13,6 +13,7 @@ Plans only. Editing starts after approval, through `/agent-spec-implement`.
 - id: load
   ai: true
   agent: agent-spec-search
+  model: fast
   writes: []
   retries: 1
 - id: plan

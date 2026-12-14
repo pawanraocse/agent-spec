@@ -15,6 +15,8 @@ import { SpanInspector } from "./SpanInspector";
 import { timeBounds } from "./spanTree";
 import { Waterfall } from "./Waterfall";
 import { CopyButton } from "../components/CopyButton";
+import { useSearchParams } from "react-router-dom";
+import { Breadcrumbs } from "../components/Breadcrumbs";
 
 const OrchestrationGraph = lazy(() => import("./OrchestrationGraph"));
 const SPEEDS = [1, 4, 16];
@@ -68,7 +70,21 @@ function useReplay(spans: Span[]) {
 
 export function RequestView({ detail }: { detail: RequestDetail }) {
   const { trace, spans, responses, review } = detail;
-  const [sel, setSel] = useState<{ span: Span; members: Span[] } | null>(null);
+  // H-076: the open span is in the URL (`span`), so the breadcrumb trail and the back button
+  // return to it, and a shared link opens it.
+  const [params, setParams] = useSearchParams();
+  const [sel, setSelState] = useState<{ span: Span; members: Span[] } | null>(() => {
+    const id = params.get("span");
+    const s = id ? spans.find((x) => x.span_id === id) : undefined;
+    return s ? { span: s, members: [s] } : null;
+  });
+  const setSel = (v: { span: Span; members: Span[] } | null) => {
+    setSelState(v);
+    const next = new URLSearchParams(params);
+    if (v) next.set("span", v.span.span_id);
+    else next.delete("span");
+    setParams(next, { replace: true });
+  };
   const [hover, setHover] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const replay = useReplay(spans);
@@ -79,6 +95,7 @@ export function RequestView({ detail }: { detail: RequestDetail }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="border-b border-border px-5 py-3">
+        <Breadcrumbs current={sel ? "Request · span" : "Request"} />
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
             <p className="line-clamp-2 text-sm font-medium" title={trace.prompt ?? ""}>{(trace.prompt || "(prompt not captured)").slice(0, 200)}</p>
@@ -123,7 +140,6 @@ export function RequestView({ detail }: { detail: RequestDetail }) {
           <TabsList>
             <TabsTrigger value="impact">Impact {detail.impact?.tokens?.avoided ? <Badge tone="success" className="ml-1"><Num p="estimated">−{detail.impact.tokens.avoided.toLocaleString()}</Num></Badge> : null}</TabsTrigger>
             <TabsTrigger value="graph">Orchestration</TabsTrigger>
-            <TabsTrigger value="waterfall">Waterfall</TabsTrigger>
             <TabsTrigger value="responses">Responses <span className="ml-1 text-muted-foreground"><Num p="measured">{responses.length}</Num></span></TabsTrigger>
             <TabsTrigger value="context">Context {detail.context?.budget?.verdict === "reset" ? <Badge tone="danger" className="ml-1">reset</Badge> : null}</TabsTrigger>
             <TabsTrigger value="outcome">Outcome {detail.signals && detail.signals.tool_failures.count ? <Badge tone="danger" className="ml-1"><Num p={detail.signals.provenance}>{detail.signals.tool_failures.count}</Num></Badge> : null}{detail.quality?.overall ? <Badge tone="accent" className="ml-1"><Num p="ai_judged">{detail.quality.overall}/5</Num></Badge> : null}</TabsTrigger>
@@ -140,11 +156,9 @@ export function RequestView({ detail }: { detail: RequestDetail }) {
             </Suspense>
           </div>
           <div className="scrollbar-thin min-h-[140px] flex-[2] overflow-auto">
+            <div className="border-b border-border bg-muted/20 px-4 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Span timeline</div>
             <Waterfall spans={shown} provenance={prov} selected={sel?.span.span_id} hovered={hover} onHover={setHover} onSelect={(span, members) => setSel({ span, members })} />
           </div>
-        </TabsContent>
-        <TabsContent value="waterfall" className="scrollbar-thin min-h-0 flex-1 overflow-auto">
-          <Waterfall spans={shown} provenance={prov} selected={sel?.span.span_id} hovered={hover} onHover={setHover} onSelect={(span, members) => setSel({ span, members })} />
         </TabsContent>
         <TabsContent value="responses" className="scrollbar-thin min-h-0 flex-1 overflow-auto px-5 py-4">
           {responses.length === 0 ? <Empty title="No responses recorded" hint="afterAgentResponse fires when the agent finishes a message; the hook must be registered (install.sh --register)." /> : (

@@ -5,6 +5,7 @@ import { Num, Prov, Stat } from "../components/Num";
 import { Badge } from "../components/ui/badge";
 import { Card, CardHeader, Empty } from "../components/ui/card";
 import { CopyButton } from "../components/CopyButton";
+import { PageSkeleton } from "../components/ui/skeleton";
 
 type Rec = {
   id: string; kind: string; subject: string; created: string; addresses: string[];
@@ -23,8 +24,10 @@ const TIP = { background: "hsl(var(--card))", border: "1px solid hsl(var(--borde
 /** Learning space (§14.7, DV-051): does a fact make its mistake rarer? Flat is shown as flat. */
 export function Learning() {
   const q = useQuery({ queryKey: ["learning"], queryFn: () => apiGet<LearningData>("/api/learning") });
+  if (q.isLoading) return <PageSkeleton label="Loading learning metrics" />;
+  if (q.isError || !q.data) return <Empty title="Could not load learning metrics" hint={String((q.error as Error | null)?.message ?? "Retry shortly")} />;
   const d = q.data;
-  const chart = (d?.recurrence ?? []).map((r) => ({ name: r.subject.slice(0, 24) || r.id, before: r.before_rate ?? 0, after: r.after_rate ?? 0 }));
+  const chart = (d.recurrence ?? []).map((r) => ({ name: r.subject.slice(0, 24) || r.id, before: r.before_rate ?? 0, after: r.after_rate ?? 0 }));
   return (
     <div className="mx-auto max-w-6xl space-y-5 p-6">
       <div>

@@ -66,6 +66,12 @@ export function SpanInspector({ span, members, trace, onClose }: { span: Span | 
       {typeof a.tool_call_count === "number" ? <Field label="Tool calls"><Num p="measured">{a.tool_call_count as number}</Num></Field> : null}
       {typeof a.message_count === "number" ? <Field label="Messages"><Num p="measured">{a.message_count as number}</Num></Field> : null}
       {a.subagent_model || a.model ? <Field label="Model">{String(a.subagent_model || a.model)}</Field> : null}
+      {Array.isArray(a.phantoms) ? (
+        <Field label="Names not in the repo">
+          {(a.phantoms as string[]).length ? (a.phantoms as string[]).map((n) => <code key={n} className="mr-1 rounded bg-danger/10 px-1 font-mono text-danger">{n}</code>)
+            : <span className="text-muted-foreground">none of <Num p="measured">{Number(a.phantom_names ?? 0)}</Num> checked</span>}
+        </Field>
+      ) : null}
       {a.failure_type ? <Field label="Failure">{String(a.failure_type)}</Field> : null}
       {a.ranged !== undefined ? <Field label="Ranged read">{a.ranged ? "yes" : "no — whole file"}</Field> : null}
       {a.rule ? <Field label="Guard rule">{String(a.rule)}</Field> : null}

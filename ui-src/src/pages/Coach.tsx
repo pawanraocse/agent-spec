@@ -116,11 +116,51 @@ function ContextBudgetCard({ data }: { data: ContextOverview | undefined }) {
   );
 }
 
+export type PhantomReport = {
+  days: number; replies_checked: number; provenance: "measured";
+  chats: { session_id: string; name?: string | null; phantoms: number; names: { name: string; count: number }[]; requests: string[] }[];
+};
+
+/** H-065: backticked names in agent replies that the repo does not have, per chat, from the
+ *  reply-time check. Measured lookups; a name can be absent because the index is stale. */
+export function PhantomCard({ data }: { data?: PhantomReport }) {
+  if (!data) return null;
+  return (
+    <Card>
+      <CardHeader title="Names not in the repo"
+        subtitle={<>Backticked paths and identifiers in agent replies over the last <Num p="measured">{data.days}</Num> days, looked up in the graph, the files and the index · <Num p="measured">{data.replies_checked}</Num> replies checked</>}
+        right={<Prov p="measured" />} />
+      {data.chats.length ? (
+        <ul className="divide-y divide-border text-xs">
+          {data.chats.map((c) => (
+            <li key={c.session_id} className="space-y-1 px-4 py-2">
+              <div className="flex items-center gap-2">
+                <Link className="truncate font-medium text-primary hover:underline" to={`/chats/${encodeURIComponent(c.session_id)}`}>{c.name || c.session_id}</Link>
+                <span className="ml-auto text-danger"><Num p="measured">{c.phantoms}</Num> {pl(c.phantoms, "name")}</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {c.names.map((n) => <code key={n.name} className="rounded bg-danger/10 px-1 font-mono">{n.name}{n.count > 1 ? <> ×<Num p="measured">{n.count}</Num></> : null}</code>)}
+              </div>
+              <div className="flex flex-wrap gap-2 text-muted-foreground">
+                {c.requests.map((r, i) => <Link key={r} className="hover:text-foreground hover:underline" to={`/requests/${encodeURIComponent(r)}`}>request <Num p="measured">{i + 1}</Num></Link>)}
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Empty title={data.replies_checked ? "Every checked name resolves" : "No replies checked yet"}
+          hint={data.replies_checked ? "No reply in the window named a path or identifier the repo lacks." : "The check runs after each Cursor reply once the harness is registered."} />
+      )}
+    </Card>
+  );
+}
+
 /** Coach space (§14.7, DV-041): measured lag + AI-judged top issues with trend and fix prompts. */
 export function Coach() {
   const lag = useQuery({ queryKey: ["lag"], queryFn: () => apiGet<Lag>("/api/coach/lag") });
   const issues = useQuery({ queryKey: ["issues"], queryFn: () => apiGet<Issues>("/api/coach/issues") });
   const context = useContextOverview();
+  const phantoms = useQuery({ queryKey: ["coach-phantoms"], queryFn: () => apiGet<PhantomReport>("/api/coach/phantoms") });
   const l = lag.data;
   const prov = l && l.sources.some((s) => s === "cursor_store") ? "estimated" : "measured";
   return (
@@ -138,6 +178,8 @@ export function Coach() {
       </div>
 
       <ContextBudgetCard data={context.data} />
+
+      <PhantomCard data={phantoms.data} />
 
       <Card>
         <CardHeader

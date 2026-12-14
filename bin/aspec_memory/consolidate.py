@@ -1,0 +1,799 @@
+"""Background consolidation: candidates, the model prompt, applying and undoing actions.
+
+Split from bin/agent-spec-memory.py (H-083); the command line is unchanged."""
+import argparse
+import json
+import os
+import re
+import sys
+import time
+from datetime import datetime
+
+from .common import (
+    BACKLOG_COOLDOWN_H,
+    BIN_DIR,
+    FACTS,
+    FACT_CAP,
+    SPEC,
+    STAGED,
+    TYPES,
+    _NO_AUTOSTART,
+    _is_negative,
+    _now,
+    _today,
+    _topic,
+    _write_atomic,
+    is_active,
+    lint_facts,
+    load_facts,
+)
+from .store import (
+    CRUX_BYTES,
+    RULE_CHARS,
+    cmd_add,
+    cmd_propose,
+    crux_issues,
+    crux_violations,
+    set_status,
+    write_index,
+)
+from .links import ARCHIVED, FORGOTTEN, _PATH_RE, _move
+from .reinforce import _load_stats, _rule_check, observed_sessions, write_rule_proposal
+
+
+# --- LL-006: background consolidation (P2) ---------------------------------------------------
+# Code finds candidates, decides when a run is due, and validates every change; a model decides
+# what to merge or rewrite. The model is llm.py's chain (cursor-agent, then the local Ollama),
+# called from the detached sessionEnd job, so it costs the chat nothing. With no model, the
+# digest carries one latched line and the in-chat path (/agent-spec-learn consolidate) feeds the
+# same validator through --prompt and --apply. Only reversible changes apply: merges and
+# rewrites supersede (old facts stay on disk; --undo restores them). Conflicts, retirements and
+# new facts from staged corrections become proposals.
+CONSOLIDATION_STATE = os.path.join(SPEC, "memory", ".consolidation-state.json")
+CONSOLIDATION_RUNS = os.path.join(SPEC, "memory", "consolidation-runs.jsonl")
+CONSOLIDATION_LOCK = os.path.join(SPEC, "memory", ".consolidate.lock")
+DUE_SESSIONS = 10
+DUE_DAYS = 7
+DUE_STAGED = 5
+RUN_COOLDOWN_H = 24
+# Over FACT_CAP the digest picks its ~5 facts out of noise, and one 12-action run spends most of its
+# actions on rewrites, which shrink nothing. Backlog mode sends one prompt per fact type (disjoint
+# batches, so a merge in one cannot invalidate another), asks for merges and retirements only, and
+# may run hourly until the count is under the cap.
+BACKLOG_PASSES = 4
+# A "retire" action is a proposal: the fact stays active until a person approves it in Inbox ›
+# Proposals, which runs `forget`. Before LL-020 it was only written to consolidation-runs.jsonl,
+# which no approval screen reads, so every proposed retirement was lost and the count never fell.
+RETIRE_PROPOSED = os.path.join(SPEC, "memory", "proposed-retire")
+# LL-021: the model decides like a maintainer. A retirement or the losing side of a conflict (the older
+# fact) is applied at once and recorded with an Undo, so memory shrinks without a person in the loop.
+# Constraints still wait for a person, and at most AUTO_RETIRE_MAX facts leave per run.
+AUTO_RETIRE_MAX = 8        # per run, across all backlog passes
+# Who may retire without a person. A live run on 2026-12-13 showed why: qwen2.5-coder:7b retired 12
+# sound facts in one run, giving "No longer relevant." or "covered by the merged fact" for merges the
+# validator had rejected. A local model's retirements are proposals unless AGENT_SPEC_TRUST_LOCAL_MODEL=1.
+TRUSTED_RETIRE = ("in-chat", "cursor-agent")
+RETIRE_REASON_MIN = 25     # "No longer relevant." is not a reason
+LOCK_STALE_S = 900
+PROMPT_BYTES = 12000
+MAX_ACTIONS = 12
+CLUSTER_MIN, CLUSTER_MAX = 3, 8
+AUTO_OPS = ("merge", "rewrite")
+PROPOSAL_OPS = ("conflict", "retire", "remember", "rule")
+_BACKTICK = re.compile(r"`([^`\n]{1,80})`")
+
+CONSOLIDATE_SYSTEM = """You consolidate a software project's memory facts. Facts are injected into every new
+coding-agent chat, so fewer, sharper facts are better. Return ONLY a JSON object:
+{"actions": [ ... ]}  with at most %d actions. Allowed actions:
+  {"op":"merge","ids":["id1","id2",...],"type":"constraint|decision|gotcha|reference","subject":"...","text":"...","addresses":"category"}
+     one fact replaces several that say the same thing or belong together
+  {"op":"rewrite","id":"id","subject":"...","text":"..."}   a sharper version of one fact
+  {"op":"conflict","ids":["id1","id2"],"note":"..."}         two facts disagree; the newer one is kept and the older retired
+  {"op":"retire","id":"id","reason":"..."}                    stale, history, covered by another fact (name its id), or unused;
+     the reason says why in a full sentence. Never retire a fact you also merge in this answer
+  {"op":"remember","type":"...","subject":"...","text":"...","addresses":"category","evidence":"..."}  a new fact from a staged correction or repeated friction
+  {"op":"rule","ids":["id1",...],"text":"..."}  facts that are a standing rule of this project, to move into
+     the learned rules file (a person approves it). Only facts observed in 3+ sessions (see "sessions" below);
+     one or two lines, no longer than the digest lines of the facts it replaces
+Rules for "text": the first line is the rule itself, what to do or avoid, readable on its own (at most
+160 characters; it is the only line injected into new chats). Then optionally "**Why:** ..." and
+"**How to apply:** ...", each on its own line. The whole text at most 400 bytes. Keep every negation (never, not, no, avoid) and every
+`backticked` identifier and file path of the facts you replace, or the change is rejected. Never invent
+facts, numbers or paths. "subject" is a short noun phrase, never repeated at the start of "text".
+Decide as a careful maintainer of this project would: keep what still prevents a mistake, merge what says
+the same thing twice, retire what only records history or what `used=0/N` (injected N times, never relevant)
+shows nobody needs. When two facts disagree, the newer one usually reflects the current code.
+Skip anything you are unsure about: an empty "actions" list is a valid answer.""" % MAX_ACTIONS
+
+
+def _read_state():
+    try:
+        with open(CONSOLIDATION_STATE, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_state(state):
+    os.makedirs(os.path.dirname(CONSOLIDATION_STATE), exist_ok=True)
+    _write_atomic(CONSOLIDATION_STATE, json.dumps(state, indent=1, sort_keys=True))
+
+
+def _age_days(iso):
+    try:
+        return (datetime.now() - datetime.fromisoformat(iso)).total_seconds() / 86400
+    except (TypeError, ValueError):
+        return None
+
+
+def _pending_retires():
+    """Fact ids with a retirement waiting for a person."""
+    try:
+        return {n[:-5] for n in os.listdir(RETIRE_PROPOSED) if n.endswith(".json")}
+    except OSError:
+        return set()
+
+
+def _propose_retire(fact, reason, model):
+    """One file per fact; a second proposal for the same fact keeps the first. True when written."""
+    os.makedirs(RETIRE_PROPOSED, exist_ok=True)
+    path = os.path.join(RETIRE_PROPOSED, fact["id"] + ".json")
+    if os.path.exists(path):
+        return False
+    _write_atomic(path, json.dumps({
+        "fact_id": fact["id"], "type": fact.get("type"), "subject": fact.get("subject"),
+        "body": fact.get("body"), "reason": " ".join(str(reason or "").split())[:300],
+        "model": model, "proposed_at": _now()}, indent=1, ensure_ascii=False))
+    return True
+
+
+def _staged_pending():
+    out = []
+    try:
+        with open(STAGED, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if row.get("status") != "pending" or not row.get("candidate"):
+                    continue
+                if row.get("key") and int(row.get("count") or 1) < 2:
+                    continue  # friction (LL-008) counts once it repeats in a second session
+                out.append({"session_id": row.get("session_id"), "candidate": str(row["candidate"])[:300],
+                            "kind": row.get("kind") or "correction", "sessions": int(row.get("count") or 1),
+                            "addresses": row.get("addresses")})
+    except OSError:
+        pass
+    return out
+
+
+def _clusters(facts):
+    """Groups of 3-8 active facts that share at least 3 topic words (words that are not in
+    more than a third of all facts). A hint for the model, not a decision."""
+    topics = {f["id"]: _topic(f.get("subject", "") + " " + f.get("body", "")) for f in facts}
+    df = {}
+    for words in topics.values():
+        for w in words:
+            df[w] = df.get(w, 0) + 1
+    common = {w for w, n in df.items() if n > max(3, len(facts) / 3)}
+    parent = {fid: fid for fid in topics}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    ids = list(topics)
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            if len((topics[a] & topics[b]) - common) >= 3:
+                parent[find(a)] = find(b)
+    groups = {}
+    for fid in ids:
+        groups.setdefault(find(fid), []).append(fid)
+    out = []
+    for members in groups.values():
+        if len(members) >= CLUSTER_MIN:
+            members = sorted(members)[:CLUSTER_MAX]
+            shared = set.intersection(*(topics[m] for m in members)) - common
+            sources = {next(f.get("source", "") for f in facts if f["id"] == m) for m in members}
+            out.append({"ids": members, "words": sorted(shared)[:8], "sources": len(sources)})
+    return sorted(out, key=lambda c: -len(c["ids"]))
+
+
+def _usage(fid, stats):
+    """'hits/injected' from fact-stats.json (chats where the fact was relevant / chats it rode the
+    digest into), or None when it was never injected. The model's evidence for what nobody needs."""
+    st = stats.get("facts", {}).get(fid) or {}
+    injected = len(st.get("injected") or [])
+    return "%d/%d" % (len(st.get("hits") or []), injected) if injected else None
+
+
+def consolidation_candidates():
+    facts = [f for f in load_facts() if is_active(f)]
+    stats = _load_stats()
+    pairs = [{"kind": k, "ids": [a, b], "note": msg} for k, a, b, msg in lint_facts(facts)
+             if k in ("DUP-KEY", "DUP-BODY", "CONFLICT")]
+    dup_prefix = []
+    for f in facts:
+        subj = (f.get("subject") or "").strip().lower()
+        if subj and re.match(re.escape(subj) + r"\s*(?::|;| —)", f.get("body", "").strip().lower()):
+            dup_prefix.append(f["id"])
+    return {
+        "active": len(facts), "cap": FACT_CAP, "pairs": pairs, "dup_prefix": sorted(dup_prefix),
+        "sessions": observed_sessions(facts),
+        "clusters": _clusters(facts), "unlinked": sorted(f["id"] for f in facts if not f.get("addresses")),
+        "staged": _staged_pending(),
+        "crux": [fid for fid, _ in crux_violations(facts)][:MAX_ACTIONS],
+        "ineffective": sorted(fid for fid, st in _load_stats()["facts"].items()
+                              if st.get("verdict") in ("more", "flat") and any(f["id"] == fid for f in facts)),
+        "facts": {f["id"]: dict({k: f.get(k) for k in ("type", "subject", "body", "created", "addresses", "source")},
+                                used=_usage(f["id"], stats)) for f in facts},
+    }
+
+
+def consolidation_due(state=None, cands=None):
+    """(due, reason). Due on any of: 10 sessions, 7 days, over the fact cap, 5 staged candidates (corrections, repeated friction)."""
+    state = _read_state() if state is None else state
+    reasons = []
+    if int(state.get("sessions_since") or 0) >= DUE_SESSIONS:
+        reasons.append("%d sessions since the last run" % int(state["sessions_since"]))
+    age = _age_days(state.get("last_run_at") or state.get("created_at"))
+    if age is not None and age >= DUE_DAYS:
+        reasons.append("%d days since the last run" % int(age))
+    active = sum(1 for f in load_facts() if is_active(f)) if cands is None else cands["active"]
+    active -= len(_pending_retires() & ({f["id"] for f in load_facts() if is_active(f)} if cands is None
+                                        else set(cands["facts"])))
+    if active > FACT_CAP:
+        reasons.append("%d active facts over the cap of %d" % (active, FACT_CAP))
+    staged = len(_staged_pending()) if cands is None else len(cands["staged"])
+    if staged >= DUE_STAGED:
+        reasons.append("%d staged candidates" % staged)
+    return bool(reasons), "; ".join(reasons)
+
+
+def consolidation_prompt(cands):
+    """The user message: candidates first, then the facts they name, then other facts, oldest
+    first, until PROMPT_BYTES (system text included) is reached."""
+    head = ["Active facts: %d (cap %d)." % (cands["active"], cands["cap"])]
+    for p in cands["pairs"]:
+        head.append("%s: %s" % (p["kind"], ", ".join(p["ids"])))
+    if cands["dup_prefix"]:
+        head.append("Subject repeated at the start of the body (rewrite): " + ", ".join(cands["dup_prefix"]))
+    for c in cands["clusters"]:
+        head.append("Cluster (%s): %s" % (" ".join(c["words"]) or "shared topic", ", ".join(c["ids"])))
+    if cands.get("crux"):
+        head.append("These facts are outside the crux format (rule line over %d characters or body over %d "
+                    "bytes); rewrite each into it, keeping its meaning: %s"
+                    % (RULE_CHARS, CRUX_BYTES, ", ".join(cands["crux"])))
+    if cands.get("ineffective"):
+        head.append("The mistake these facts address still recurs since they were written (rewrite them "
+                    "sharper, or retire): " + ", ".join(cands["ineffective"]))
+    for n, s in enumerate(cands["staged"][:10]):
+        head.append("Staged %s %d (seen in %d session%s%s): %s" % (
+            s.get("kind", "correction").replace("_", " "), n, s.get("sessions", 1),
+            "" if s.get("sessions", 1) == 1 else "s",
+            ", addresses %s" % s["addresses"] if s.get("addresses") else "", s["candidate"]))
+    named = []
+    for p in cands["pairs"]:
+        named += p["ids"]
+    named += cands["dup_prefix"] + cands.get("ineffective", []) + cands.get("crux", [])
+    for c in cands["clusters"]:
+        named += c["ids"]
+    facts = cands["facts"]
+    order = [i for i in dict.fromkeys(named) if i in facts]
+    order += sorted((i for i in facts if i not in order), key=lambda i: facts[i].get("created") or "")
+    budget = PROMPT_BYTES - len(CONSOLIDATE_SYSTEM.encode("utf-8")) - 200
+    text = "\n".join(head) + "\n\nFacts:\n"
+    shown = 0
+    for fid in order:
+        f = facts[fid]
+        block = "- id=%s type=%s subject=%s created=%s%s%s%s\n  %s\n" % (
+            fid, f.get("type"), f.get("subject"), f.get("created"),
+            " addresses=%s" % f["addresses"] if f.get("addresses") else "",
+            " sessions=%d" % cands["sessions"][fid] if cands.get("sessions", {}).get(fid) else "",
+            " used=%s" % f["used"] if f.get("used") else "",
+            " ".join((f.get("body") or "").split()))
+        if len((text + block).encode("utf-8")) > budget:
+            break
+        text += block
+        shown += 1
+    if shown < len(order):
+        text += "(%d more facts not shown; leave them alone)\n" % (len(order) - shown)
+    return text
+
+
+BACKLOG_HEAD = """Memory is over its cap: %d active facts, cap %d, so %d too many. This batch is %s.
+Reduce the count. Use "merge" for facts that say the same thing or belong together: the merged text
+keeps every negation and `backticked` identifier of the facts it replaces and fits the format, so merge
+two or three close facts rather than many loose ones. Use "retire" for a fact that is stale, only
+history, no longer true, or unused (used=0/N). Use "conflict" for two facts that disagree: the newer is
+kept. Do not "rewrite" a fact you are not merging. Skip what you are unsure of."""
+
+
+def _fact_age(f):
+    """Sort key, oldest first: the created date. File times are not used: any status edit rewrites
+    them, so two facts of the same day have no reliable order and a conflict between them is refused."""
+    return f.get("created") or ""
+
+
+def _effective_active():
+    """Active facts that are not waiting for approval to retire."""
+    ids = {f["id"] for f in load_facts() if is_active(f)}
+    return len(ids - _pending_retires())
+
+
+def backlog_prompts(cands):
+    """Over the cap, one prompt per fact type, largest type first. Facts are sorted by subject so
+    related ones sit together; a type too big for PROMPT_BYTES is split into more prompts."""
+    facts = cands["facts"]
+    waiting = _pending_retires() & set(facts)
+    by_type = {}
+    for fid, f in facts.items():
+        if fid in waiting:
+            continue
+        by_type.setdefault(f.get("type") or "gotcha", []).append(fid)
+    budget = PROMPT_BYTES - len(CONSOLIDATE_SYSTEM.encode("utf-8")) - 200
+    over = cands["active"] - len(waiting) - cands["cap"]
+    if over <= 0:
+        return []
+    prompts = []
+    for ftype, ids in sorted(by_type.items(), key=lambda kv: -len(kv[1])):
+        if len(ids) < 2:
+            continue
+        ids.sort(key=lambda i: ((facts[i].get("subject") or "").lower(), i))
+        blocks = []
+        for fid in ids:
+            f = facts[fid]
+            blocks.append("- id=%s subject=%s created=%s%s%s\n  %s\n" % (
+                fid, f.get("subject"), f.get("created"),
+                " sessions=%d" % cands["sessions"][fid] if cands.get("sessions", {}).get(fid) else "",
+                " used=%s" % f["used"] if f.get("used") else "",
+                " ".join((f.get("body") or "").split())))
+        size = len("".join(blocks).encode("utf-8"))
+        parts = max(1, -(-size // (budget - 900)))
+        per = -(-len(blocks) // parts)  # even parts: a one-fact tail can merge with nothing
+        chunks = [blocks[i:i + per] for i in range(0, len(blocks), per)]
+        for n, chunk in enumerate(chunks):
+            part = "the %d %s facts" % (len(ids), ftype) + (
+                " (part %d of %d)" % (n + 1, len(chunks)) if len(chunks) > 1 else "")
+            prompts.append(BACKLOG_HEAD % (cands["active"] - len(waiting), cands["cap"], over, part)
+                           + (" %d more already wait for approval to retire and are not shown." % len(waiting)
+                              if waiting else "")
+                           + "\n\nFacts (type %s):\n" % ftype + "".join(chunk))
+    return prompts
+
+
+def _parse_actions(text):
+    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text or "", re.S)
+    raw = m.group(1) if m else (text or "")[(text or "").find("{"):(text or "").rfind("}") + 1]
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    acts = data.get("actions") if isinstance(data, dict) else None
+    return [a for a in acts if isinstance(a, dict)] if isinstance(acts, list) else None
+
+
+def _identifiers(text):
+    found = {m.strip() for m in _BACKTICK.findall(text or "") if m.strip()}
+    found |= {m.group(1) for m in _PATH_RE.finditer(text or "")}
+    return found
+
+
+def _check_text(new_text, olds):
+    """None when the new text keeps what the replaced facts said, else why not."""
+    if len(new_text) < 10:
+        return "text must be at least 10 characters"
+    issues = crux_issues(new_text)
+    if issues:
+        return issues[0]
+    old_bodies = [o.get("body", "") for o in olds]
+    if any(_is_negative(b) for b in old_bodies) and not _is_negative(new_text):
+        return "drops a negation the replaced fact carried"
+    missing = [i for b in old_bodies for i in _identifiers(b)
+               if i not in new_text and os.path.basename(i) not in new_text]
+    if missing:
+        return "drops identifier %s" % missing[0]
+    return None
+
+
+def _trusted_to_retire(model):
+    return str(model or "").startswith(TRUSTED_RETIRE) or os.environ.get("AGENT_SPEC_TRUST_LOCAL_MODEL") == "1"
+
+
+def apply_actions(actions, model="in-chat", mark_staged=True, retire_budget=None):
+    """Validate and apply. Returns the run record written to consolidation-runs.jsonl.
+    `mark_staged=False` for a backlog pass, whose prompt did not show the staged candidates."""
+    import contextlib
+    import io
+    active = {f["id"]: f for f in load_facts() if is_active(f)}
+    used = set()
+    auto_retired = retire_budget if retire_budget is not None else [0]  # shared across a run's passes
+    trusted = _trusted_to_retire(model)
+    # An id the same answer also merges or rewrites is that action's to decide: a separate
+    # retirement of it would stand even when the merge is rejected.
+    merging = {str(i) for x in (actions or []) if isinstance(x, dict) and x.get("op") in AUTO_OPS
+               for i in (x.get("ids") or ([x["id"]] if x.get("id") else []))}
+    run = {"ts": _now(), "model": model, "applied": [], "proposed": [], "rejected": []}
+    _NO_AUTOSTART.append(1)
+
+    def reject(a, why):
+        run["rejected"].append({"op": str(a.get("op"))[:20], "ids": a.get("ids") or [a.get("id")], "why": why})
+
+    for a in (actions or [])[:MAX_ACTIONS * 2]:
+        op = a.get("op")
+        if op not in AUTO_OPS + PROPOSAL_OPS:
+            reject(a, "unknown op %r" % str(op)[:20])
+            continue
+        ids = [str(i) for i in (a.get("ids") or ([a["id"]] if a.get("id") else []))]
+        if op != "remember":
+            again = [i for i in ids if i in used]
+            if again:
+                reject(a, "id %s already used in this run" % again[0])
+                continue
+            gone = [i for i in ids if i not in active]
+            if gone:
+                reject(a, "%s is not an active fact" % gone[0])
+                continue
+        if op == "rule":
+            why = _rule_check(ids, str(a.get("text") or "").strip(), active)
+            if why:
+                reject(a, why)
+                continue
+            pid = write_rule_proposal(ids, str(a.get("text")).strip(), active, model)
+            run["proposed"].append({"op": op, "ids": ids, "id": pid, "note": str(a.get("text"))[:300]})
+            used.update(ids)
+            continue
+        if op in ("retire", "conflict"):
+            reason = " ".join(str(a.get("reason") or a.get("note") or "").split())[:300]
+            if op == "conflict":
+                if len(ids) != 2:
+                    reject(a, "conflict takes two ids")
+                    continue
+                pair = sorted((active[i] for i in ids), key=_fact_age)
+                if _fact_age(pair[0]) == _fact_age(pair[1]):
+                    reject(a, "conflict between facts of the same age: no newer one to keep")
+                    continue
+                target, kept = pair[0], pair[1]
+                reason = "conflicts with the newer %s%s" % (kept["id"], ": " + reason if reason else "")
+            else:
+                target, kept = active[ids[0]], None
+                if target["id"] in merging:
+                    reject(a, "%s is also in a merge or rewrite in this answer; that action decides it" % target["id"])
+                    continue
+                if len(reason) < RETIRE_REASON_MIN:
+                    reject(a, "a retirement needs a reason of at least %d characters that says why" % RETIRE_REASON_MIN)
+                    continue
+            if target.get("type") == "constraint" or not trusted or auto_retired[0] >= AUTO_RETIRE_MAX:
+                if not _propose_retire(target, reason, model):
+                    reject(a, "a retirement of %s is already waiting for approval" % target["id"])
+                    continue
+                run["proposed"].append({"op": op, "ids": ids, "note": reason})
+            else:
+                _move(target["path"], FORGOTTEN)
+                auto_retired[0] += 1
+                entry = {"op": op, "new_id": target["id"], "replaced": [target["id"]],
+                         "subject": target.get("subject"), "reason": reason}
+                if kept:
+                    entry["kept"] = kept["id"]
+                run["applied"].append(entry)
+            used.update(ids)
+            continue
+        if op in PROPOSAL_OPS:
+            if op == "remember":
+                one = argparse.Namespace(type=a.get("type") if a.get("type") in TYPES else "gotcha",
+                                         subject=" ".join(str(a.get("subject") or "learned").split())[:80],
+                                         text=[str(a.get("text") or "")], source="learn-consolidate",
+                                         addresses=a.get("addresses"), evidence=str(a.get("evidence") or "")[:300])
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                    code = cmd_propose(one)
+                if code:
+                    reject(a, "proposal refused (text must be 10-600 characters)")
+                    continue
+            run["proposed"].append({"op": op, "ids": ids, "note": str(a.get("note") or a.get("reason")
+                                                                     or a.get("subject") or "")[:300]})
+            used.update(ids)
+            continue
+        if len(run["applied"]) >= MAX_ACTIONS:
+            reject(a, "over the %d-action limit" % MAX_ACTIONS)
+            continue
+        if op == "merge" and len(ids) < 2:
+            reject(a, "merge needs at least two ids")
+            continue
+        if op == "rewrite" and len(ids) != 1:
+            reject(a, "rewrite takes one id")
+            continue
+        olds = [active[i] for i in ids]
+        ftype = a.get("type") if a.get("type") in TYPES else olds[0].get("type")
+        subject = " ".join(str(a.get("subject") or olds[0].get("subject") or "").split())
+        raw = str(a.get("text") or "").strip()
+        # Crux format keeps its line breaks (rule, **Why:**, **How to apply:**); plain text is one line.
+        text = raw if "**" in raw else " ".join(raw.split())
+        if not 3 <= len(subject) <= 80:
+            reject(a, "subject must be 3-80 characters")
+            continue
+        why = _check_text(text, olds)
+        if why is None and op == "rewrite" and text.strip() == olds[0].get("body", "").strip() \
+                and subject == olds[0].get("subject"):
+            why = "no change"
+        if why:
+            reject(a, why)
+            continue
+        addresses = sorted({x for o in olds for x in re.split(r"[,\s]+", o.get("addresses") or "") if x}
+                           | {x for x in re.split(r"[,\s]+", str(a.get("addresses") or "").lower()) if x})
+        # The replacement lives as long as the longest-lived fact it replaces; a constraint or a
+        # fact with no expiry makes it permanent.
+        permanent = ftype == "constraint" or any(not o.get("expires") for o in olds)
+        expires = None if permanent else max(o["expires"] for o in olds)
+        one = argparse.Namespace(type=ftype, subject=subject, text=[text],
+                                 source="consolidation %s (%s)" % (run["ts"][:10], model), confidence=None,
+                                 expires=expires, provenance="learn-consolidate",
+                                 addresses=",".join(addresses) or None, supersedes=",".join(ids))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = cmd_add(one)
+        m = re.search(r"^remembered: (\S+)", out.getvalue(), re.M)
+        if code or not m:
+            reject(a, (out.getvalue().strip().splitlines() or ["add refused"])[0][:120])
+            continue
+        used.update(ids)
+        run["applied"].append({"op": op, "new_id": m.group(1), "replaced": ids, "subject": subject})
+    _NO_AUTOSTART.clear()
+    if auto_retired[0]:
+        write_index()
+    os.makedirs(os.path.dirname(CONSOLIDATION_RUNS), exist_ok=True)
+    with open(CONSOLIDATION_RUNS, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(run, ensure_ascii=False) + "\n")
+    run["staged_reviewed"] = _mark_staged_reviewed() if mark_staged else 0
+    return run
+
+
+def _mark_staged_reviewed():
+    """After the model has answered, the staged rows it was shown are `reviewed`, so the same
+    candidate is not sent again. A signature that recurs later starts a new pending row."""
+    shown = {(s["session_id"], s["candidate"]) for s in _staged_pending()}
+    if not shown:
+        return 0
+    rows = []
+    try:
+        with open(STAGED, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    continue
+    except OSError:
+        return 0
+    n = 0
+    for r in rows:
+        if r.get("status") == "pending" and (r.get("session_id"), str(r.get("candidate") or "")[:300]) in shown:
+            r["status"], r["reviewed"] = "reviewed", _today()
+            n += 1
+    _write_atomic(STAGED, "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
+    return n
+
+
+def _ask_model(system, user):
+    """(text, model) from llm.py's chain; raises RuntimeError when nothing answers. The platform
+    package sits next to this script both in the clone (bin/) and installed (.agent-spec/bin/)."""
+    here = BIN_DIR
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        # Loaded at run time, as the session-end hook loads platform modules: the harness must
+        # keep working when the platform extra is not installed (DEC-03), so no static import.
+        import importlib
+        llm = importlib.import_module("aspec_platform.llm")
+    except Exception as exc:
+        raise RuntimeError("platform not installed: %s" % type(exc).__name__)
+    try:
+        out = llm.complete(system, user)
+    except llm.LLMError as exc:
+        raise RuntimeError(str(exc))
+    return out["text"], out.get("model") or "model"
+
+
+def _take_lock():
+    try:
+        if time.time() - os.path.getmtime(CONSOLIDATION_LOCK) > LOCK_STALE_S:
+            os.remove(CONSOLIDATION_LOCK)
+    except OSError:
+        pass
+    try:
+        os.makedirs(os.path.dirname(CONSOLIDATION_LOCK), exist_ok=True)
+        os.close(os.open(CONSOLIDATION_LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        return True
+    except OSError:
+        return False
+
+
+def _log_automation(name, status, reason, started, session=None):
+    row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "name": name, "status": status,
+           "reason": reason[:200], "source": "hook",
+           "duration_ms": int((datetime.now() - started).total_seconds() * 1000)}
+    if session:
+        row["session"] = str(session)[:128]
+    try:
+        metrics = os.path.join(SPEC, "metrics")
+        os.makedirs(metrics, exist_ok=True)
+        with open(os.path.join(metrics, "automation.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
+
+def consolidate_run(force=False, log=False, session=None):
+    """One P2 run when due (or forced): returns the line it prints."""
+    started = datetime.now()
+    state = _read_state()
+    cands = consolidation_candidates()
+    due, reason = consolidation_due(state, cands)
+    if not due and not force:
+        return "not due (%d sessions since the last run)" % int(state.get("sessions_since") or 0)
+    backlog = cands["active"] - len(_pending_retires() & set(cands["facts"])) > FACT_CAP
+    cooldown = BACKLOG_COOLDOWN_H if backlog else RUN_COOLDOWN_H
+    last = _age_days(state.get("last_attempt_at"))
+    if not force and last is not None and last * 24 < cooldown:
+        return "due (%s) but in the %d h cooldown" % (reason, cooldown)
+    if not _take_lock():
+        return "another consolidation is running"
+    try:
+        state["last_attempt_at"] = _now()
+        _write_state(state)
+        nothing = not (cands["pairs"] or cands["dup_prefix"] or cands["clusters"] or cands["staged"]
+                       or cands.get("ineffective") or cands.get("crux")) \
+            and cands["active"] <= FACT_CAP
+        if nothing:
+            line, status, model = "nothing to consolidate", "ok", None
+        else:
+            prompts = (backlog_prompts(cands)[:BACKLOG_PASSES] if backlog else []) or [consolidation_prompt(cands)]
+            totals, answered, model, status = [0, 0, 0], 0, None, "ok"
+            budget = [0]
+            for n, prompt in enumerate(prompts):
+                try:
+                    text, model = _ask_model(CONSOLIDATE_SYSTEM, prompt)
+                except RuntimeError as exc:
+                    if n:
+                        break  # keep what the earlier passes applied
+                    state.update(needs_chat=True, due_reason=reason)
+                    _write_state(state)
+                    line = "no model answered (%s); the digest will ask once for /agent-spec-learn consolidate" \
+                        % str(exc)[:120]
+                    if log:
+                        _log_automation("learn-consolidate", "skipped", line, started, session)
+                    return line
+                actions = _parse_actions(text)
+                if actions is None:
+                    continue
+                answered += 1
+                run = apply_actions(actions, model, mark_staged=not backlog, retire_budget=budget)
+                for i, k in enumerate(("applied", "proposed", "rejected")):
+                    totals[i] += len(run[k])
+                if backlog and _effective_active() <= FACT_CAP:
+                    break
+            if not answered:
+                line, status = "%s answered without a JSON actions object; nothing changed" % model, "failed"
+            else:
+                line = "%s: applied %d, proposed %d, rejected %d" % ((model,) + tuple(totals))
+                if backlog:
+                    line += " (backlog: %d of %d pass(es), %d active facts not awaiting retirement, cap %d)" % (
+                        answered, len(prompts), _effective_active(), FACT_CAP)
+        if status == "ok":
+            state.update(sessions_since=0, last_run_at=_now(), needs_chat=False, flag_shown=False, due_reason=None)
+            _write_state(state)
+        if log:
+            _log_automation("learn-consolidate", status, line, started, session)
+        return line
+    finally:
+        try:
+            os.remove(CONSOLIDATION_LOCK)
+        except OSError:
+            pass
+
+
+def consolidation_tick():
+    state = _read_state()
+    state.setdefault("created_at", _now())
+    state["sessions_since"] = int(state.get("sessions_since") or 0) + 1
+    _write_state(state)
+    return state
+
+
+def consolidation_digest_line():
+    """One line, once, when a run is due and no model could do it."""
+    state = _read_state()
+    if not state.get("needs_chat") or state.get("flag_shown"):
+        return ""
+    state["flag_shown"] = True
+    try:
+        _write_state(state)
+    except OSError:
+        return ""
+    return ("- memory consolidation due (%s): run /agent-spec-learn consolidate, or "
+            "agent-spec-memory.py consolidate --dismiss" % (state.get("due_reason") or "see the dashboard"))[:240]
+
+
+def undo_consolidation(new_id):
+    fact = next((f for f in load_facts() if f.get("id") == new_id), None)
+    retired = os.path.join(FORGOTTEN, new_id + ".md")
+    if fact is None and os.path.isfile(retired):  # LL-021: a retirement is undone by bringing the fact back
+        os.makedirs(FACTS, exist_ok=True)
+        os.replace(retired, os.path.join(FACTS, new_id + ".md"))
+        write_index()
+        return "undid the retirement of %s: it is active again" % new_id, 0
+    if fact is None:
+        return "no fact with id '%s' in memory/facts/" % new_id, 2
+    targets = [fact.get("supersedes")] + [m for m in re.split(r"[,\s]+", fact.get("merges") or "") if m]
+    restored = []
+    for target in [t for t in targets if t]:
+        path = os.path.join(FACTS, target + ".md")
+        archived = os.path.join(ARCHIVED, target + ".md")
+        if not os.path.exists(path) and os.path.exists(archived):
+            os.replace(archived, path)
+        if os.path.exists(path):
+            set_status(path, "active")
+            restored.append(target)
+    _move(fact["path"], FORGOTTEN)
+    write_index()
+    return "undid %s: restored %s" % (new_id, ", ".join(restored) or "nothing"), 0
+
+
+def cmd_consolidate(args):
+    if args.json:
+        print(json.dumps(consolidation_candidates(), indent=1, ensure_ascii=False))
+        return 0
+    if args.due:
+        due, reason = consolidation_due()
+        print(json.dumps({"due": due, "reason": reason, "state": _read_state()}))
+        return 0
+    if args.prompt:
+        cands = consolidation_candidates()
+        if _effective_active() > FACT_CAP:  # the in-chat path drains a backlog the same way the job does
+            batches = backlog_prompts(cands)
+            n = min(max(1, args.batch), len(batches)) if batches else 0
+            if batches:
+                print(CONSOLIDATE_SYSTEM + "\n\n" + batches[n - 1] + "\n\n(Backlog batch %d of %d. After --apply, "
+                      "run --prompt --batch %d for the next one, until the count is under the cap.)"
+                      % (n, len(batches), n + 1 if n < len(batches) else 1))
+                return 0
+        print(CONSOLIDATE_SYSTEM + "\n\n" + consolidation_prompt(cands))
+        return 0
+    if args.apply:
+        try:
+            with open(args.apply, encoding="utf-8") as fh:
+                actions = _parse_actions(fh.read())
+        except OSError as exc:
+            print("cannot read %s: %s" % (args.apply, exc), file=sys.stderr)
+            return 2
+        if actions is None:
+            print("%s holds no {\"actions\": [...]} object" % args.apply, file=sys.stderr)
+            return 2
+        backlog = _effective_active() > FACT_CAP  # its prompt showed no staged rows
+        run = apply_actions(actions, "in-chat", mark_staged=not backlog)
+        state = _read_state()
+        state.update(sessions_since=0, last_run_at=_now(), needs_chat=False, flag_shown=False, due_reason=None)
+        _write_state(state)
+        print("applied %d, proposed %d, rejected %d" % (len(run["applied"]), len(run["proposed"]),
+                                                        len(run["rejected"])))
+        for r in run["rejected"]:
+            print("  rejected %s %s: %s" % (r["op"], ",".join(str(i) for i in r["ids"] if i), r["why"]))
+        return 0
+    if args.undo:
+        line, code = undo_consolidation(args.undo)
+        print(line, file=sys.stderr if code else sys.stdout)
+        return code
+    if args.dismiss:
+        state = _read_state()
+        state.update(sessions_since=0, last_run_at=_now(), needs_chat=False, flag_shown=False, due_reason=None)
+        _write_state(state)
+        print("consolidation dismissed; the next one is due after %d sessions or %d days" % (DUE_SESSIONS, DUE_DAYS))
+        return 0
+    if args.tick:
+        consolidation_tick()
+    if args.run or args.tick:
+        print(consolidate_run(args.force, args.log, args.session))
+    return 0

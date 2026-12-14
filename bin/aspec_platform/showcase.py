@@ -250,6 +250,7 @@ def overview(project: str, conn) -> dict:
             "provenance": "measured",
         },
         "rag": {"index": idx, "eval": rag, "history": rag_eval.history(conn) if conn is not None else [],
+                "repos": rag_eval.latest_repos(conn) if conn is not None else None,
                 "fusion": retrieval.fusion_weight(conn) if conn is not None else None},
         "bench": bench(project),
         "skill_bench": bench(project, "skill-bench-results.jsonl", ("plain", "skill")),

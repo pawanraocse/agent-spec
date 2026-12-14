@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { flyTargets } from "../lib/fly3d";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Command } from "cmdk";
 import { useQuery } from "@tanstack/react-query";
@@ -86,6 +87,7 @@ function Palette({ open, setOpen }: { open: boolean; setOpen: (o: boolean) => vo
   const spaces = NAV.filter((n) => hit(n.label, n.hint));
   const pages = needle ? PAGES.filter((p) => hit(p.label, p.in, p.keys)) : [];
   const reqRows = reqs.data?.requests ?? [];
+  const fly = needle ? flyTargets(needle, 6) : [];
   const skillRows = (skills.data?.skills ?? []).filter((s) => hit(s.name)).slice(0, 8);
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 pt-[12vh] backdrop-blur-[1px]" onClick={() => setOpen(false)}>
@@ -119,6 +121,15 @@ function Palette({ open, setOpen }: { open: boolean; setOpen: (o: boolean) => vo
               <Command.Item value={`ask ${needle}`} onSelect={() => go(`/ask?q=${encodeURIComponent(q.trim())}`)} className={ITEM}>
                 <MessageSquareText size={14} aria-hidden />Ask the project:<span className="truncate font-medium">{q.trim()}</span>
               </Command.Item>
+            </Command.Group>
+          ) : null}
+          {fly.length ? (
+            <Command.Group heading="Fly to (3D)" className={GROUP}>
+              {fly.map((f) => (
+                <Command.Item key={f.view + f.target.id} value={`fly ${f.view} ${f.target.id}`} onSelect={() => { setOpen(false); f.fly(); }} className={cn(ITEM, "block truncate")}>
+                  {f.target.label.slice(0, 90)}<span className="ml-2 text-xs text-muted-foreground">{f.view}</span>
+                </Command.Item>
+              ))}
             </Command.Group>
           ) : null}
           {reqRows.length ? (

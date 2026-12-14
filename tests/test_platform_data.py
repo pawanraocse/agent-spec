@@ -44,10 +44,13 @@ def _make_sample_project():
              "layer": "controller", "service": "core-api", "endpoints": ["/api/graph"], "routes": ["GET /api/graph"]},
             {"id": "src/svc.py", "type": "file", "path": "src/svc.py", "lang": "python",
              "layer": "service", "service": "core-api", "endpoints": [], "routes": []},
+            {"id": "bin/run.py", "type": "file", "path": "bin/run.py", "lang": "python",
+             "layer": "unknown", "service": None, "endpoints": [], "routes": []},
         ],
         "edges": [
             {"source": "src/api.py", "target": "src/svc.py", "type": "imports"},
             {"source": "src/svc.py", "target": "src/api.py", "type": "message", "detail": "topic:graph.rebuilt"},
+            {"source": "src/api.py", "target": "bin/run.py", "type": "invokes", "detail": ".agent-spec/bin/run.py"},
         ],
         "symbols": [
             {"id": "src/api.py::handle_graph", "type": "symbol", "kind": "function", "file": "src/api.py", "line": 4},
@@ -111,6 +114,19 @@ class PlatformDataTest(unittest.TestCase):
             platform_data.api_graph_search(proj, "x", kind="bogus")
         with self.assertRaises(ValueError):
             platform_data.api_graph_search(proj, "x", mode="bogus")
+
+    def test_graph_view_keeps_invokes_edges(self):
+        """H-068: a script run by path is its own edge type, shown and not an orphan."""
+        proj = _make_sample_project()
+        self.addCleanup(shutil.rmtree, proj, True)
+        ov = platform_data.api_graph(proj, None)
+        self.assertEqual(ov["invoke_edges"], [{"source": "src/api.py", "target": "bin/run.py", "type": "invokes",
+                                               "detail": ".agent-spec/bin/run.py"}])
+        self.assertNotIn("bin/run.py", ov["orphans"], "invoked by path is wired")
+        self.assertTrue(all(e["type"] == "imports" for e in ov["edges"]), "imports stay in their own list")
+        detail = platform_data.api_graph_node(proj, "bin/run.py")
+        self.assertEqual([(w["type"], w["direction"], w["other"]) for w in detail["integration"]],
+                         [("invokes", "incoming", "src/api.py")])
 
     def test_graph_cache_invalidates_on_rewrite(self):
         proj = _make_sample_project()

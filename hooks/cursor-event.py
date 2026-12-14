@@ -16,13 +16,16 @@ The dashboard builds traces from these rows: `generation_id` is the request (tra
 is how DV-002 records live fixtures.
 
 Allowed-code reason: plumbing (and latency: the hook runs on every tool call, so it must
-be cheap and never block the agent). It prints nothing and always exits 0.
+be cheap and never block the agent). It always exits 0, and prints nothing except H-074's
+first-touch fact: `{"additional_context": ...}` on the postToolUse of the first read or edit
+of a file in a chat, when an active fact is linked to that file.
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import uuid
@@ -33,6 +36,12 @@ GRAPH_CHANGING_TOOLS = frozenset({"Shell", "run_terminal_cmd", "Write", "Delete"
 MAX_STDIN = 1 << 20
 TEXT_CAP = {"prompt": 500, "text": 2000, "task": 500, "summary": 2000, "description": 200,
             "error_message": 500}
+# H-074: tools whose postToolUse names a file the agent just read or changed.
+TOUCH_TOOLS = frozenset({"Read", "read_file", "ReadFile", "Write", "Edit", "StrReplace", "MultiEdit",
+                         "search_replace", "edit_file", "write"})
+TOUCH_EDGES = ("mentions", "touched")
+TYPE_ORDER = {"constraint": 0, "gotcha": 1, "decision": 2}
+FACT_MAX = 400
 EVENTS = ("beforeSubmitPrompt", "postToolUse", "postToolUseFailure", "subagentStart",
           "subagentStop", "afterFileEdit", "afterAgentResponse", "preCompact", "stop")
 
@@ -284,6 +293,153 @@ def _record(metrics: str, event: str, data: dict, redact) -> None:
         fh.write("\n")
 
 
+def check_reply(root: str, row: dict, text) -> bool:
+    """H-065: start the phantom-name check on the full reply, detached; the hook never waits.
+
+    `agent-spec-phantoms.py` writes its own row to metrics/phantoms.jsonl. Fail-open: no script,
+    no text or a spawn error records nothing. True when the check was started."""
+    script = os.path.join(root, ".agent-spec", "bin", "agent-spec-phantoms.py")
+    if not text or "`" not in str(text) or not os.path.isfile(script) or os.environ.get("AGENT_SPEC_PHANTOMS") == "0":
+        return False
+    cmd = [sys.executable, script, "check", "--project", root, "--event-id", str(row.get("id") or "")]
+    for key, flag in (("generation_id", "--generation-id"), ("conversation_id", "--conversation-id")):
+        if row.get(key):
+            cmd += [flag, str(row[key])]
+    try:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+        proc.stdin.write(str(text)[:MAX_STDIN].encode("utf-8", "replace"))
+        proc.stdin.close()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _fact(root: str, where: str):
+    """(type, digest-style line ≤ FACT_MAX bytes) from a fact file, or None if it is not active."""
+    path = os.path.realpath(os.path.join(root, where))
+    if not path.startswith(os.path.realpath(root) + os.sep):
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read(8192)
+    except OSError:
+        return None
+    meta, body = {}, text
+    if text.startswith("---\n") and "\n---" in text[4:]:
+        head, body = text[4:].split("\n---", 1)
+        for line in head.splitlines():
+            key, sep, val = line.partition(":")
+            if sep:
+                meta[key.strip()] = val.strip()
+    if (meta.get("status") or "active") != "active" or not meta.get("subject"):
+        return None
+    lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+    if not lines:
+        return None
+    line = "- [%s] %s: %s" % (meta.get("type") or "fact", meta["subject"], lines[0])
+    apply = next((ln for ln in lines[1:] if ln.startswith("**How to apply:**")), None)
+    if apply and len((line + " " + apply).encode("utf-8")) <= FACT_MAX:
+        line += " " + apply
+    raw = line.encode("utf-8")
+    if len(raw) > FACT_MAX:
+        cut = raw[:FACT_MAX - 3].decode("utf-8", "ignore")
+        line = cut[:cut.rfind(" ")] if " " in cut[len(line.split(":")[0]):] else cut
+        line = line.rstrip(" ,;:") + "…"
+    return meta.get("type") or "fact", line
+
+
+def _touched_path(root: str, data: dict):
+    obj = _as_dict(data.get("tool_input")) or {}
+    path = obj.get("file_path") or obj.get("path") or obj.get("target_file")
+    if not isinstance(path, str) or not path:
+        return None
+    full = os.path.realpath(path if os.path.isabs(path) else os.path.join(root, path))
+    base = os.path.realpath(root)
+    if not full.startswith(base + os.sep):
+        return None
+    return os.path.relpath(full, base).replace(os.sep, "/")
+
+
+def _digest_prefixes(metrics: str, conv: str) -> list:
+    """The `- [type] subject:` prefixes sessionStart already put in this chat, so the same fact
+    is never sent twice. Read once per chat, when its first-touch state is created."""
+    out, needle = [], conv.encode()
+    try:
+        with open(os.path.join(metrics, "injections.jsonl"), "rb") as fh:
+            for raw in fh:
+                if needle not in raw:
+                    continue
+                try:
+                    r = json.loads(raw)
+                except ValueError:
+                    continue
+                if r.get("conversation_id") == conv:
+                    out += [str(x).split(": ", 1)[0] + ":" for x in r.get("facts") or []]
+    except OSError:
+        pass
+    return out
+
+
+def first_touch(root: str, row: dict, data: dict):
+    """H-074: on the first read or edit of a file in a chat, the one active fact linked to it
+    (`memory/links.json` mentions/touched edges, LL-018), ≤ FACT_MAX bytes, once per file per
+    chat. Records the injection in metrics/injections.jsonl (source "first-touch") so LL-007
+    reinforcement and the request's Impact tab count it. Returns the context text or None."""
+    if os.environ.get("AGENT_SPEC_FIRST_TOUCH") == "0" or row.get("event") != "postToolUse":
+        return None
+    conv = row.get("conversation_id")
+    if row.get("tool_name") not in TOUCH_TOOLS or not conv or not isinstance(data, dict):
+        return None
+    rel = _touched_path(root, data)
+    spec = os.path.join(root, ".agent-spec")
+    links = _read_json(os.path.join(spec, "memory", "links.json")) if rel else None
+    if not isinstance(links, dict):
+        return None
+    cands = [i for i in links.get("items") or [] if isinstance(i, dict) and i.get("kind") == "fact"
+             and (i.get("status") or "active") == "active" and i.get("where")
+             and any(isinstance(e, list) and len(e) == 2 and e[0] in TOUCH_EDGES and e[1] == rel
+                     for e in i.get("edges") or [])]
+    if not cands:
+        return None
+    metrics = os.path.join(spec, "metrics")
+    state_path = os.path.join(metrics, "touched", re.sub(r"[^A-Za-z0-9_.-]", "_", str(conv))[:120] + ".json")
+    state = _read_json(state_path)
+    if not isinstance(state, dict):
+        state = {"files": [], "sent": _digest_prefixes(metrics, str(conv))}
+    if rel in state["files"]:
+        return None
+    state["files"].append(rel)
+    pick = None
+    for item in sorted(cands, key=lambda i: str(i.get("id") or ""), reverse=True):
+        fact = _fact(root, item["where"])
+        if fact and fact[1].split(": ", 1)[0] + ":" not in state["sent"]:
+            if pick is None or TYPE_ORDER.get(fact[0], 9) < TYPE_ORDER.get(pick[0], 9):
+                pick = fact
+    if pick:
+        state["sent"].append(pick[1].split(": ", 1)[0] + ":")
+    os.makedirs(os.path.dirname(state_path), exist_ok=True)
+    tmp = state_path + ".%d.tmp" % os.getpid()
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(state, fh)
+    os.replace(tmp, state_path)
+    if not pick:
+        return None
+    with open(os.path.join(metrics, "injections.jsonl"), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ts": row.get("ts"), "conversation_id": conv, "generation_id": row.get("generation_id"),
+                             "source": "first-touch", "file": rel, "tool_name": row.get("tool_name"),
+                             "facts": [pick[1]]}) + "\n")
+    return "Remembered about %s:\n%s" % (rel, pick[1])
+
+
 def main() -> int:
     try:
         default_event = sys.argv[1].lstrip("-") if len(sys.argv) > 1 else ""
@@ -307,6 +463,11 @@ def main() -> int:
             # HA-002: the session-end hook rebuilds the graph on the next stop. An empty file;
             # opening it is the whole cost on the per-tool-call path.
             open(os.path.join(root, ".agent-spec", ".graph-dirty"), "a").close()
+        if row["event"] == "afterAgentResponse" and isinstance(data, dict):
+            check_reply(root, row, data.get("text"))
+        context = first_touch(root, row, data) if row["event"] == "postToolUse" else None
+        if context:
+            sys.stdout.write(json.dumps({"additional_context": context}))
         if os.environ.get("AGENT_SPEC_HOOK_RECORD") and isinstance(data, dict):
             _record(metrics, row["event"], data, redact)
     except Exception:

@@ -13,6 +13,7 @@ Read-only: findings are reported, never applied.
 - id: diff
   ai: true
   agent: agent-spec-search
+  model: fast
   writes: []
   retries: 1
 - id: review
@@ -27,6 +28,7 @@ Read-only: findings are reported, never applied.
   needs: [review]
   ai: true
   agent: generalPurpose
+  model: standard
   writes: []
   retries: 1
 ```

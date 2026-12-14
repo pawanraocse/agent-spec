@@ -27,6 +27,8 @@ class ProposalsApiTest(ApiCase):
         spec = os.path.join(self.project, ".agent-spec")
         os.makedirs(os.path.join(spec, "bin"), exist_ok=True)
         shutil.copy(MEMORY, os.path.join(spec, "bin", "agent-spec-memory.py"))
+        shutil.copytree(os.path.join(os.path.dirname(MEMORY), "aspec_memory"),  # H-083: the package beside it
+                        os.path.join(spec, "bin", "aspec_memory"), ignore=shutil.ignore_patterns("__pycache__"))
 
     def post(self, body):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)

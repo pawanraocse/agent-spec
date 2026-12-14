@@ -296,6 +296,9 @@ def main():
             line = mod.build_experience(project, receipt, session, transcript)
             if line:  # None for a trivial session (LL-008)
                 mod.upsert_experience(project, line)
+            for fix in (mod.fail_fix_experiences(project, receipt.get("session_id"))
+                        if hasattr(mod, "fail_fix_experiences") else []):
+                mod.upsert_experience(project, fix)  # H-075: deduplicated by exp_id
         if hasattr(mod, "stage_friction"):
             mod.stage_friction(project, receipt)
     if nudge:

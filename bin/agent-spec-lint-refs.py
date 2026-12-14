@@ -92,9 +92,29 @@ def check(root):
     return problems
 
 
+SKILL_WARN_BYTES = 4096  # H-067: past this a skill body should move detail to reference.md
+
+
+def size_warnings(root):
+    """A warning, not a failure, for each SKILL.md over SKILL_WARN_BYTES: the body is re-sent
+    on every model call after the skill loads, so detail belongs in reference.md beside it."""
+    skills_dir = os.path.join(root, "skills")
+    out = []
+    for d in sorted(os.listdir(skills_dir)) if os.path.isdir(skills_dir) else []:
+        path = os.path.join(skills_dir, d, "SKILL.md")
+        if os.path.isfile(path):
+            size = os.path.getsize(path)
+            if size > SKILL_WARN_BYTES:
+                out.append("warning: skills/%s/SKILL.md is %d B (over %d B): move detail to reference.md"
+                           % (d, size, SKILL_WARN_BYTES))
+    return out
+
+
 def main():
     root = sys.argv[1] if len(sys.argv) > 1 else "."
     problems = check(root)
+    for w in size_warnings(root):
+        print(w)
     for p in problems:
         print(p)
     if problems:

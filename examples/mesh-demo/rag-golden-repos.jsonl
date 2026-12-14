@@ -1,0 +1,12 @@
+{"q": "how is a decimal order amount turned into whole integer cents", "expect": "acme-common:acme_common/money.py", "asked_from": "shop-ui", "made_by": "manual"}
+{"q": "rounding with quantize when converting an amount to cents", "expect": "acme-common:acme_common/money.py", "asked_from": "orders-worker", "made_by": "manual"}
+{"q": "which helper builds the payload for the order created event", "expect": "acme-common:acme_common/events.py", "asked_from": "orders-api", "made_by": "manual"}
+{"q": "what topic name is used when a new order is created", "expect": "acme-common:acme_common/events.py", "asked_from": "shop-ui", "made_by": "manual"}
+{"q": "where does the backend publish a message after an order is placed", "expect": "orders-api:orders_api/routes.py", "asked_from": "shop-ui", "made_by": "manual"}
+{"q": "which http route returns a single order by its id", "expect": "orders-api:orders_api/routes.py", "asked_from": "orders-worker", "made_by": "manual"}
+{"q": "create order handler reads the amount from the request body", "expect": "orders-api:orders_api/routes.py", "asked_from": "shop-ui", "made_by": "manual"}
+{"q": "producer send prints the topic and the message", "expect": "orders-api:orders_api/bus.py", "asked_from": "orders-worker", "made_by": "manual"}
+{"q": "who subscribes to orders created and bills each order", "expect": "orders-worker:orders_worker/consumer.py", "asked_from": "orders-api", "made_by": "manual"}
+{"q": "consumer loop that iterates messages after subscribing", "expect": "orders-worker:orders_worker/consumer.py", "asked_from": "acme-common", "made_by": "manual"}
+{"q": "how does the frontend place a new order over http with axios", "expect": "shop-ui:src/orders.js", "asked_from": "orders-api", "made_by": "manual"}
+{"q": "client call that gets an order from the orders api", "expect": "shop-ui:src/orders.js", "asked_from": "orders-worker", "made_by": "manual"}

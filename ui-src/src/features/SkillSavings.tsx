@@ -4,6 +4,7 @@ import { Num, Prov } from "../components/Num";
 import { Badge } from "../components/ui/badge";
 import { Card, CardHeader } from "../components/ui/card";
 import { cn } from "../lib/utils";
+import { useTrailLink } from "../components/Breadcrumbs";
 
 export type Lever = "graph" | "ranged_reads" | "subagents" | "writes";
 type Cost = { tokens: number; resend: number };
@@ -11,6 +12,7 @@ export type SessionSavings = {
   kept_out: number; resend_avoided: number; later_calls: number; by_lever: Record<Lever, number>; unsized?: Partial<Record<Lever, number>>;
   skill_cost: Cost; net_kept_out: number; net_resend_avoided: number;
   raw_code: { active: boolean; since_request: number | null; requests_on: number; requests: number; kept_out_while_on: number; skills?: string[] };
+  requests?: { trace_id: string; kept_out: number; tools: number }[];
   error?: string;
 };
 export type SavingsOverview = {
@@ -77,7 +79,9 @@ function Net({ net, cost }: { net: number; cost: Cost }) {
 
 /** Impact tab, top: what the raw-code rules saved across this whole chat so far. */
 export function SessionSavingsCard({ s }: { s?: SessionSavings | null }) {
+  const link = useTrailLink("Chat savings");
   if (!s || s.error || !s.kept_out) return null;
+  const saving = (s.requests ?? []).filter((r) => r.kept_out > 0);
   const rc = s.raw_code;
   return (
     <Card className="lg:col-span-2 border-success/40">
@@ -97,6 +101,19 @@ export function SessionSavingsCard({ s }: { s?: SessionSavings | null }) {
         </div>
         <Levers by={s.by_lever} unsized={s.unsized} />
       </div>
+      {saving.length ? (
+        <ul className="space-y-1 border-t border-border px-4 py-3 text-xs" aria-label="Requests that saved tokens">
+          {saving.map((r) => {
+            const i = (s.requests ?? []).indexOf(r) + 1;
+            return (
+              <li key={r.trace_id} className="flex items-center gap-2">
+                <Link to={link(`/requests/${encodeURIComponent(r.trace_id)}`)} className="hover:text-primary hover:underline">request #<Num p="measured">{i}</Num></Link>
+                <span className="ml-auto text-muted-foreground"><Num p="estimated">{n(r.kept_out)}</Num> kept out · <Num p="measured">{r.tools}</Num> tool calls</span>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
     </Card>
   );
 }

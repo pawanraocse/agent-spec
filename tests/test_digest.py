@@ -27,6 +27,8 @@ def make_project():
         src = os.path.join(BIN, name)
         if os.path.exists(src):
             shutil.copy(src, os.path.join(spec, "bin", name))
+    shutil.copytree(os.path.join(BIN, "aspec_memory"), os.path.join(spec, "bin", "aspec_memory"),  # H-083
+                    ignore=shutil.ignore_patterns("__pycache__"))
     with open(os.path.join(t, "app.py"), "w") as fh:
         fh.write("import os\n\ndef main():\n    return os.getcwd()\n")
     return t
@@ -267,6 +269,68 @@ def test_digest_over_the_cap_keeps_guidance_and_closing_tag():
     finally:
         os.chdir(cwd)
         shutil.rmtree(t)
+
+
+def _load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _ends_on_a_boundary(original, clipped):
+    """A clipped line is a prefix of the original followed by a space or clause mark, never mid-word."""
+    if not clipped.endswith("…"):
+        return clipped == original
+    kept = clipped[:-1]
+    return original.startswith(kept) and original[len(kept)] in " .,;:—-"
+
+
+def test_clip_text_ends_on_a_clause_then_a_word():
+    """H-066: cut at the last sentence or clause end under the cap, else at a word end."""
+    mod = _load(os.path.join(BIN, "agent-spec-digest.py"), "digest_clip")
+    clause = "Commit the wave 0 work and the rebuilt bundle; then see CI green and look at both halves"
+    out = mod._clip_text(clause, 80)
+    assert out == "Commit the wave 0 work and the rebuilt bundle…", out
+    words = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda"
+    out = mod._clip_text(words, 30)
+    assert out == "alpha beta gamma delta…", out
+    assert _ends_on_a_boundary(words, out)
+    dash = "Graph context ranking is tuned on evals — damping symbol hits in large files by a power law"
+    out = mod._clip_text(dash, 70)
+    assert out == "Graph context ranking is tuned on evals…", out
+    exact = "one two three four"
+    assert mod._clip_text(exact + " five", len(exact) + 1) == exact + "…", "a cut on a space keeps the word"
+    assert mod._clip_text("short", 140) == "short"
+
+
+def test_this_repos_open_and_remembered_lines_never_end_mid_word():
+    """H-066 over this repo's own snapshot and facts, when the clone has them (.agent-spec is untracked)."""
+    spec_dir = os.path.join(REPO_DIR, ".agent-spec")
+    snap = os.path.join(spec_dir, "SESSION-SNAPSHOT.md")
+    facts_dir = os.path.join(spec_dir, "memory", "facts")
+    if not (os.path.isfile(snap) and os.path.isdir(facts_dir)):
+        return
+    digest_mod = _load(os.path.join(BIN, "agent-spec-digest.py"), "digest_repo")
+    sys.path.insert(0, BIN)  # H-083: the memory code is the aspec_memory package beside the script
+    from aspec_memory.common import parse_fact
+    from aspec_memory.store import rule_line
+    with open(snap, encoding="utf-8") as fh:
+        text = fh.read()
+    checked = 0
+    for section in text.split("\n## ")[1:]:
+        for item in digest_mod._bullets("## " + section, "Open", 20):
+            assert _ends_on_a_boundary(item, digest_mod._clip_text(item, 140)), item
+            checked += 1
+    for name in sorted(os.listdir(facts_dir)):
+        if not name.endswith(".md"):
+            continue
+        fact = parse_fact(os.path.join(facts_dir, name))
+        body = (fact or {}).get("body") or ""
+        first = next((l.strip() for l in body.strip().split("\n") if l.strip()), "")
+        assert _ends_on_a_boundary(first, rule_line(body)), name
+        checked += 1
+    assert checked, "the repo had a snapshot and facts but no line was checked"
 
 
 if __name__ == "__main__":

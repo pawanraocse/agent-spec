@@ -132,6 +132,37 @@ class CursorEventTest(unittest.TestCase):
         self.assertIn("login test fails", row["text"])
         self.assertGreater(row["text_chars"], 0)
 
+    def test_reply_names_are_checked_detached(self):
+        """H-065: the reply's backticked names are checked by agent-spec-phantoms.py, started
+        detached, and land in phantoms.jsonl keyed by the reply's event id."""
+        import shutil
+        import time
+        bin_dir = os.path.join(self.root, ".agent-spec", "bin")
+        os.makedirs(bin_dir)
+        shutil.copy(os.path.join(REPO, "bin", "agent-spec-phantoms.py"), bin_dir)
+        with open(os.path.join(self.root, "auth.py"), "w") as fh:
+            fh.write("def login():\n    pass\n")
+        payload = fixture("afterAgentResponse", self.root)
+        payload["text"] = "Fixed `auth.py`; `session_cache.py` was never there."
+        started = time.monotonic()
+        rows = self.run_hook(payload)
+        hook_s = time.monotonic() - started
+        out = os.path.join(self.root, ".agent-spec", "metrics", "phantoms.jsonl")
+        deadline = time.monotonic() + 10
+        while not os.path.isfile(out) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        with open(out) as fh:
+            got = json.loads(fh.readlines()[-1])
+        self.assertEqual((got["event_id"], got["conversation_id"]), (rows[0]["id"], "conv-fixture-1"))
+        self.assertEqual((got["names"], got["phantoms"]), (2, ["session_cache.py"]))
+        self.assertLess(hook_s, 5)  # generous on CI: the hook itself never waits for the check
+
+    def test_reply_check_is_off_without_the_script_or_backticks(self):
+        payload = fixture("afterAgentResponse", self.root)
+        payload["text"] = "No names here."
+        self.run_hook(payload)
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".agent-spec", "metrics", "phantoms.jsonl")))
+
     def test_pre_compact(self):
         row = self.one("preCompact")
         self.assertEqual((row["trigger"], row["context_tokens"], row["context_usage_percent"]), ("auto", 120000, 85))

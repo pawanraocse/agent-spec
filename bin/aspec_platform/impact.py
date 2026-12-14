@@ -212,11 +212,36 @@ def injection_row(project, session_id):
                     row = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(row, dict) and row.get("conversation_id") == session_id:
+                if (isinstance(row, dict) and row.get("conversation_id") == session_id
+                        and row.get("source") != "first-touch"):
                     last = row
     except OSError:
         return None
     return last
+
+
+def touch_rows(project, request_id):
+    """H-074: the first-touch fact injections of one request (injections.jsonl rows with
+    source "first-touch" and this generation_id), oldest first."""
+    if not request_id:
+        return []
+    path = os.path.join(common.agent_spec_dir(project), "metrics", "injections.jsonl")
+    needle, out = request_id.encode(), []
+    try:
+        with open(path, "rb") as fh:
+            for line in fh:
+                if needle not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(row, dict) and row.get("source") == "first-touch"
+                        and row.get("generation_id") == request_id):
+                    out.append(row)
+    except OSError:
+        return []
+    return out
 
 
 def injected_facts(conn, lines):
@@ -389,17 +414,20 @@ def for_request(project, conn, trace, spans, context=None) -> dict:
     sub = [r for r in rows if r["in_subagent"]]
     count = lambda rs, cat: sum(1 for r in rs if r["category"] == cat)
     ctx_bytes = sum(r["bytes"] or 0 for r in main)
-    kept_out = sum(r["bytes"] or 0 for r in sub)
-    avoided = {
-        "graph": sum(r["avoided"] for r in rows if r["category"] == "graph" and not r["in_subagent"]),
-        "ranged_reads": sum(r["avoided"] for r in main if r["category"] == "read"),
-        "subagents": kept_out,
-    }
-    total_avoided = sum(avoided.values())
+    # H-077: the request's savings are the ledger's, priced by skill_savings.for_session over
+    # this one request (kept-out tokens per lever do not depend on the rest of the chat).
+    from . import skill_savings  # here, not at the top: skill_savings imports this module
+    ledger_rows = skill_savings.for_session(project, conn, [trace], {trace.get("trace_id"): spans})["requests"]
+    by_lever = ledger_rows[0]["by_lever"] if ledger_rows else {}
+    avoided_tok = {k: int(by_lever.get(k) or 0) for k in skill_savings.LEVERS}
     breakdown = ((context or {}).get("budget") or {}).get("breakdown") or {}
     harness = {k: breakdown.get(k) for k in HARNESS_PARTS if isinstance(breakdown.get(k), int)}
     injection = injection_row(project, trace.get("session_id") or "")
     facts = injected_facts(conn, (injection or {}).get("facts"))
+    touched = []
+    for r in touch_rows(project, trace.get("trace_id") or ""):
+        for f in injected_facts(conn, r.get("facts")):
+            touched.append(dict(f, file=r.get("file"), tool_name=r.get("tool_name")))
     # Only the hooks record every tool-output size. Cursor's local store keeps result text for
     # shell and glob calls but not file reads or ripgrep, so a per-request figure would be a
     # false zero; the page says "not recorded" instead.
@@ -422,13 +450,13 @@ def for_request(project, conn, trace, spans, context=None) -> dict:
             "guard_blocks": sum(1 for s in spans if s.get("kind") == "guard"),
         },
         "tokens": {
-            "context_in": _tok(ctx_bytes), "avoided": _tok(total_avoided),
-            "avoided_by": {k: _tok(v) for k, v in avoided.items()},
-            "plain_cursor": _tok(ctx_bytes + total_avoided),
+            "context_in": _tok(ctx_bytes), "avoided": sum(avoided_tok.values()),
+            "avoided_by": avoided_tok, "model": "savings-ledger",
+            "plain_cursor": _tok(ctx_bytes) + sum(avoided_tok.values()),
             "provenance": "estimated",
         },
         "rules": rules,
-        "memory": {"facts": facts, "digest_bytes": _int((injection or {}).get("digest_bytes")),
+        "memory": {"facts": facts, "touched": touched, "digest_bytes": _int((injection or {}).get("digest_bytes")),
                    "recorded": injection is not None, "provenance": "measured"},
         "harness": {"tokens": harness, "total": sum(harness.values()) if harness else None,
                     "breakdown": _harness_breakdown(project, harness, trace.get("skills") or []),

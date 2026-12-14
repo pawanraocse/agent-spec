@@ -222,7 +222,9 @@ Approving one writes `.agent-spec/memory/learned-rules.json` and regenerates
 
 ### 6.7 Memory CLI
 
-`bin/agent-spec-memory.py` is the only writer of fact files. The main verbs:
+`bin/agent-spec-memory.py` is the only writer of fact files. It is a thin entry point; the code is the
+`bin/aspec_memory/` package beside it (`common`, `store`, `links`, `snapshots`, `reinforce`, `consolidate`,
+`cli`), which `install.sh` copies with it. The main verbs:
 
 | Verb | Does |
 |---|---|
@@ -400,7 +402,10 @@ a read of its `SKILL.md`, creates its span in Activity with no further work.
 ### 8.2 Developing the UI
 
 Develop the UI in `ui-src/` with `npm run dev` (proxying the API), then `npm run build`. The build
-fails if the initial gzip passes its 400 KB budget (currently about 169 KB).
+fails if the initial gzip passes its 400 KB budget (currently about 170 KB). The built `ui/dist/` is
+not tracked (H-084): `install.sh` runs `bin/agent-spec-ui-dist.py ensure`, which keeps a bundle stamped
+with this checkout's `ui-src` tree, else builds it, else downloads the release asset that
+`.github/workflows/release.yml` attaches to every `v*` tag.
 
 ## 9. Workflows and the SDLC pipeline
 

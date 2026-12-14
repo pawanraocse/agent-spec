@@ -75,6 +75,23 @@ with open(os.path.join(gdir, "knowledge-graph.json"), "w", encoding="utf-8") as 
         "external": [["json", 1]],
         "unresolved_imports": {},
     }, fh)
+# H-076: one ranged read of a real file in the same request, so the savings ledger has a row
+# that drills to this chat and on to the request.
+with open(os.path.join(repo, "tests", "fixtures", "hooks", "postToolUse.json"), encoding="utf-8") as fh:
+    ranged = json.load(fh)
+ranged.update(workspace_roots=[root], tool_use_id="tu-ranged-1", tool_output=json.dumps({"content_length": 25}),
+              tool_input={"file_path": os.path.join(root, "src", "auth.py"), "offset": 1, "limit": 1})
+subprocess.run([sys.executable, os.path.join(repo, "hooks", "cursor-event.py")], input=json.dumps(ranged),
+               text=True, check=True)
 with open(os.path.join(gdir, ".status.json"), "w", encoding="utf-8") as fh:
     json.dump({"state": "ok", "duration_ms": 12, "reparsed": 2, "files": 2}, fh)
 print(root)
+
+# H-081: a small two-repo mesh graph for the repo constellation.
+with open(os.path.join(gdir, "mesh-graph.json"), "w", encoding="utf-8") as fh:
+    json.dump({"version": "1", "repos": [{"id": "orders-api"}, {"id": "acme-common"}],
+               "nodes": [{"id": "orders-api:routes.py", "repo": "orders-api", "path": "routes.py"},
+                         {"id": "orders-api:bus.py", "repo": "orders-api", "path": "bus.py"},
+                         {"id": "acme-common:money.py", "repo": "acme-common", "path": "money.py"}],
+               "edges": [{"source": "orders-api:routes.py", "target": "acme-common:money.py", "type": "imports", "cross_repo": True},
+                         {"source": "orders-api:routes.py", "target": "orders-api:bus.py", "type": "imports"}]}, fh)

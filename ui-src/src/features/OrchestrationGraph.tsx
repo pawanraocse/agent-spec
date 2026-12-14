@@ -91,7 +91,7 @@ export default function OrchestrationGraph({ spans, provenance, selected, hovere
   const view = useMemo(() => planView(buildView(spans), catalog), [spans, catalog]);
   const { nodes, edges } = useMemo(() => {
     const g = new dagre.graphlib.Graph();
-    g.setGraph({ rankdir: "LR", nodesep: 14, ranksep: 70, marginx: 10, marginy: 10 });
+    g.setGraph({ rankdir: "LR", nodesep: 18, ranksep: 120, marginx: 16, marginy: 16 });
     g.setDefaultEdgeLabel(() => ({}));
     view.forEach((v) => g.setNode(v.id, { width: W, height: H }));
     view.forEach((v) => v.parent && g.setEdge(v.parent, v.id));
@@ -128,6 +128,10 @@ export default function OrchestrationGraph({ spans, provenance, selected, hovere
         source: v.parent!,
         target: v.id,
         label: wide.has(v.parent!) ? undefined : label,
+        labelStyle: { fill: "hsl(var(--muted-foreground))", fontSize: 10 },
+        labelBgStyle: { fill: "hsl(var(--card))", fillOpacity: 0.92 },
+        labelBgPadding: [4, 2] as [number, number],
+        labelBgBorderRadius: 3,
         animated: v.span.status === "running",
         markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14 },
         style: { stroke: danger ? "hsl(var(--danger))" : "hsl(var(--border))", strokeWidth: 1.4 },

@@ -79,6 +79,8 @@ export type GraphOverview = {
   edges: GraphEdge[];
   integration_edges?: GraphEdge[];
   ambiguous_edges?: GraphEdge[];
+  /** Script-to-script edges: one script runs another by path (H-068). */
+  invoke_edges?: GraphEdge[];
   stats: Record<string, unknown> & {
     files?: number;
     internal_edges?: number;
@@ -237,6 +239,8 @@ export type ThemePalette = {
   danger: string;
   warning: string;
   accent: string;
+  /** `invokes` edges: a script run by path. */
+  invoke: string;
   mutedLink: string;
 };
 
@@ -250,6 +254,7 @@ export function readThemePalette(): ThemePalette {
       danger: "#dc2626",
       warning: "#d97706",
       accent: "#7c3aed",
+      invoke: "#059669",
       mutedLink: "rgba(100, 116, 139, 0.22)",
     };
   }
@@ -260,6 +265,7 @@ export function readThemePalette(): ThemePalette {
     danger: "#f87171",
     warning: "#fbbf24",
     accent: "#a78bfa",
+    invoke: "#34d399",
     mutedLink: "rgba(148, 163, 184, 0.22)",
   };
 }
@@ -271,6 +277,8 @@ export type ViewportFilter = {
   showAllUnlinked: boolean;
   showWires: boolean;
   showAmbiguous: boolean;
+  /** Draw `invokes` edges; omitted means shown. */
+  showInvokes?: boolean;
   capNodes: boolean;
   focusId: string | null;
   highlightFiles: Set<string>;
@@ -282,11 +290,12 @@ export function selectViewportGraph(
 ): { nodes: GraphNode[]; links: GraphEdge[]; capped: boolean; totalMatched: number } {
   if (!overview) return { nodes: [], links: [], capped: false, totalMatched: 0 };
 
-  const rawEdges = [...(overview.edges ?? []), ...(overview.integration_edges ?? []), ...(overview.ambiguous_edges ?? [])];
+  const rawEdges = [...(overview.edges ?? []), ...(overview.integration_edges ?? []), ...(overview.ambiguous_edges ?? []), ...(overview.invoke_edges ?? [])];
   const allRawEdges = rawEdges.filter((e) => {
     const et = e.type ?? "imports";
     if ((et === "http" || et === "message") && !opts.showWires && opts.lens !== "wires") return false;
     if (et === "imports_ambiguous" && !opts.showAmbiguous) return false;
+    if (et === "invokes" && opts.showInvokes === false) return false;
     return true;
   });
 

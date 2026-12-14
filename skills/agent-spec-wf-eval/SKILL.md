@@ -17,6 +17,7 @@ missing keys and the workflow stops there rather than scoring a partial set.
 - id: collect
   ai: true
   agent: agent-spec-search
+  model: fast
   writes: []
   retries: 1
 - id: judge
@@ -30,6 +31,7 @@ missing keys and the workflow stops there rather than scoring a partial set.
   needs: [judge]
   ai: true
   agent: generalPurpose
+  model: fast
   writes: []
 ```
 

@@ -66,7 +66,7 @@ const MOVED: [string, string][] = [
   ["sessions", "/chats"], ["sessions/:id", "/chats/:id"], ["project/sessions", "/chats"], ["project/sessions/:id", "/chats/:id"],
   ["project/runs", "/runs"], ["project/runs/:id", "/runs/:id"],
   ["project/risk", "/risk"], ["project/proposals", "/proposals"], ["project/automations", "/automations"],
-  ["knowledge", "/project/memory"], ["governance", "/project/health"], ["inbox", "/risk"], ["activity", "/requests"],
+  ["memory", "/project/memory"], ["knowledge", "/project/memory"], ["governance", "/project/health"], ["inbox", "/risk"], ["activity", "/requests"],
 ];
 
 export default function App() {

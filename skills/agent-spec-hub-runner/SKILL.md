@@ -25,6 +25,7 @@ Repeat until `$RUN status <run_id>` shows no `ready` steps:
 
 1. Take every step in `ready`.
 2. `$RUN step-start <run_id> <step> --agent <A> --model <tier> [--inputs-json J]`
+   - `<tier>` is the step's `model:` (`fast` gather and summarise, `standard` checks, `deep` analysis); pass the same tier to the Task call.
    - `"reuse": true` → skip the work; its `output` file is the result.
 3. Run the step as a Task subagent: `agent-spec-search` for read-only lookups,
    `generalPurpose` otherwise. Prompt = step prompt + the `context` that `step-start`
@@ -44,9 +45,11 @@ Repeat until `$RUN status <run_id>` shows no `ready` steps:
 
 ## Parallel
 
-- Independent ready steps → parallel Task calls in one message.
-- Disjoint, non-empty `writes` sets → parallel.
-- Overlapping `writes`, or any `writes` when the workspace has no git → serialize.
+- `$RUN status` decides: run every step in `ready` as parallel Task calls in one message; a step
+  in `waiting` names the step it waits behind and the shared files. Never start a waiting step.
+- A step with `targets:` and no `writes:` gets `writes` from the blast radius of its targets at
+  `start`; the dashboard's parallel-steps automation off puts the next run in sequence.
+- Any `writes` when the workspace has no git → serialize.
 
 ## Retry
 

@@ -176,11 +176,12 @@ def folder_path(uri: str) -> str:
     return uri
 
 
-def _fmt_relative_time(ts_ms):
-    if not ts_ms:
-        return "recently"
+def _fmt_relative_time(ts_ms, fallback_ms=None):
+    ts = ts_ms or fallback_ms
+    if not ts:
+        return "time unknown"
     now_ms = time.time() * 1000
-    diff_sec = max(0, (now_ms - ts_ms) / 1000)
+    diff_sec = max(0, (now_ms - ts) / 1000)
     if diff_sec < 60:
         return "just now"
     if diff_sec < 3600:
@@ -415,7 +416,7 @@ def get_cursor_workspaces(project: str | None = None):
                 "name": name,
                 "createdAt": created,
                 "lastUpdatedAt": updated,
-                "relativeTime": _fmt_relative_time(updated),
+                "relativeTime": _fmt_relative_time(updated, created),
                 "isSubagent": bool(is_sub),
                 "subagentTypeName": sub_type or "",
                 "tokens": tokens,
@@ -735,7 +736,7 @@ def _session_detail(composer_id, project: str | None = None):
             "name": name,
             "createdAt": created,
             "lastUpdatedAt": updated,
-            "relativeTime": _fmt_relative_time(updated),
+            "relativeTime": _fmt_relative_time(updated, created),
             "isSubagent": bool(is_sub),
             "subagentTypeName": sub_type or "",
             "contextTokensUsed": comp_data.get("contextTokensUsed") or 0,

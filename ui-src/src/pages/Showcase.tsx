@@ -8,6 +8,7 @@ import { Badge } from "../components/ui/badge";
 import { Card, CardHeader, Empty } from "../components/ui/card";
 import { cn, fmtMs, relTime } from "../lib/utils";
 import { SavingsHero, type SavingsOverview } from "../features/SkillSavings";
+import { SavingsLedger, type Ledger } from "../features/SavingsLedger";
 
 type Score = { hit1: number; hitk: number; mrr: number; semantic_weight?: number };
 type Arm = { cases: number; correct: number; tokens_in: number; tokens_out: number; tools: number; ms: number };
@@ -26,6 +27,7 @@ type Showcase = {
             examples: { q: string; expect: string; keyword_rank: number | null }[] } | null;
     history: { ts: string; label: string; cases: number; modes: Record<string, Score> }[];
     fusion: { semantic_weight: number; tuned_at: string | null; cases: number } | null;
+    repos?: { ok: boolean; k: number; cases: number; all: Score; repos: Record<string, Score & { cases: number }>; searched: string[] } | null;
   };
   bench: BenchRun | null;
   skill_bench?: BenchRun | null;
@@ -210,6 +212,26 @@ function Rag({ rag }: { rag: Showcase["rag"] }) {
             </tbody>
           </table>
         ) : <Empty title="Run the RAG eval" hint={<code>agent-spec-platform.py rag-eval --build</code>} />}
+        {rag.repos?.ok ? (
+          <table className="w-full text-xs lg:col-span-1" data-testid="rag-repos">
+            <caption className="pb-1 text-left text-muted-foreground">
+              Across the mesh: <Num p="measured">{rag.repos.cases}</Num> questions answered in another repo, searched over <Num p="measured">{rag.repos.searched.length}</Num> indexes
+            </caption>
+            <thead className="text-left text-muted-foreground">
+              <tr><th className="py-1 font-medium">Answer in</th><th className="font-medium">hit@<Num p="measured">{1}</Num></th><th className="font-medium">hit@<Num p="measured">{rag.repos.k}</Num></th><th className="font-medium">MRR</th></tr>
+            </thead>
+            <tbody>
+              {[...Object.entries(rag.repos.repos), ["all repos", rag.repos.all] as const].map(([rid, sc]) => (
+                <tr key={rid} className={cn("border-t border-border", rid === "all repos" && "font-semibold")}>
+                  <td className="py-1.5">{rid}</td>
+                  <td className="tabular"><Num p="measured">{p100(sc.hit1)}</Num></td>
+                  <td className="tabular"><Num p="measured">{p100(sc.hitk)}</Num></td>
+                  <td className="tabular"><Num p="measured">{sc.mrr.toFixed(3)}</Num></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : null}
         <div className="space-y-2 text-xs">
           <div className="flex justify-between"><span className="text-muted-foreground">Indexed chunks</span><span className="tabular"><Num p="measured">{n(chunks)}</Num></span></div>
           <div className="flex justify-between"><span className="text-muted-foreground">Embedded</span><span className="tabular"><Num p="measured">{n(vectors)}</Num></span></div>
@@ -265,6 +287,7 @@ function FirstRun({ rag }: { rag: Showcase["rag"] }) {
 export function Showcase() {
   const q = useQuery({ queryKey: ["showcase"], queryFn: () => apiGet<Showcase>("/api/showcase"), refetchInterval: 15000 });
   const sv = useQuery({ queryKey: ["skill-savings"], queryFn: () => apiGet<SavingsOverview>("/api/skill-savings"), refetchInterval: 15000 });
+  const lg = useQuery({ queryKey: ["savings-ledger"], queryFn: () => apiGet<Ledger>("/api/savings/ledger"), refetchInterval: 30000 });
   const d = q.data;
   if (q.isLoading) return <div className="p-6 text-sm text-muted-foreground">Loading…</div>;
   if (!d) return <div className="p-6"><Empty title="Showcase unavailable" hint={String(q.error ?? "")} /></div>;
@@ -297,6 +320,7 @@ export function Showcase() {
       </div>
 
       <SavingsHero o={sv.data} />
+      <SavingsLedger l={lg.data} />
 
       {d.skill_bench?.skill ? (
         <Bench b={d.skill_bench} pair={["skill", "plain"]}

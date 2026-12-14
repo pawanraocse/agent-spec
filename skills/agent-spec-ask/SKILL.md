@@ -31,6 +31,7 @@ graph and, with `--sources`, each hit's text. Narrow it when the question names 
 | about rules, skills, instructions | `--kind rule` |
 | about a decision or constraint | `--kind memory,doc` |
 | one conversation | `--session <conversation_id>` |
+| spans the repos in this hub's mesh (`.agent-spec/mesh.json`) | `--repos all`, or `--repos <id>,<id>`; cite as `repo:path:lines` |
 
 For one request's tools, edits and failures, follow a `request <id>` hit with
 `agent-spec-platform.py trace --request <id>`; for its measured outcome,

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FolderPlus, GitBranch, Network, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { apiGet, apiPost } from "../api/client";
 import { Num, Stat } from "../components/Num";
 import { Badge } from "../components/ui/badge";
@@ -22,7 +22,10 @@ const short = (s: string | null) => (s ? s.slice(0, 7) : "—");
 
 /** P3-006 / P3-007: every repo in the mesh with its freshness and drift, how the repos call each
  *  other, and a file's cross-repo blast radius; add or remove a repo without a terminal. */
+const RepoConstellation = lazy(() => import("../features/RepoConstellation").then((m) => ({ default: m.RepoConstellation })));
+
 export function Repos() {
+  const [show3d, setShow3d] = useState(false);
   const qc = useQueryClient();
   const [path, setPath] = useState("");
   const [rid, setRid] = useState("");
@@ -45,6 +48,12 @@ export function Repos() {
         <Stat label="Cross-repo links" value={d.pairs.reduce((a, p) => a + p.total, 0)} p="measured" hint={<><Num p="measured">{d.pairs.length}</Num> repo pairs</>} />
         <Stat label="Drifted" value={drifted} p="measured" hint={drifted ? "HEAD moved since the mesh build" : "every repo at its built SHA"} />
       </div>
+
+      <div className="flex justify-end">
+        <button type="button" data-figure-exempt aria-pressed={show3d} onClick={() => setShow3d(!show3d)}
+          className="rounded-md border border-border px-2 py-1 text-xs hover:bg-muted">{show3d ? "Hide 3D view" : "Show 3D view"}</button>
+      </div>
+      {show3d ? <Suspense fallback={<p className="text-xs text-muted-foreground">Loading the constellation…</p>}><RepoConstellation /></Suspense> : null}
 
       <Card>
         <CardHeader title="Repos" subtitle="Built SHA against HEAD now; tokens are this machine's requests in that folder." />

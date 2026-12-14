@@ -17,7 +17,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MIGRATIONS = ["schema.sql", "schema_v2_demo_seed.sql", "schema_v3_traces.sql", "schema_v4_retrieval.sql",
               "schema_v5_memory_links.sql", "schema_v6_consolidation.sql"]
 SCHEMA_VERSION = len(MIGRATIONS)
-BUSY_TIMEOUT_MS = 5000
+BUSY_TIMEOUT_MS = 15000
+
+
+def _is_unc(path: str) -> bool:
+    """True for UNC / network shares (e.g. Windows reading \\\\wsl.localhost\\...), where SQLite
+    WAL shared-memory (-shm) locks stall or fail across connections."""
+    s = os.fspath(path)
+    return s.startswith("\\\\") or s.startswith("//")
 
 
 class SchemaError(RuntimeError):
@@ -35,13 +42,21 @@ def db_path(project=None) -> str:
 def connect(path=None, readonly: bool = False) -> sqlite3.Connection:
     """Open the database (creating parent directories) with WAL, FK and a busy timeout."""
     path = path or db_path()
+    unc = _is_unc(path)
     if readonly:
-        conn = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=BUSY_TIMEOUT_MS / 1000,
-                               check_same_thread=False)
+        if unc:
+            conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_MS / 1000, check_same_thread=False)
+            conn.execute("PRAGMA query_only=ON")
+        else:
+            conn = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=BUSY_TIMEOUT_MS / 1000,
+                                   check_same_thread=False)
     else:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_MS / 1000, check_same_thread=False)
-        _wal(conn)
+        if unc:
+            conn.execute("PRAGMA journal_mode=DELETE")
+        else:
+            _wal(conn)
         conn.execute("PRAGMA synchronous=NORMAL")
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")

@@ -8,6 +8,8 @@ import { ContextExplorer } from "../features/ContextExplorer";
 import { SessionSavingsCard, type SessionSavings } from "../features/SkillSavings";
 import { SessionCompare, type CompareResult } from "../features/SessionCompare";
 import { Play } from "lucide-react";
+import { Breadcrumbs } from "../components/Breadcrumbs";
+import { ContextGalaxy } from "../features/ContextGalaxy";
 import { Skeleton } from "../components/ui/skeleton";
 
 type SessionRow = {
@@ -39,11 +41,11 @@ export function SessionDetail() {
   const rawTab = searchParams.get("tab");
   const rawTurn = Number(searchParams.get("turn"));
   const initialTurn = Number.isFinite(rawTurn) && rawTurn > 0 ? rawTurn : null;
-  const tab: "context" | "timeline" | "savings" | "compare" =
-    rawTab === "timeline" || rawTab === "savings" || rawTab === "compare" || rawTab === "context"
+  const tab: "context" | "timeline" | "savings" | "compare" | "galaxy" =
+    rawTab === "timeline" || rawTab === "savings" || rawTab === "compare" || rawTab === "context" || rawTab === "galaxy"
       ? rawTab
       : "context";
-  const setTab = (next: "context" | "timeline" | "savings" | "compare", turnNum?: number) => {
+  const setTab = (next: "context" | "timeline" | "savings" | "compare" | "galaxy", turnNum?: number) => {
     const params: Record<string, string> = { tab: next };
     if (turnNum && turnNum > 0) params.turn = String(turnNum);
     setSearchParams(params, { replace: true });
@@ -122,6 +124,7 @@ export function SessionDetail() {
 
   return (
     <div className="space-y-6">
+      <Breadcrumbs current={tab === "savings" ? "Chat savings" : "Chat"} />
       {/* Detail Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
         <div>
@@ -233,7 +236,21 @@ export function SessionDetail() {
         >
           A/B compare
         </button>
+        <button
+          type="button"
+          className={`pb-2 font-medium border-b-2 transition-colors ${
+            tab === "galaxy"
+              ? "border-primary text-primary"
+              : "border-transparent text-muted-foreground hover:text-foreground"
+          }`}
+          onClick={() => setTab("galaxy")}
+          data-figure-exempt
+        >
+          3D context
+        </button>
       </div>
+
+      {tab === "galaxy" && <ContextGalaxy sessionId={id} />}
 
       {/* Tab: Context Explorer */}
       {tab === "context" && (

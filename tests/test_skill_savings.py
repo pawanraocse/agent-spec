@@ -82,7 +82,8 @@ class SkillSavingsTest(unittest.TestCase):
     def test_subagent_calls_do_not_resend_the_skill_and_kept_bytes_count_later_main_calls(self):
         rows = [
             ev(11, "beforeSubmitPrompt", "c2", "h1", prompt="/agent-spec-raw-code-full sweep"),
-            ev(12, "subagentStart", "c2", "h1", subagent_id="sub1", subagent_type="agent-spec-search", task="find x"),
+            ev(12, "subagentStart", "c2", "h1", subagent_id="sub1", subagent_type="agent-spec-search", task="find x",
+               subagent_model="fast"),
             ev(13, "postToolUse", "sub1", "h1", tool_name="Read", target="src/big.py", ranged=True, read_chars=2000, status="ok"),
             ev(14, "postToolUse", "sub1", "h1", tool_name="Grep", target="pattern=x", status="ok"),
             ev(15, "subagentStop", "c2", "h1", subagent_type="agent-spec-search", task="find x", status="completed"),
@@ -102,6 +103,11 @@ class SkillSavingsTest(unittest.TestCase):
         self.assertEqual(s["skill_cost"]["resend"], cost * 2)
         self.assertEqual(s["by_lever"]["subagents"], 500)               # 2,000 chars read inside the subagent
         self.assertEqual(s["resend_avoided"], 500 * 2)                  # re-sent on the 2 main calls after it
+        # H-070: the ledger's subagent row says which model the subagent ran on, from its span
+        self.assertEqual(s["by_source"]["subagent:agent-spec-search"]["models"], ["fast"])
+        led = skill_savings.ledger(self.project, None, tr, sp)
+        row = next(r for r in led["sources"] if r["id"] == "subagent:agent-spec-search")
+        self.assertEqual((row["kind"], row["models"]), ("subagent", ["fast"]))
 
     def test_payback_leaves_out_chats_without_tool_sizes(self):
         hook = [t for t in self.traces if t["session_id"] == "c1"]
@@ -123,6 +129,40 @@ class SkillSavingsTest(unittest.TestCase):
         self.assertEqual(o["chats_with_raw_code"], 1)
         self.assertIsNone(o["compare"]["lift"])                     # 2 vs 0 comparable requests: no ratio
         self.assertEqual(o["top"][0]["session_id"], "c1")
+
+    def test_session_attributes_savings_to_sources_and_steering_skills(self):
+        s = self.session()
+        self.assertEqual(s["by_source"]["ranged_reads"]["kept_out"], 900)
+        self.assertEqual(s["by_source"]["targeted_edits"]["kept_out"], 990)
+        rc = s["by_skill"]["agent-spec-raw-code-full"]
+        self.assertEqual(rc["kept_out"], 1890)                      # both savings were in raw-code mode
+        self.assertEqual(rc["requests"], 2)                         # on for g1 and g2, off at /agent-spec-verbose
+        self.assertEqual(rc["net_resend_avoided"], rc["resend_avoided"] - rc["cost_resend"])
+
+    def test_ledger_total_matches_the_overview_and_drills_down_to_chats(self):
+        led = skill_savings.ledger(self.project, None, self.traces, self.spans)
+        ov = skill_savings.overview(self.project, None, self.traces, self.spans)
+        self.assertEqual((led["kept_out"], led["resend_avoided"]), (ov["kept_out"], ov["resend_avoided"]))
+        ids = [r["id"] for r in led["sources"]]
+        self.assertEqual(set(ids), {"ranged_reads", "targeted_edits"})
+        self.assertEqual(led["sources"][0]["top_chats"][0]["session_id"], "c1")
+        self.assertEqual(led["skills"][0]["skill"], "agent-spec-raw-code-full")
+        self.assertIsNone(led["potential"])                         # no database, no whole-file read count
+
+    def test_today_and_each_request_read_the_ledger(self):
+        """H-077: Today's fewer-tokens card and each request's Impact tab are the ledger's figures."""
+        from aspec_platform import impact, mission
+        led = skill_savings.ledger(self.project, None, self.traces, self.spans)
+        today = mission._value(self.project, None, [], self.traces, self.spans)
+        self.assertEqual((today["kept_out"], today["resend_avoided"]), (led["kept_out"], led["resend_avoided"]))
+        self.assertEqual(today["by_lever"], led["by_lever"])
+        self.assertEqual(sum(led["by_lever"].values()), led["kept_out"])
+        by = {}
+        for sp in self.spans:
+            by.setdefault(sp["trace_id"], []).append(sp)
+        per_request = sum(impact.for_request(self.project, None, t, by.get(t["trace_id"], []))["tokens"]["avoided"]
+                          for t in self.traces)
+        self.assertEqual(per_request, led["kept_out"], "request Impact tabs sum to the ledger total")
 
     def test_api_fields(self):
         detail = views.request_detail(self.project, None, "g2")

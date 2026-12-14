@@ -902,7 +902,7 @@ export function ContextExplorer({
                   <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
                     Turn breakdown (<Num p={data.provenance}>{activeTurnNode.children!.length}</Num> items)
                   </div>
-                  <ul className="max-h-48 space-y-1 overflow-auto pr-1">
+                  <ul tabIndex={0} aria-label="Turn breakdown" className="max-h-48 space-y-1 overflow-auto pr-1">
                     {activeTurnNode.children!.slice(0, 20).map((ch) => (
                       <li key={ch.id} className="rounded border border-border/60 bg-background/60 px-2 py-1.5">
                         <div className="flex items-center justify-between gap-2">

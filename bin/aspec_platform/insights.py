@@ -115,6 +115,29 @@ def gaps(conn, now=None, limit=200, project=None) -> list:
     return out[:limit]
 
 
+def critical_path(steps: list) -> dict:
+    """The longest dependency chain by wall time (H-072): {"steps": [names in order], "duration_ms": N}.
+
+    `steps` carry `name`, `duration_ms` and `needs` (names). A need that is not a recorded step
+    (skipped, not yet run) is ignored; a cycle cannot come from a validated workflow, and a
+    step met again on the current chain is not followed.
+    """
+    by_name = {s["name"]: s for s in steps}
+    best: dict = {}
+
+    def longest(name, seen=()):
+        if name in best:
+            return best[name]
+        s = by_name[name]
+        prev = max((longest(n, seen + (name,)) for n in s.get("needs") or [] if n in by_name and n not in seen),
+                   key=lambda r: r[0], default=(0, []))
+        best[name] = (prev[0] + int(s.get("duration_ms") or 0), prev[1] + [name])
+        return best[name]
+
+    total, chain = max((longest(n) for n in by_name), key=lambda r: r[0], default=(0, []))
+    return {"steps": chain, "duration_ms": total}
+
+
 def run_detail(conn, request_id):
     """Timeline, per-tool cost, subagent health and waterfall for one run; None when it does not exist."""
     row = conn.execute("SELECT * FROM requests WHERE request_id = ?", (request_id,)).fetchone()
@@ -131,7 +154,15 @@ def run_detail(conn, request_id):
             detail = json.loads(s.pop("detail_json") or "{}")
         except ValueError:
             detail = {}
-        s["context"] = detail.get("context") if isinstance(detail, dict) else None
+        detail = detail if isinstance(detail, dict) else {}
+        s["context"] = detail.get("context")
+        s["model"] = detail.get("model")
+        s["cost_usd"] = float(detail.get("cost_usd") or 0)
+        s["needs"] = [str(n) for n in detail.get("needs") or []]
+        s["writes"] = [str(w) for w in detail.get("writes") or []]
+        s["writes_from"] = detail.get("writes_from")
+        s["waited_for"] = [w for w in detail.get("waited_for") or [] if isinstance(w, dict)]
+        s["sequential"] = bool(detail.get("sequential"))
     ctx = [s["context"] for s in steps if isinstance(s.get("context"), dict)]
     tools = {}
     for s in steps:
@@ -155,8 +186,9 @@ def run_detail(conn, request_id):
                         "passthrough_bytes": sum(c.get("passthrough_bytes") or 0 for c in ctx),
                         "context_bytes": sum(c.get("context_bytes") or 0 for c in ctx)} if ctx else None,
             "tools": sorted(tools.values(), key=lambda t: (-t["tokens"], t["name"])),
+            "critical_path": critical_path(steps) if run.get("run_id") else None,
             "waterfall": [{"name": s["name"], "kind": s["kind"], "ordinal": s["ordinal"], "status": s["status"],
-                           "duration_ms": s["duration_ms"],
+                           "duration_ms": s["duration_ms"], "model": s["model"], "cost_usd": s["cost_usd"],
                            "tokens": s["tokens_input"] + s["tokens_output"] + s["tokens_cache_read"]} for s in steps]}
 
 

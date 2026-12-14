@@ -61,6 +61,11 @@ CHECKS = {
               ["Run 1: total minutes, network off (yes/no), every beat that failed or stalled",
                "Run 2: the same, after fixing run 1's failures",
                "demo-dryrun.py output attached (tee it to a log, then --attach)"]),
+    "H-070": ("Subagent model tiers: Cursor honours model: fast on the Free plan with Auto",
+              ["Cursor version and plan (Free, Auto model)",
+               "agent-spec-search and agent-spec-verify each ran without a model error (yes/no)",
+               "subagent_model recorded on their subagentStart rows (collected automatically)",
+               "If Cursor ignored or rejected the field: say so; the row reverts both to model: inherit"]),
     "T-042": ("Release v3.0.0",
               ["Not a live check: run this only after M0-M4 are closed",
                "Tag pushed (yes/no) and the release URL"]),
@@ -192,6 +197,22 @@ def collect(check, out, project, port, token=None):
             out.missing.append("dashboard at %s gave no requests (%s): start it with "
                                "AGENT_SPEC_TOKEN=<any> agent-spec-platform.py serve and pass the same --token"
                                % (base, (listing or {}).get("error", "empty") if isinstance(listing, dict) else "?"))
+    elif check == "H-070":
+        rows = _tail_jsonl(os.path.join(spec, "metrics", "events.jsonl"), 400)
+        if rows is None:
+            out.missing.append("%s/metrics/events.jsonl not found: is --project the folder the chat ran in?" % spec)
+        else:
+            starts = []
+            for line in rows:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("event") == "subagentStart":
+                    starts.append({k: r.get(k) for k in ("ts", "subagent_type", "subagent_model", "conversation_id")})
+            out.text("subagent-starts.json", json.dumps(starts, indent=1))
+            if not starts:
+                out.missing.append("no subagentStart rows in the last 400 events: run a sweep that uses a subagent")
     elif check == "H-042":
         if os.path.isdir(project) and project != PKG:
             code, text = _run(["bash", os.path.join(PKG, "check-install.sh"), project], cwd=PKG, timeout=120)
