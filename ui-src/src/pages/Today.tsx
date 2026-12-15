@@ -115,7 +115,7 @@ function AttentionRow({ item }: { item: Item }) {
   );
 }
 
-function Hero({ d }: { d: TodayData }) {
+function Hero({ d, level, onPick }: { d: TodayData; level: Level | null; onPick: (l: Level) => void }) {
   const need = d.counts.blocked + d.counts.broken;
   const v = d.value;
   return (
@@ -157,10 +157,14 @@ function Hero({ d }: { d: TodayData }) {
         </div>
         <div className="grid grid-cols-3 gap-3 text-center">
           {([["blocked", d.counts.blocked], ["broken", d.counts.broken], ["improve", d.counts.improve]] as [Level, number][]).map(([k, n]) => (
-            <div key={k} className="min-w-[88px] rounded-lg border border-border bg-background/60 px-3 py-2">
+            <button key={k} type="button" disabled={n === 0} aria-pressed={level === k}
+              title={n === 0 ? `No ${LEVEL[k].label.toLowerCase()} items` : `Show the ${n} ${LEVEL[k].label.toLowerCase()} item${n === 1 ? "" : "s"} below`}
+              onClick={() => onPick(k)}
+              className={cn("min-w-[88px] rounded-lg border bg-background/60 px-3 py-2 transition-colors enabled:hover:bg-muted/50 disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                level === k ? "border-primary ring-1 ring-primary" : "border-border")}>
               <div className={cn("metric text-2xl font-semibold", n === 0 ? "text-muted-foreground" : k === "blocked" ? "text-danger" : k === "broken" ? "text-warning" : "text-primary")}><Num p="measured">{n}</Num></div>
               <div className="text-[10px] uppercase tracking-wide text-muted-foreground">{LEVEL[k].label}</div>
-            </div>
+            </button>
           ))}
         </div>
       </div>
@@ -398,21 +402,34 @@ function LearnedWeek({ l }: { l: Learned }) {
 
 /** Landing page: what needs you (each fix is a skill or an exact action), what the harness did, the pulse. */
 export function Today() {
+  const [level, setLevel] = useState<Level | null>(null);
   const q = useQuery({ queryKey: ["today"], queryFn: () => apiGet<TodayData>("/api/today"), refetchInterval: 20000 });
   if (q.isLoading) return <PageSkeleton label="Loading Today" />;
   if (q.isError || !q.data) return <Empty title="Could not load Today" hint={String((q.error as Error | null)?.message ?? "")} />;
   const d = q.data;
+  const shown = level ? d.attention.filter((i) => i.level === level) : d.attention;
+  const pick = (l: Level) => {
+    setLevel((cur) => (cur === l ? null : l));
+    document.getElementById("needs-you")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   return (
     <div className="mx-auto max-w-[1400px] space-y-4 p-4 sm:p-6">
-      <Hero d={d} />
+      <Hero d={d} level={level} onPick={pick} />
       {d.proof ? <ProofBand p={d.proof} graphState={d.project.graph} /> : null}
       {/* Two independent columns: each stacks its own cards, so a short "Needs you" never
           leaves a hole beside the taller value card. */}
       <div className="grid items-start gap-4 lg:grid-cols-3">
         <div className="min-w-0 space-y-4 lg:col-span-2">
+          <div id="needs-you" className="scroll-mt-4">
           <Card>
             <CardHeader title="Needs you" subtitle="Ranked: what blocks the agent, what is broken, what would make it smarter. Fixes that need judgement run as skills."
               right={d.attention.length ? <Badge tone={d.counts.blocked ? "danger" : d.counts.broken ? "warning" : "primary"}><Num p="measured">{d.attention.length}</Num></Badge> : null} />
+            {level ? (
+              <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2 text-xs">
+                <span className="flex items-center gap-2 text-muted-foreground">Showing <Badge tone={LEVEL[level].tone}>{LEVEL[level].label}</Badge><Num p="measured">{shown.length}</Num></span>
+                <button type="button" onClick={() => setLevel(null)} className="text-primary hover:underline">Show all</button>
+              </div>
+            ) : null}
             {d.attention.length === 0 ? (
               <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
                 <CheckCircle2 size={28} className="text-success" />
@@ -420,10 +437,11 @@ export function Today() {
                 <p className="max-w-md text-xs text-muted-foreground">No risky edit waiting, no proposal pending, the graph is current, every hook fired and the live tests pass.</p>
               </div>
             ) : (
-              <ul className="divide-y divide-border">{d.attention.map((i) => <AttentionRow key={i.id} item={i} />)}</ul>
+              <ul className="divide-y divide-border">{shown.map((i) => <AttentionRow key={i.id} item={i} />)}</ul>
             )}
             {d.errors.length ? <p className="border-t border-border px-4 py-2 text-[11px] text-warning" title={d.errors.join("\n")}><Num p="measured">{d.errors.length}</Num> {d.errors.length === 1 ? "source" : "sources"} could not be read; the rest is shown.</p> : null}
           </Card>
+          </div>
           <Pulse days={d.pulse} />
           <RecentList rows={d.recent} />
         </div>
