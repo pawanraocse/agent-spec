@@ -134,6 +134,32 @@ Builds are incremental. Only changed files are reparsed, keyed on the git `HEAD`
 the graph before grep or Read. The digest names the most-depended-on files, so most sessions
 never need a broad search.
 
+### 5.1 Graphify against Cursor's native search
+
+Cursor's native search (ripgrep and its semantic index) is the better tool for exact strings,
+constants, config keys and locating a class. Graphify adds value when the question is about
+relationships, because it answers from edges that were indexed once, not from repeated searches
+and reads:
+
+| Question | Graphify | Cursor native search |
+|---|---|---|
+| Who calls this symbol? | `callers --symbol` (indexed `calls` edges) | Text hits, then a read to confirm each one |
+| What depends on this file, and what is the blast radius? | `query --file` (dependents, dependencies, blast radius) | One search and one read per hop |
+| Which files matter for this task, ranked? | `context --task`, with a token sum | Semantic hits, not ranked by dependency |
+| Which scripts run this file by path? | `invokes` edges | A string match only |
+| Layer or cycle violations | Layer and cycle checks | Not a search |
+
+Limits, stated plainly:
+
+- **Call resolution is by name.** Java, Kotlin, TypeScript and JavaScript symbols come from line
+  regexes, not a type-aware parser. A common method name can resolve to the wrong target, so
+  confirm callers in the source before an edit.
+- **Not yet measured head-to-head.** The only measured figure is a graph query against a
+  whole-file read (35,966 B → 152 B, in the [README](../README.md)). Graphify against Cursor's full
+  native workflow, semantic search included, is the open check H-050 in
+  [LIVE-CHECKS.md](../LIVE-CHECKS.md#3-h-050--head-to-head-benchmark-in-real-cursor). Until it passes,
+  the claim is "fewer reads on relationship questions", not "fewer tokens".
+
 ## 6. Memory and the learning loop
 
 ### 6.1 Stores

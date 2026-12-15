@@ -1,11 +1,13 @@
 import { useState } from "react";
-import { AlertTriangle, CheckCircle2, Cpu, Database, GitBranch, HardDrive, Layers, Network, RefreshCw, ShieldCheck, Workflow } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Cpu, GitBranch, HardDrive, Layers, Network, RefreshCw, ShieldCheck, Workflow } from "lucide-react";
 import { Num, Stat } from "../components/Num";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardHeader, Empty } from "../components/ui/card";
 import { cn, fmtBytes, fmtTokens, pl, relTime } from "../lib/utils";
 import { layerColor, type GraphOverview } from "./graphTypes";
+import { OperatorCommandsCard } from "./OperatorCommandsCard";
+import { RepoFreshness, type MeshRepo } from "./RepoFreshness";
 
 type DetailTab = "hubs" | "wires" | "endpoints" | "checks" | "external";
 
@@ -14,12 +16,14 @@ type Props = {
   rebuilding: boolean;
   onRebuild: () => void;
   onInspectFile: (fileId: string, lens?: "topology" | "layers" | "wires" | "health") => void;
+  repos?: MeshRepo[];
+  searchChunks?: number | null;
 };
 
 const shortSha = (sha?: string | null) => (sha ? sha.slice(0, 7) : "—");
 
 /** "What & How It's Indexed" transparency view with live pipeline metrics, distributions, and clickable drill-downs. */
-export function GraphIndexOverview({ data, rebuilding, onRebuild, onInspectFile }: Props) {
+export function GraphIndexOverview({ data, rebuilding, onRebuild, onInspectFile, repos, searchChunks }: Props) {
   const [tab, setTab] = useState<DetailTab>("hubs");
   const stats = data.stats ?? {};
   const pipe = data.pipeline;
@@ -49,6 +53,7 @@ export function GraphIndexOverview({ data, rebuilding, onRebuild, onInspectFile 
 
   return (
     <div className="scrollbar-thin h-full overflow-auto space-y-5 p-6">
+      {repos && repos.length > 1 ? <RepoFreshness repos={repos} /> : null}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
         <Stat
           label="Files indexed"
@@ -160,6 +165,9 @@ export function GraphIndexOverview({ data, rebuilding, onRebuild, onInspectFile 
           ) : null}
         </div>
       </Card>
+
+      {/* Operator CLI & Disk Artifacts */}
+      <OperatorCommandsCard pipeline={pipe} searchChunks={searchChunks} />
 
       {/* What is indexed: Languages + Layers */}
       <div className="grid gap-4 lg:grid-cols-2">

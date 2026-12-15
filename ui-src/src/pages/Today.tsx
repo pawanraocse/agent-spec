@@ -115,42 +115,6 @@ function AttentionRow({ item }: { item: Item }) {
   );
 }
 
-/** AI-first entry point: one question box on the landing page. Suggestions come from this
- *  project's own state (what needs you, the newest failed request), never from a fixed list
- *  alone, and every answer on Ask cites the indexed sources it used. */
-function AskBar({ d }: { d: TodayData }) {
-  const nav = useNavigate();
-  const [q, setQ] = useState("");
-  const failed = d.recent.find((r) => r.errors > 0 || r.status === "error");
-  const short = (t: string) => (t.length > 60 ? t.slice(0, 57).trimEnd() + "…" : t);
-  const chips = [
-    "What changed in the last session?",
-    ...(d.attention[0] ? [`How do I fix: ${d.attention[0].title}?`] : []),
-    ...(failed ? [`Why did "${short(failed.prompt.replace(/\s+/g, " "))}" hit errors?`] : ["Which harness rule is broken most often?"]),
-  ];
-  const go = (text: string) => text.trim() && nav(`/ask?q=${encodeURIComponent(text.trim())}`);
-  return (
-    <div className="space-y-2">
-      <form onSubmit={(e) => { e.preventDefault(); go(q); }}
-        className="flex items-center gap-2 rounded-lg border border-border bg-background/70 p-1.5 pl-3 transition-colors focus-within:border-accent/60">
-        <Sparkles size={16} className="shrink-0 text-accent" aria-hidden />
-        <input aria-label="Ask about this project" value={q} onChange={(e) => setQ(e.target.value)}
-          placeholder="Ask anything about this project or its past AI sessions…"
-          className="h-9 w-full min-w-0 bg-transparent text-sm outline-none placeholder:text-muted-foreground/70" />
-        <Button type="submit" size="sm" disabled={!q.trim()} className="shrink-0 border border-accent/30 bg-accent/15 text-accent hover:bg-accent/25">Ask</Button>
-      </form>
-      <div className="flex flex-wrap gap-1.5">
-        {chips.map((c) => (
-          <button key={c} type="button" onClick={() => go(c)}
-            className="max-w-full truncate rounded-md border border-border bg-background/50 px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-accent/40 hover:text-foreground">
-            {c}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 function Hero({ d }: { d: TodayData }) {
   const need = d.counts.blocked + d.counts.broken;
   const v = d.value;
@@ -162,7 +126,7 @@ function Hero({ d }: { d: TodayData }) {
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5"><GitBranch size={11} />{d.project.branch ?? "no git"}{d.project.sha ? <code className="ml-1">@{d.project.sha}</code> : null}</span>
-            <Link to="/project/index" className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 hover:text-foreground">
+            <Link to="/index" className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 hover:text-foreground">
               <Network size={11} />graph {d.project.graph ?? "—"}
             </Link>
             <span className="hidden items-center gap-2 pl-1 font-mono text-[10px] sm:inline-flex">
@@ -179,6 +143,17 @@ function Hero({ d }: { d: TodayData }) {
             {" "}This week the agent handled <b className="text-foreground"><Num p="measured">{v.requests_7d}</Num></b> request{v.requests_7d === 1 ? "" : "s"}.
             {v.kept_out ? <> In all, the harness has kept <b className="text-foreground">~<Num p="estimated">{fmtTokens(v.kept_out)}</Num></b> tokens out of chat contexts.</> : null}
           </p>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Link to="/index" className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90">
+              <Network size={13} aria-hidden />Explore index<ArrowRight size={13} aria-hidden />
+            </Link>
+            <Link to="/index?view=overview" className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background/60 px-3 text-xs font-medium hover:bg-muted">
+              How it&apos;s indexed
+            </Link>
+            <Link to="/console" className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background/60 px-3 text-xs font-medium hover:bg-muted">
+              <Bot size={13} aria-hidden />Run the agent
+            </Link>
+          </div>
         </div>
         <div className="grid grid-cols-3 gap-3 text-center">
           {([["blocked", d.counts.blocked], ["broken", d.counts.broken], ["improve", d.counts.improve]] as [Level, number][]).map(([k, n]) => (
@@ -188,7 +163,6 @@ function Hero({ d }: { d: TodayData }) {
             </div>
           ))}
         </div>
-        <div className="w-full"><AskBar d={d} /></div>
       </div>
     </div>
   );
@@ -220,7 +194,7 @@ function Claim({ icon: Icon, tone, title, big, unit, prov, lines, to, cta }: {
 
 /** The three things the harness claims, side by side: fewer tokens, answers that stay grounded,
  *  and a prompt that already knows the project. Every number links to where it comes from. */
-function ProofBand({ p }: { p: Proof }) {
+function ProofBand({ p, graphState }: { p: Proof; graphState: string | null }) {
   const g = p.grounding, pr = p.prompt, t = p.tokens;
   return (
     <section aria-label="What the harness proves" className="grid gap-4 md:grid-cols-3">
@@ -231,12 +205,11 @@ function ProofBand({ p }: { p: Proof }) {
           t.graph ? <><Num p="estimated">{fmtTokens(t.graph)}</Num> of them from graph answers instead of file reads</> : null,
           t.kept_out && t.graph && t.kept_out > t.graph ? <>+ <Num p="estimated">{fmtTokens(t.kept_out - t.graph)}</Num> from subagent sweeps & ranged reads</> : null,
         ].filter(Boolean)} />
-      <Claim icon={CheckCircle2} tone="success" title="Grounded answers" prov="measured" to="/ask" cta={g.answers ? "Ask another question" : "Ask the first question"}
-        big={g.answers ? <><Num p="measured">{g.resolved}</Num><span className="text-lg text-muted-foreground">/<Num p="measured">{g.answers}</Num></span></> : "—"}
-        unit={g.answers ? "answers where every citation resolves" : "no answers checked yet"}
+      <Claim icon={Network} tone="success" title="Structural index" prov="measured" to="/index" cta="Explore the graph"
+        big={graphState ?? "—"}
+        unit="knowledge-graph status"
         lines={[
-          g.answers ? <><span className={g.invented ? "text-danger" : ""}><Num p="measured">{g.invented}</Num> invented citations caught</span> · <Num p="measured">{g.uncited}</Num> uncited</>
-            : "Each Ask answer is checked: every [n] must name a source the model was given",
+          t.graph ? <>~<Num p="estimated">{fmtTokens(t.graph)}</Num> tokens saved by graph queries</> : "Explore imports, callers, blast radius, and Explain context packs",
           g.reviews ? <><Num p="ai_judged">{g.review_flags}</Num> hallucination findings in <Num p="measured">{g.reviews}</Num> reviewed chats</> : null,
         ].filter(Boolean)} />
       <Claim icon={Sparkles} tone="accent" title="Smarter prompts" prov="measured" to="/project/memory" cta="See the remembered facts"
@@ -244,7 +217,6 @@ function ProofBand({ p }: { p: Proof }) {
         lines={[
           pr.digest_tokens != null ? <>~<Num p="estimated">{pr.digest_tokens}</Num> tokens each: stack, graph, open work{pr.facts_per_chat != null ? <> and <Num p="measured">{pr.facts_per_chat}</Num> facts</> : null}</> : null,
           <><Num p="measured">{pr.facts}</Num> remembered facts · <Num p="measured">{pr.facts_injected}</Num> hit-tracked injections</>,
-          pr.graph_answers ? <><Num p="measured">{pr.graph_answers}</Num> Ask answer{pr.graph_answers === 1 ? "" : "s"} given the import-graph map</> : null,
         ].filter(Boolean)} />
     </section>
   );
@@ -379,14 +351,7 @@ function RecentList({ rows }: { rows: Recent[] }) {
   );
 }
 
-const QUICK: { label: string; hint: string; prompt: string; icon: typeof Zap }[] = [
-  { label: "Where is…", hint: "Find code graph-first", prompt: "Which file implements the session-start digest, and what does it read? Name the files.", icon: Network },
-  { label: "Blast radius", hint: "What breaks if I change it", prompt: "/agent-spec-query-graph If I change bin/aspec_platform/traces.py, which files depend on it?", icon: Shield },
-  { label: "Why did it fail?", hint: "Investigate, no edits", prompt: "/agent-spec-investigate Why did the most recent failed request fail? Cite the trace.", icon: AlertOctagon },
-];
-
 function Skills({ skills }: { skills: TodayData["skills"] }) {
-  const nav = useNavigate();
   const max = Math.max(1, ...skills.map((s) => s.uses));
   return (
     <Card>
@@ -398,15 +363,6 @@ function Skills({ skills }: { skills: TodayData["skills"] }) {
             <div className="mt-1 h-1 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-accent" style={{ width: `${(s.uses / max) * 100}%` }} /></div>
           </div>
         ))}
-        <p className="pt-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Ask the agent</p>
-        <div className="grid gap-1.5">
-          {QUICK.map((q) => (
-            <button key={q.label} type="button" onClick={() => nav(`/console?prompt=${encodeURIComponent(q.prompt)}`)}
-              className="flex items-center gap-2 rounded-md border border-border px-2.5 py-1.5 text-left text-xs hover:border-primary/50 hover:bg-muted/40">
-              <q.icon size={12} className="text-primary" /><span className="font-medium">{q.label}</span><span className="ml-auto truncate text-muted-foreground">{q.hint}</span>
-            </button>
-          ))}
-        </div>
       </div>
     </Card>
   );
@@ -449,7 +405,7 @@ export function Today() {
   return (
     <div className="mx-auto max-w-[1400px] space-y-4 p-4 sm:p-6">
       <Hero d={d} />
-      {d.proof ? <ProofBand p={d.proof} /> : null}
+      {d.proof ? <ProofBand p={d.proof} graphState={d.project.graph} /> : null}
       {/* Two independent columns: each stacks its own cards, so a short "Needs you" never
           leaves a hole beside the taller value card. */}
       <div className="grid items-start gap-4 lg:grid-cols-3">

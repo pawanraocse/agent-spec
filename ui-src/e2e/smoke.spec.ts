@@ -33,27 +33,12 @@ test("live request, inspector, coach and learning", async ({ page }) => {
   await expect(page.getByText("narrow test runs").first()).toBeVisible();
 });
 
-// PI-005/PI-006: the background index answers a question about a past request, and the
-// request's Outcome tab shows measured signals.
-test("ask the project, then open the request's outcome", async ({ page }) => {
+test("graphify index explorer: instant search, token proof, redirects, and what/how pipeline", async ({ page }) => {
   await page.goto("/?token=e2e");
-  await page.getByRole("link", { name: "Ask" }).click();
-  await page.getByLabel("Ask about this project").fill("login test fail");
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
-  await expect.poll(async () => page.getByText("Nothing matched").count(), { timeout: 10_000 }).toBe(0);
-  const hit = page.getByRole("link", { name: /why does the login test fail/ }).first();
-  await expect(hit).toBeVisible();
-  await expect(page.getByRole("button", { name: "Copy prompt for Cursor" })).toBeVisible();
-  await hit.click();
-  await page.getByRole("tab", { name: /Outcome/ }).click();
-  await expect(page.getByText("Measured signals")).toBeVisible();
-  await expect(page.getByText("Verified after last edit")).toBeVisible();
-});
+  await page.goto("/ask?q=verify_token");
+  await expect(page).toHaveURL(/\/index\?explain=verify_token/);
 
-test("graphify index explorer: instant search, token proof, and what/how pipeline", async ({ page }) => {
-  await page.goto("/?token=e2e");
-  await page.goto("/project/graph");
+  await page.goto("/index");
   await expect(page.getByRole("tab", { name: "Explorer" })).toBeVisible();
 
   const search = page.getByLabel("Search graph files, symbols, endpoints, topics or task context");

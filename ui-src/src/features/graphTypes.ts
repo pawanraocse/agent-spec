@@ -131,6 +131,15 @@ export type GraphSearchHit = {
   score: number;
 };
 
+export type GraphContextEdge = {
+  source: string;
+  target: string;
+  type: "imports" | "calls" | string;
+  symbol?: string;
+  line?: number | null;
+  confidence?: "extracted" | "name-resolved" | string;
+};
+
 export type GraphSearchResult = {
   query: string;
   kind?: string;
@@ -140,6 +149,7 @@ export type GraphSearchResult = {
   truncated?: boolean;
   terms?: string[];
   context_files?: GraphSearchHit[];
+  edges?: GraphContextEdge[];
   pack_text?: string;
   cli_command?: string;
   console_prompt?: string;
@@ -226,6 +236,13 @@ export function layerZ(layer?: string | null): number {
   const idx = LAYER_ORDER.indexOf(layerKey(layer));
   const rank = idx === -1 ? 4 : idx;
   return (3 - rank) * 55;
+}
+
+/** Vertical Y-band coordinate for 2D Layer Stack (controller top -> test bottom). */
+export function layerY2D(layer?: string | null): number {
+  const idx = LAYER_ORDER.indexOf(layerKey(layer));
+  const rank = idx === -1 ? 4 : idx;
+  return (rank - 3) * 70;
 }
 
 export function edgeEndpointId(ep: string | GraphNode): string {

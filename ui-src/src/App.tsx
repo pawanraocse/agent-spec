@@ -13,7 +13,7 @@ const Today = lazy(() => import("./pages/Today").then((m) => ({ default: m.Today
 const Showcase = lazy(() => import("./pages/Showcase").then((m) => ({ default: m.Showcase })));
 const Coach = lazy(() => import("./pages/Coach").then((m) => ({ default: m.Coach })));
 const Learning = lazy(() => import("./pages/Learning").then((m) => ({ default: m.Learning })));
-const Ask = lazy(() => import("./pages/Ask").then((m) => ({ default: m.Ask })));
+const KnowledgeGraph = lazy(() => import("./features/KnowledgeGraph"));
 const Console = lazy(() => import("./pages/Console").then((m) => ({ default: m.Console })));
 const Project = lazy(() => import("./pages/Project").then((m) => ({ default: m.Project })));
 const Sessions = lazy(() => import("./pages/Sessions").then((m) => ({ default: m.Sessions })));
@@ -37,8 +37,8 @@ const ACTIVITY: SpaceTab[] = [
   { to: "/chats", label: "Chats" },
   { to: "/runs", label: "Workflow runs" },
 ];
-const ASK: SpaceTab[] = [
-  { to: "/ask", label: "Search the project" },
+const INDEX: SpaceTab[] = [
+  { to: "/index", label: "Index", end: true },
   { to: "/console", label: "Run the agent" },
 ];
 
@@ -61,8 +61,22 @@ function Moved({ to }: { to: string }) {
   return <Navigate to={target + search} replace />;
 }
 
+/** Preserve bookmarks from /ask -> /index (forwarding ?file= or short topic ?q= -> ?explain=). */
+function AskRedirect() {
+  const { search } = useLocation();
+  const p = new URLSearchParams(search);
+  const next = new URLSearchParams();
+  const file = p.get("file");
+  const q = (p.get("q") || "").trim();
+  if (file) next.set("file", file);
+  else if (q && q.length <= 80 && !q.includes("?")) next.set("explain", q);
+  const qs = next.toString();
+  return <Navigate to={qs ? `/index?${qs}` : "/index"} replace />;
+}
+
 const MOVED: [string, string][] = [
   ["showcase", "/impact"], ["project/overview", "/impact"], ["today", "/"],
+  ["project/graph", "/index"],
   ["sessions", "/chats"], ["sessions/:id", "/chats/:id"], ["project/sessions", "/chats"], ["project/sessions/:id", "/chats/:id"],
   ["project/runs", "/runs"], ["project/runs/:id", "/runs/:id"],
   ["project/risk", "/risk"], ["project/proposals", "/proposals"], ["project/automations", "/automations"],
@@ -88,8 +102,9 @@ export default function App() {
               <Route path="runs" element={<Space tabs={ACTIVITY}><div className="p-6"><L><Runs /></L></div></Space>} />
               <Route path="runs/:id" element={<Space tabs={ACTIVITY}><div className="p-6"><L><RunDetail /></L></div></Space>} />
 
-              <Route path="ask" element={<Space tabs={ASK}><L><Ask /></L></Space>} />
-              <Route path="console" element={<Space tabs={ASK}><L><Console /></L></Space>} />
+              <Route path="index" element={<Space tabs={INDEX} scroll={false}><L><KnowledgeGraph /></L></Space>} />
+              <Route path="ask" element={<AskRedirect />} />
+              <Route path="console" element={<Space tabs={INDEX}><L><Console /></L></Space>} />
 
               <Route path="risk" element={<Inbox><Risk /></Inbox>} />
               <Route path="proposals" element={<Inbox><Proposals /></Inbox>} />

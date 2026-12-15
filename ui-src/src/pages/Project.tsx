@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { apiGet } from "../api/client";
@@ -14,8 +14,6 @@ import { Repos } from "./Repos";
 import { SkillEffectiveness } from "../features/SkillEffectiveness";
 import { Knowledge } from "./Knowledge";
 import { LiveTests } from "./LiveTests";
-
-const KnowledgeGraph = lazy(() => import("../features/KnowledgeGraph"));
 
 type Panel = { skill: string; file: string; mtime: number; panel: { type: "kpi" | "table" | "timeline"; title: string; provenance: "measured" | "estimated" | "ai_judged" | "demo_seed"; value?: string | number; unit?: string; hint?: string; columns?: string[]; rows?: (string | number)[][]; events?: { ts: string; label: string; detail?: string }[] } };
 
@@ -102,33 +100,12 @@ function Panels() {
 
 const TABS: SpaceTab[] = [
   { to: "/project/skills", label: "Skills & workflows" },
-  { to: "/project/graph", label: "Graphify index" },
   { to: "/project/memory", label: "Memory" },
   { to: "/project/repos", label: "Repos" },
   { to: "/project/index", label: "Search index" },
   { to: "/project/health", label: "Health" },
   { to: "/project/live", label: "Live tests" },
 ];
-
-class GraphErrorBoundary extends Component<{ children: ReactNode }, { err: string | null }> {
-  state: { err: string | null } = { err: null };
-  static getDerivedStateFromError(error: Error) {
-    return { err: error?.message || "Graph renderer error" };
-  }
-  render() {
-    if (this.state.err) {
-      return (
-        <div className="p-6 text-xs space-y-2">
-          <p className="font-medium text-danger">Could not render Graphify index: {this.state.err}</p>
-          <button type="button" onClick={() => this.setState({ err: null })} className="rounded border border-border px-2.5 py-1 hover:bg-muted">
-            Retry
-          </button>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
 
 /** Project space: what the harness knows about this codebase and whether it is healthy. */
 export function Project() {
@@ -137,7 +114,7 @@ export function Project() {
       <Routes>
         <Route index element={<Navigate to="/project/skills" replace />} />
         <Route path="skills" element={<Catalog />} />
-        <Route path="graph" element={<div className="h-full"><GraphErrorBoundary><Suspense fallback={<p className="p-6 text-xs text-muted-foreground">Loading Graphify index…</p>}><KnowledgeGraph /></Suspense></GraphErrorBoundary></div>} />
+        <Route path="graph" element={<Navigate to="/index" replace />} />
         <Route path="panels" element={<Navigate to="/project/skills" replace />} />
         <Route path="memory" element={<div className="p-6"><Knowledge /></div>} />
         <Route path="repos" element={<Repos />} />

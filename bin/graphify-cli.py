@@ -502,6 +502,50 @@ def _score_files(graph, words):
                     for fid, hits in per_file.items() if hits})
 
 
+def pick_context(graph, task, budget):
+    """The file selection `context` prints, as data: (words, picked, fan_in).
+
+    `picked` is [(file, "match" | "neighbour")] before the budget cut (the caller slices it),
+    or None when the task has no searchable terms or nothing matches. The dashboard's Ask calls
+    this same function, so Ask and `context` always name the same files.
+    """
+    words = []
+    for w in _id_words(task):
+        if w not in _STOP and w not in words:
+            words.append(w)
+    if not words:
+        return words, None, None
+
+    edges = graph.get("edges", [])
+    fan_in = Counter(e["target"] for e in edges if e.get("type", "imports") == "imports")
+    scores = _score_files(graph, words)
+    if not scores:
+        return words, None, fan_in
+
+    ranked = _rank(scores, fan_in, task)
+    seeds = ranked[: max(3, budget // 3)]
+    neighbours = Counter()
+    for e in edges:
+        if e["source"] in seeds:
+            neighbours[e["target"]] += 1
+        if e["target"] in seeds:
+            neighbours[e["source"]] += 1
+
+    meta = {n["id"]: n for n in graph.get("nodes", [])}
+    picked, seen = [], set()
+    for nid in seeds:
+        if nid in meta and nid not in seen:
+            seen.add(nid)
+            picked.append((nid, "match"))
+    for nid, _ in neighbours.most_common():
+        if len(picked) >= budget:
+            break
+        if nid in meta and nid not in seen:
+            seen.add(nid)
+            picked.append((nid, "neighbour"))
+    return words, picked, fan_in
+
+
 def cmd_context(graph, args):
     """The file list a task needs — nothing else.
 
@@ -510,46 +554,17 @@ def cmd_context(graph, args):
     hop of neighbours, and returns a capped list. Reading the answer costs a few
     hundred tokens; finding it by hand costs tens of thousands.
     """
-    words = []
-    for w in _id_words(args.task):
-        if w not in _STOP and w not in words:
-            words.append(w)
-    if not words:
+    words, picked, fan_in = pick_context(graph, args.task, args.budget)
+    if picked is None and not words:
         print("No searchable terms in the task description.")
         return 1
-
-    nodes = graph.get("nodes", [])
-    edges = graph.get("edges", [])
-    fan_in = Counter(e["target"] for e in edges if e.get("type", "imports") == "imports")
-    scores = _score_files(graph, words)
-
-    if not scores:
+    if picked is None:
         print(f"Nothing matches {words}. Widen the task description, or run "
               f"./.agent-spec/bin/graphify-cli.py search <term>.")
         return 1
 
-    ranked = _rank(scores, fan_in, args.task)
-    seeds = ranked[: max(3, args.budget // 3)]
-    neighbours = Counter()
-    for e in edges:
-        if e["source"] in seeds:
-            neighbours[e["target"]] += 1
-        if e["target"] in seeds:
-            neighbours[e["source"]] += 1
-
+    nodes = graph.get("nodes", [])
     meta = {n["id"]: n for n in nodes}
-    picked, seen = [], set()
-    for nid in seeds:
-        if nid in meta and nid not in seen:
-            seen.add(nid)
-            picked.append((nid, "match"))
-    for nid, _ in neighbours.most_common():
-        if len(picked) >= args.budget:
-            break
-        if nid in meta and nid not in seen:
-            seen.add(nid)
-            picked.append((nid, "neighbour"))
-
     print(f"=== context for: {args.task} ===")
     print(f"terms: {' '.join(words)}   files: {len(picked)} of {len(nodes)}\n")
     for nid, why in picked[: args.budget]:

@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import ForceGraph3D, { type ForceGraph3DInstance, type LinkObject, type NodeObject } from "3d-force-graph";
-import { edgeEndpointId, layerColor, readThemePalette, type GraphEdge, type GraphLens, type GraphNode } from "./graphTypes";
+import { edgeEndpointId, layerColor, layerZ, readThemePalette, type GraphEdge, type GraphLens, type GraphNode } from "./graphTypes";
 import { applySceneDefaults, flyCamera, hasWebGL, paintBackground, prefersReducedMotion } from "./Scene3D";
 import { register3D } from "../lib/fly3d";
 
@@ -114,14 +114,19 @@ export const Graph3D = forwardRef<Graph3DHandle, Props>(function Graph3D(props, 
   useEffect(() => {
     const g = instRef.current;
     if (!g) return;
-    const nodes = props.nodes.map((n) => ({ ...n }));
+    const isLayers = props.lens === "layers";
+    const nodes = props.nodes.map((n) => ({
+      ...n,
+      fz: isLayers ? (n.fz ?? layerZ(n.layer)) : undefined,
+    }));
     const links = props.links.map((l) => ({
       ...l,
       source: edgeEndpointId(l.source),
       target: edgeEndpointId(l.target),
     }));
     g.graphData({ nodes, links });
-  }, [props.nodes, props.links]);
+    g.d3ReheatSimulation();
+  }, [props.nodes, props.links, props.lens]);
 
   useEffect(() => {
     const g = instRef.current;
@@ -181,8 +186,8 @@ export const Graph3D = forwardRef<Graph3DHandle, Props>(function Graph3D(props, 
     <div className="relative h-full w-full">
       <div ref={hostRef} role="region" className="h-full w-full" aria-label="Interactive 3D knowledge graph" />
       <div className="pointer-events-none absolute bottom-3 left-3 rounded-md border border-border bg-card/85 px-2.5 py-1 text-[10px] text-muted-foreground backdrop-blur" data-figure-exempt>
-        Drag to orbit · Scroll to zoom · Right-drag to pan · Click node to inspect
-        {props.lens === "layers" ? " · Z-axis stratified by architectural layer" : ""}
+        Space (3D) · Drag to orbit · Scroll to zoom
+        {props.lens === "layers" ? " · Z-axis stratified by layer" : props.lens === "wires" ? " · Glowing integration wires" : " · Click node to inspect"}
       </div>
     </div>
   );

@@ -35,13 +35,13 @@ function unlabelled(root: HTMLElement): string[] {
   return bad;
 }
 
-function mountWithRouter(ui: React.ReactNode, initialPath = "/project/graph") {
+function mountWithRouter(ui: React.ReactNode, initialPath = "/index") {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[initialPath]}>
         <Routes>
-          <Route path="/project/graph" element={ui} />
+          <Route path="/index" element={ui} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -83,7 +83,7 @@ describe("Graphify Index components", () => {
     expect(onInspect).toHaveBeenCalledWith("bin/aspec_platform/serve.py");
   });
 
-  it("GraphSearchBar filters instantly, navigates via keyboard, and supports Context Pack mode", async () => {
+  it("GraphSearchBar filters instantly, navigates via keyboard, and supports Explain mode", async () => {
     const onSelect = vi.fn();
     const onContext = vi.fn();
     const data = V2_ROUTES["/api/graph"] as GraphOverview;
@@ -100,20 +100,21 @@ describe("Graphify Index components", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onSelect).toHaveBeenCalled();
 
-    // Switch to Context Pack simulator mode
+    // Switch to Explain mode
     fireEvent.click(getByRole("button", { name: "Find" }));
-    expect(getByRole("button", { name: "Context Pack" })).toBeTruthy();
+    expect(getByRole("button", { name: "Explain" })).toBeTruthy();
   });
 
-  it("KnowledgeGraph shows Inspector Token Proof and switches cleanly to What & How overview", async () => {
+  it("KnowledgeGraph defaults to Map (2D), shows Inspector Token Proof, Explain pack_text, and What & How overview", async () => {
     const { container, findByText, getByRole } = mountWithRouter(
       <KnowledgeGraph />,
-      "/project/graph?file=bin%2Fagent-spec-backlog.py",
+      "/index?file=bin%2Fagent-spec-backlog.py",
     );
 
     await findByText("99.1");
     expect(container.textContent).toContain("99.1% saved");
     expect(container.textContent).toContain("Direct callers");
+    expect(getByRole("button", { name: /Map \(2D\)/i })).toBeTruthy();
     expect(unlabelled(container)).toEqual([]);
 
     // Switch to Symbols tab and expand a symbol caller/callee card
@@ -124,6 +125,35 @@ describe("Graphify Index components", () => {
     // Switch to What & How It's Indexed view
     fireEvent.click(getByRole("tab", { name: /What & How It's Indexed/i }));
     await findByText("How Graphify indexes this project");
+    expect(container.textContent).toContain("Operator CLI commands");
+    expect(unlabelled(container)).toEqual([]);
+  });
+
+  it("KnowledgeGraph Explain mode renders pack_text and deterministic edges without unlabelled figures", async () => {
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/graph/search") && url.includes("mode=context")) {
+        return Promise.resolve(new Response(JSON.stringify({
+          query: "sync process",
+          mode: "context",
+          hits: [],
+          context_files: [{ kind: "file", id: "bin/agent-spec-backlog.py", file: "bin/agent-spec-backlog.py", reason: "match", score: 10 }],
+          edges: [{ source: "bin/agent-spec-digest.py", target: "bin/agent-spec-backlog.py", type: "imports", confidence: "extracted" }],
+          pack_text: "=== context for: sync process ===\n  bin/agent-spec-backlog.py",
+          cli_command: 'python3 ./.agent-spec/bin/graphify-cli.py context "sync process"',
+          console_prompt: "Using graphify context",
+          token_proof: { raw_bytes: 7066, graphify_bytes: 120, raw_tokens_est: 1766, graphify_tokens_est: 30, reduction_pct: 98.3, files_compared: 1 },
+        }), { status: 200 }));
+      }
+      return fixtureFetch(input);
+    }));
+    const { container, findByText } = mountWithRouter(
+      <KnowledgeGraph />,
+      "/index?explain=sync%20process",
+    );
+    await findByText(/Explain: sync process/);
+    expect(container.textContent).toContain("=== context for: sync process ===");
+    expect(container.textContent).toContain("extracted");
     expect(unlabelled(container)).toEqual([]);
   });
 

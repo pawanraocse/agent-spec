@@ -95,9 +95,9 @@ class MultiRepoTest(ApiCase):
         self.assertTrue(data["hits"])
         self.assertEqual({h["repo"] for h in data["hits"]}, {"orders-api"})
 
-    def test_ask_across_repos_reads_each_source_from_its_own_index(self):
-        data = self.get_json("/api/ask?q=rate%20limiter&repos=all")
-        self.assertIn("orders-api:orders_api/routes.py", data["cursor_prompt"])
+    def test_search_across_repos_reads_each_source_from_its_own_index(self):
+        data = self.get_json("/api/search?q=rate%20limiter&repos=all")
+        self.assertTrue(any(h["source"] == "orders_api/routes.py" for h in data["hits"]))
         conns, _, opened = retrieval.open_repos(retrieval.select_repos(self.project, "all"))
         try:
             block = retrieval._sources_block(conns, data["hits"])
@@ -112,7 +112,7 @@ class MultiRepoTest(ApiCase):
         conns, _, opened = retrieval.open_repos(retrieval.select_repos(self.project, "hub"))
         try:
             with mock.patch.object(retrieval.llm, "spec", return_value=("ollama", "fake")), \
-                 mock.patch.object(retrieval.llm, "complete", side_effect=retrieval.llm.LLMError("down")):
+                 mock.patch.object(retrieval.llm, "ask_complete", side_effect=retrieval.llm.LLMError("down")):
                 one = retrieval.ask(conns["hub"], self.project, "rate limiter")
                 many = retrieval.ask_repos(conns, retrieval.select_repos(self.project, "hub"), "rate limiter",
                                            hub=self.project)
@@ -131,7 +131,7 @@ class MultiRepoTest(ApiCase):
                 "and `cancel_order` do not exist.")
         try:
             with mock.patch.object(retrieval.llm, "spec", return_value=("ollama", "fake")), \
-                 mock.patch.object(retrieval.llm, "complete",
+                 mock.patch.object(retrieval.llm, "ask_complete",
                                    return_value={"text": text, "model": "ollama:fake", "fallback_from": None}):
                 out = retrieval.ask_repos(conns, repos, "rate limiter", hub=self.project)
         finally:

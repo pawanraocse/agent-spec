@@ -339,6 +339,7 @@ class HybridTest(Project):
 
     def test_ask_with_local_model_is_labelled(self):
         os.environ["AGENT_SPEC_LLM"] = "ollama:fake"
+        retrieval.llm.reset_ask()  # the Ollama probe is cached per process; each test starts clean
         self.index()
         conn = self.conn()
         out = retrieval.ask(conn, self.project, "where are traces built", {}, 5)
@@ -351,9 +352,10 @@ class HybridTest(Project):
 
     def test_ask_reports_citations_to_sources_never_given(self):
         os.environ["AGENT_SPEC_LLM"] = "ollama:fake"
+        retrieval.llm.reset_ask()
         self.index()
         conn = self.conn()
-        with mock.patch.object(retrieval.llm, "complete",
+        with mock.patch.object(retrieval.llm, "ask_complete",
                                return_value={"text": "See [1] and [99]: `buildFromEvents` in `src/traces.py`, "
                                              "not `buildFromHooks`.", "model": "ollama:fake", "fallback_from": None}):
             out = retrieval.ask(conn, self.project, "where are traces built", {}, 5)
@@ -367,6 +369,7 @@ class HybridTest(Project):
 
     def test_ask_appends_graphify_files_and_sends_the_map(self):
         os.environ["AGENT_SPEC_LLM"] = "ollama:fake"
+        retrieval.llm.reset_ask()
         self.index()
         conn = self.conn()
         graph = [{"path": "src/traces.py", "role": "match", "dependents": 3},
@@ -378,7 +381,7 @@ class HybridTest(Project):
             return {"text": "See [1].", "model": "ollama:fake", "fallback_from": None}
 
         with mock.patch.object(retrieval, "graph_context", return_value=graph), \
-                mock.patch.object(retrieval.llm, "complete", side_effect=fake_complete):
+                mock.patch.object(retrieval.llm, "ask_complete", side_effect=fake_complete):
             out = retrieval.ask(conn, self.project, "retention ninety days", {}, 2)
         graph_hits = [h for h in out["hits"] if h["matched_by"][0].startswith("graph:")]
         self.assertEqual([h["source"] for h in graph_hits], ["src/traces.py"], "unindexed files are skipped")
@@ -390,17 +393,22 @@ class HybridTest(Project):
             retrieval.ask(conn, self.project, "retention", {"kinds": ["doc"]}, 2)
         gc.assert_not_called()
 
-    def test_graph_context_parses_graphify_cli(self):
+    def test_graph_context_is_the_context_selection_in_process(self):
+        """Ask names exactly the files `graphify-cli.py context` selects, with no subprocess."""
         self.assertEqual(retrieval.graph_context(self.project, "traces"), [], "no graph: no context")
         os.makedirs(os.path.join(self.project, ".agent-spec", "graph"), exist_ok=True)
-        write(self.project, ".agent-spec/graph/knowledge-graph.json", "{}")
-        cli_out = ("=== context for: traces ===\nterms: trac   files: 2 of 9\n\n"
-                   "  src/traces.py\n      match | layer=unknown | service=- | dependents=23\n"
-                   "  src/app.py\n      neighbour | layer=util | service=- | dependents=0\n\nRead these.\n")
-        with mock.patch.object(retrieval.subprocess, "run", return_value=mock.Mock(stdout=cli_out)):
+        graph = {"nodes": [{"id": "src/traces.py", "layer": "util"}, {"id": "src/app.py", "layer": "util"},
+                           {"id": "src/other.py", "layer": "util"}],
+                 "edges": [{"source": "src/app.py", "target": "src/traces.py", "type": "imports"}],
+                 "symbols": []}
+        write(self.project, ".agent-spec/graph/knowledge-graph.json", json.dumps(graph))
+        _, picked, fan_in = retrieval._graphify_cli().pick_context(graph, "traces", 6)
+        expected = [{"path": nid, "role": why, "dependents": fan_in.get(nid, 0)} for nid, why in picked]
+        with mock.patch.object(retrieval.subprocess, "run", side_effect=AssertionError("no subprocess")):
             got = retrieval.graph_context(self.project, "traces")
-        self.assertEqual(got, [{"path": "src/traces.py", "role": "match", "dependents": 23},
-                               {"path": "src/app.py", "role": "neighbour", "dependents": 0}])
+        self.assertEqual(got, expected)
+        self.assertEqual(got[0]["path"], "src/traces.py")
+        self.assertEqual(got[0]["dependents"], 1)
 
     def test_remote_endpoint_refused(self):
         os.environ["AGENT_SPEC_OLLAMA_URL"] = "http://example.com:11434"
@@ -477,13 +485,13 @@ class ApiTest(ApiCase):
         status, _, body = self.request(path)
         return status, json.loads(body)
 
-    def test_search_ask_index(self):
+    def test_search_and_index(self):
         status, data = self.get("/api/search?q=rate%20limiter&kind=code")
         self.assertEqual(status, 200)
         self.assertEqual(data["hits"][0]["source"], "src/limiter.py")
-        status, data = self.get("/api/ask?q=rate%20limiter")
+        status, data = self.get("/api/search?q=rate%20limiter")
         self.assertEqual(status, 200)
-        self.assertIn("cursor_prompt", data)
+        self.assertTrue(data["hits"])
         status, data = self.get("/api/index")
         self.assertEqual(status, 200)
         self.assertTrue(data["ready"])

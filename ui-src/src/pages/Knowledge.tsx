@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarPlus, Check, History, MessageSquare, Pencil, Play, Plus, RotateCcw, Scissors, Search, Sparkles, Trash2, Undo2, X } from "lucide-react";
+import { CalendarPlus, Check, History, Pencil, Play, Plus, RotateCcw, Scissors, Search, Sparkles, Trash2, Undo2, X } from "lucide-react";
 import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { apiGet, apiPost } from "../api/client";
 import { Num } from "../components/Num";
@@ -59,8 +59,6 @@ type ChangeResult = {
 type ExperienceItem = {
   exp_id: string; title: string; tier?: string; confidence?: number; uses?: number; successes?: number; task?: string;
 };
-type AskHit = { source: string; kind: string; title: string; snippet?: string };
-type AskReply = { hits: AskHit[]; answer?: { text: string; model: string } | null; warnings?: string[] };
 
 const TYPES = ["decision", "constraint", "gotcha", "reference"];
 const TEXT_MAX = 600;
@@ -362,50 +360,6 @@ function ConsolidationCard({ c, busy, onChange }: { c: Consolidation; busy: bool
   );
 }
 
-/** LL-014: a question answered from memory only, each fact it rests on one click away. */
-function AskMemory({ facts, onOpen }: { facts: FactItem[]; onOpen: (id: string) => void }) {
-  const [q, setQ] = useState("");
-  const ask = useMutation({ mutationFn: (text: string) => apiGet<AskReply>(`/api/ask?kind=memory&limit=6&q=${encodeURIComponent(text)}`) });
-  const match = (source: string) => facts.find((f) => source.endsWith(`/${f.fact_id}.md`) || f.path === source);
-  return (
-    <Card className="p-4 text-xs">
-      <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (q.trim()) ask.mutate(q.trim()); }}>
-        <label className="relative flex-1">
-          <MessageSquare size={12} className="absolute left-2 top-2 text-muted-foreground" aria-hidden />
-          <input aria-label="Ask memory" value={q} onChange={(e) => setQ(e.target.value)}
-            placeholder="Ask memory, e.g. what do we know about the WSL clock?" className={cn(field, "pl-6")} />
-        </label>
-        <Button type="submit" size="sm" disabled={ask.isPending || !q.trim()}>{ask.isPending ? "Asking…" : "Ask"}</Button>
-      </form>
-      {ask.isError ? <p className="mt-2 text-danger">The dashboard server did not answer.</p> : null}
-      {ask.data ? (
-        <div className="mt-3 space-y-2">
-          {ask.data.answer ? (
-            <div className="rounded-md bg-muted/50 p-2.5" data-figure-exempt>
-              <InlineCode text={ask.data.answer.text} />
-              <div className="mt-1 text-[10px] text-muted-foreground">answered by {ask.data.answer.model} from the facts below</div>
-            </div>
-          ) : null}
-          {ask.data.hits.length ? (
-            <ol className="space-y-1">
-              {ask.data.hits.map((h, i) => {
-                const f = match(h.source);
-                return (
-                  <li key={h.source + i} className="flex gap-2" data-figure-exempt>
-                    <span className="font-mono text-muted-foreground">[{i + 1}]</span>
-                    {f ? <button type="button" className="text-left text-primary hover:underline" onClick={() => onOpen(f.fact_id)}>{f.subject}</button>
-                      : <span className="font-mono">{h.title || h.source}</span>}
-                  </li>
-                );
-              })}
-            </ol>
-          ) : <p className="text-muted-foreground">No fact matches. Index memory with `agent-spec-platform.py ingest index` if facts are new.</p>}
-        </div>
-      ) : null}
-    </Card>
-  );
-}
-
 /** Memory: a list of facts grouped by type (plus expiring and retired), the chosen fact in full beside it. */
 function MemoryPanel() {
   const qc = useQueryClient();
@@ -500,8 +454,6 @@ function MemoryPanel() {
       </div>
 
       {d.consolidation ? <ConsolidationCard c={d.consolidation} busy={change.isPending} onChange={(b) => change.mutate(b)} /> : null}
-
-      <AskMemory facts={all} onOpen={open} />
 
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <label className="relative">

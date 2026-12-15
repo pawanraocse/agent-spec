@@ -276,7 +276,7 @@ function FirstRun({ rag }: { rag: Showcase["rag"] }) {
       </div>
       <Card className="space-y-2 p-4 text-xs">
         <div className={step}><span className={num}>1</span><div><b>Open this folder in Cursor</b> with <b>Settings › Hooks</b> on, and start a chat. Each request appears under <Link to="/requests" className="text-primary">Activity</Link> as it runs; no restart needed.</div></div>
-        <div className={step}><span className={num}>2</span><div><b>No Cursor plan?</b> From the agent-spec clone, <code>bin/agent-spec-live.py --project &lt;this folder&gt;</code> runs the same harness on a free local Ollama model, and <Link to="/console" className="text-primary">Ask › Run the agent</Link> traces each run here.</div></div>
+        <div className={step}><span className={num}>2</span><div><b>No Cursor plan?</b> From the agent-spec clone, <code>bin/agent-spec-live.py --project &lt;this folder&gt;</code> runs the same harness on a free local Ollama model, and <Link to="/console" className="text-primary">Index › Run the agent</Link> traces each run here.</div></div>
         <div className={step}><span className={num}>3</span><div><b>Just looking?</b> In the agent-spec clone, <code>bash examples/mesh-demo/demo-setup.sh</code> builds a three-repo demo and replays a recorded Cursor chat through the real hooks; it prints the dashboard command to open it.</div></div>
       </Card>
       <Rag rag={rag} />

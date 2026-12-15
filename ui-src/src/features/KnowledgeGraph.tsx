@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useMemo, useRef, useState } from "react";
 import type { ForceGraphMethods } from "react-force-graph-2d";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
-import { AlertTriangle, Box, Check, Copy, Eye, Layers, LocateFixed, MessageSquareText, Network, RefreshCw, ShieldAlert, Sparkles } from "lucide-react";
+import { AlertTriangle, Box, Check, Copy, Eye, FolderTree, Layers, LocateFixed, MessageSquareText, Network, RefreshCw, ShieldAlert, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { apiGet, apiPost } from "../api/client";
 import { Num } from "../components/Num";
 import { Badge } from "../components/ui/badge";
@@ -17,6 +17,7 @@ import {
   edgeEndpointId,
   layerColor,
   layerKey,
+  layerY2D,
   readThemePalette,
   selectViewportGraph,
   type GraphEdge,
@@ -28,6 +29,8 @@ import {
   type GraphSearchResult,
 } from "./graphTypes";
 import { Skeleton } from "../components/ui/skeleton";
+import { RepoFileTree } from "./RepoFileTree";
+import type { MeshRepo } from "./RepoFreshness";
 
 const ForceGraph2D = lazy(() => import("react-force-graph-2d")) as unknown as typeof import("react-force-graph-2d").default;
 const Graph3D = lazy(() => import("./Graph3D"));
@@ -72,10 +75,11 @@ export default function KnowledgeGraph() {
   const view: ViewTab = params.get("view") === "overview" ? "overview" : "explorer";
   const paramMode = params.get("mode");
   const [webglOk, setWebglOk] = useState<boolean>(() => detectWebGLSupport());
-  const mode: "2d" | "3d" = paramMode === "2d" ? "2d" : paramMode === "3d" && webglOk ? "3d" : !paramMode && webglOk ? "3d" : "2d";
+  const mode: "2d" | "3d" = paramMode === "3d" && webglOk ? "3d" : "2d";
   const lensParam = params.get("lens");
   const lens: GraphLens = lensParam === "layers" || lensParam === "wires" || lensParam === "health" ? lensParam : "topology";
   const focus = params.get("file") || null;
+  const explainParam = params.get("explain") || null;
   const depth = Math.max(1, Math.min(5, Number(params.get("depth") || 3) || 3));
 
   const [layerFilter, setLayerFilter] = useState("");
@@ -85,6 +89,16 @@ export default function KnowledgeGraph() {
   const [showAmbiguous, setShowAmbiguous] = useState(false);
   const [showInvokes, setShowInvokes] = useState(true);
   const [capNodes, setCapNodes] = useState(true);
+  const [showTree, setShowTree] = useState<boolean>(() => typeof window === "undefined" || window.innerWidth >= 1024);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [quickPath, setQuickPath] = useState("");
+  const [storyDismissed, setStoryDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("aspec-index-story-dismissed") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("blast");
   const [symbolFilter, setSymbolFilter] = useState("");
   const [selectedSymbolId, setSelectedSymbolId] = useState<string | null>(null);
@@ -115,6 +129,18 @@ export default function KnowledgeGraph() {
     queryKey: ["graph-node", focus, depth],
     enabled: !!focus && graph.data?.built !== false,
     queryFn: () => apiGet<GraphNodeDetail>(`/api/graph/node?file=${encodeURIComponent(focus!)}&depth=${depth}`),
+  });
+
+  const searchRepos = useQuery({
+    queryKey: ["search-repos"],
+    enabled: view === "overview",
+    queryFn: () => apiGet<{ repos: MeshRepo[] }>("/api/search/repos"),
+  });
+
+  const searchIndex = useQuery({
+    queryKey: ["search-index-status"],
+    enabled: view === "overview",
+    queryFn: () => apiGet<{ by_kind?: Record<string, { chunks: number }> }>("/api/index"),
   });
 
   const rebuild = useMutation({
@@ -184,8 +210,14 @@ export default function KnowledgeGraph() {
   }, [rawViewport]);
 
   const graphData2d = useMemo(
-    () => ({ nodes: viewport.nodes, links: viewport.links }),
-    [viewport.nodes, viewport.links],
+    () => ({
+      nodes: viewport.nodes.map((n) => ({
+        ...n,
+        fy: lens === "layers" ? layerY2D(n.layer) : undefined,
+      })),
+      links: viewport.links,
+    }),
+    [viewport.nodes, viewport.links, lens],
   );
 
   const directSet = useMemo(() => new Set(nodeDetail.data?.direct_dependents ?? []), [nodeDetail.data]);
@@ -296,11 +328,21 @@ export default function KnowledgeGraph() {
   const filteredSymbols = (detail?.symbols ?? []).filter((s) =>
     !symbolFilter || s.name.toLowerCase().includes(symbolFilter.toLowerCase()),
   );
+  const totalSearchChunks = searchIndex.data?.by_kind
+    ? Object.values(searchIndex.data.by_kind).reduce((sum, item) => sum + (item.chunks ?? 0), 0)
+    : null;
+  const activeFilterCount =
+    Number(Boolean(layerFilter)) + Number(Boolean(langFilter)) + Number(showAllUnlinked) + Number(!showWires) + Number(!showInvokes) + Number(showAmbiguous) + Number(!capNodes);
+
+  const dismissStory = () => {
+    setStoryDismissed(true);
+    try { localStorage.setItem("aspec-index-story-dismissed", "1"); } catch { /* ignore */ }
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* Top Bar */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-border bg-card/60 px-4 py-2 text-xs">
+      <div className="relative flex flex-wrap items-center gap-2 border-b border-border bg-card/60 px-4 py-2 text-xs">
         <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5" role="tablist" aria-label="Graphify view">
           <button
             type="button"
@@ -322,7 +364,29 @@ export default function KnowledgeGraph() {
           </button>
         </div>
 
-        <GraphSearchBar nodes={d.nodes} onSelectHit={handleSearchSelect} onContextResult={setContextResult} />
+        {view === "explorer" ? (
+          <button
+            type="button"
+            aria-pressed={showTree}
+            onClick={() => setShowTree((v) => !v)}
+            title="Toggle repository file tree"
+            className={cn(
+              "inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs",
+              showTree ? "border-primary/40 bg-primary/10 text-primary" : "border-border text-muted-foreground hover:bg-muted hover:text-foreground",
+            )}
+          >
+            <FolderTree size={12} aria-hidden />
+            <span className="hidden sm:inline">Files</span>
+          </button>
+        ) : null}
+
+        <GraphSearchBar
+          nodes={d.nodes}
+          onSelectHit={handleSearchSelect}
+          onContextResult={setContextResult}
+          explainQuery={explainParam}
+          onExplainCommit={(q) => patchParams({ view: "explorer", explain: q })}
+        />
 
         {view === "explorer" ? (
           <>
@@ -330,20 +394,21 @@ export default function KnowledgeGraph() {
               <button
                 type="button"
                 data-figure-exempt
+                title="Map (2D): navigate, blast radius, and Explain highlights"
                 onClick={() => patchParams({ mode: "2d" })}
                 className={cn("rounded px-2 py-1 text-[11px] font-medium", mode === "2d" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}
               >
-                2D
+                Map (2D)
               </button>
               <button
                 type="button"
                 data-figure-exempt
                 disabled={!webglOk}
-                title={webglOk ? "Interactive WebGL 3D force graph" : "WebGL unavailable in this browser"}
+                title={webglOk ? "Space (3D): architecture in space with Z-layers and glowing wires" : "WebGL unavailable in this browser"}
                 onClick={() => { setWebglNote(null); patchParams({ mode: "3d" }); }}
                 className={cn("inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium disabled:opacity-40", mode === "3d" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}
               >
-                <Box size={11} aria-hidden />3D
+                <Box size={11} aria-hidden />Space (3D)
               </button>
             </div>
 
@@ -354,24 +419,90 @@ export default function KnowledgeGraph() {
               className="h-7 rounded-md border border-border bg-background px-2 text-xs"
             >
               <option value="topology">Lens: Topology</option>
-              <option value="layers" data-figure-exempt>Lens: Layer Stack (3D Z-planes)</option>
+              <option value="layers">Lens: Layer Stack</option>
               <option value="wires">Lens: Integration Wires</option>
               <option value="health">Lens: Health &amp; Hotspots</option>
             </select>
 
-            {layersAvailable.length > 1 ? (
-              <select aria-label="Filter by architectural layer" value={layerFilter} onChange={(e) => setLayerFilter(e.target.value)} className="h-7 rounded-md border border-border bg-background px-2 text-xs">
-                <option value="">All layers</option>
-                {Array.from(new Set(layersAvailable)).map((l) => <option key={l} value={l}>{l}</option>)}
-              </select>
-            ) : null}
-
-            {langsAvailable.length > 1 ? (
-              <select aria-label="Filter by language" value={langFilter} onChange={(e) => setLangFilter(e.target.value)} className="h-7 rounded-md border border-border bg-background px-2 text-xs">
-                <option value="">All languages</option>
-                {langsAvailable.map((l) => <option key={l} value={l}>{l}</option>)}
-              </select>
-            ) : null}
+            <div className="relative">
+              <button
+                type="button"
+                aria-expanded={filtersOpen}
+                onClick={() => setFiltersOpen((o) => !o)}
+                className={cn(
+                  "inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs",
+                  activeFilterCount > 0 ? "border-primary/40 bg-primary/10 text-primary" : "border-border hover:bg-muted",
+                )}
+              >
+                <SlidersHorizontal size={12} aria-hidden />
+                <span>Filters</span>
+                {activeFilterCount > 0 ? (
+                  <span className="rounded bg-primary/20 px-1 text-[10px] font-semibold">
+                    <Num p="measured">{activeFilterCount}</Num>
+                  </span>
+                ) : null}
+              </button>
+              {filtersOpen ? (
+                <div className="absolute right-0 top-full z-30 mt-1 w-64 space-y-2.5 rounded-lg border border-border bg-card p-3 text-xs shadow-xl">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">Graph filters</span>
+                    <button type="button" aria-label="Close filters" onClick={() => setFiltersOpen(false)} className="text-muted-foreground hover:text-foreground">
+                      <X size={12} aria-hidden />
+                    </button>
+                  </div>
+                  {layersAvailable.length > 1 ? (
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-muted-foreground">Layer</span>
+                      <select aria-label="Filter by architectural layer" value={layerFilter} onChange={(e) => setLayerFilter(e.target.value)} className="h-7 w-full rounded border border-border bg-background px-2 text-xs">
+                        <option value="">All layers</option>
+                        {Array.from(new Set(layersAvailable)).map((l) => <option key={l} value={l}>{l}</option>)}
+                      </select>
+                    </label>
+                  ) : null}
+                  {langsAvailable.length > 1 ? (
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-muted-foreground">Language</span>
+                      <select aria-label="Filter by language" value={langFilter} onChange={(e) => setLangFilter(e.target.value)} className="h-7 w-full rounded border border-border bg-background px-2 text-xs">
+                        <option value="">All languages</option>
+                        {langsAvailable.map((l) => <option key={l} value={l}>{l}</option>)}
+                      </select>
+                    </label>
+                  ) : null}
+                  <div className="space-y-1.5 border-t border-border pt-2">
+                    {d.nodes.length > DEFAULT_NODE_CAP ? (
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={capNodes} onChange={(e) => setCapNodes(e.target.checked)} />
+                        <span>Cap to top <Num p="measured">{DEFAULT_NODE_CAP}</Num> hubs</span>
+                      </label>
+                    ) : null}
+                    {unlinkedCount > 0 ? (
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={showAllUnlinked} onChange={(e) => setShowAllUnlinked(e.target.checked)} />
+                        <span>Show <Num p="measured">{unlinkedCount}</Num> unlinked files</span>
+                      </label>
+                    ) : null}
+                    {(d.integration_edges?.length ?? 0) > 0 ? (
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={showWires} onChange={(e) => setShowWires(e.target.checked)} />
+                        <span>Integration wires (<Num p="measured">{d.integration_edges?.length ?? 0}</Num>)</span>
+                      </label>
+                    ) : null}
+                    {(d.invoke_edges?.length ?? 0) > 0 ? (
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={showInvokes} onChange={(e) => setShowInvokes(e.target.checked)} />
+                        <span>Runs by path (<Num p="measured">{d.invoke_edges?.length ?? 0}</Num>)</span>
+                      </label>
+                    ) : null}
+                    {(d.ambiguous_edges?.length ?? 0) > 0 ? (
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={showAmbiguous} onChange={(e) => setShowAmbiguous(e.target.checked)} />
+                        <span>Ambiguous imports (<Num p="measured">{d.ambiguous_edges?.length ?? 0}</Num>)</span>
+                      </label>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+            </div>
 
             <button
               type="button"
@@ -384,6 +515,18 @@ export default function KnowledgeGraph() {
           </>
         ) : null}
       </div>
+
+      {/* Dismissible 1-line first-visit orientation strip */}
+      {view === "explorer" && !storyDismissed ? (
+        <div className="flex items-center justify-between gap-3 border-b border-border bg-muted/30 px-4 py-1.5 text-[11px] text-muted-foreground">
+          <span>
+            <strong className="text-foreground">Graphify Index:</strong> Codebase → structural graph → measured token packs. Pick a file, switch to <b>Explain</b>, or open <b>What &amp; How</b> for operator CLI.
+          </span>
+          <button type="button" onClick={dismissStory} className="shrink-0 text-muted-foreground hover:text-foreground">
+            Dismiss
+          </button>
+        </div>
+      ) : null}
 
       {/* Freshness / WebGL status banners */}
       {state && state !== "current" ? (
@@ -409,72 +552,23 @@ export default function KnowledgeGraph() {
           rebuilding={rebuild.isPending}
           onRebuild={() => rebuild.mutate()}
           onInspectFile={(fid, nextLens) => selectFile(fid, nextLens)}
+          repos={searchRepos.data?.repos}
+          searchChunks={totalSearchChunks}
         />
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[1fr_360px]">
+        <div className={cn("grid min-h-0 flex-1 grid-cols-1", showTree ? "lg:grid-cols-[240px_1fr_360px]" : "lg:grid-cols-[1fr_360px]")}>
+          {showTree ? (
+            <RepoFileTree nodes={d.nodes} selectedFile={focus} onSelectFile={(fid) => selectFile(fid)} />
+          ) : null}
           {/* Interactive 2D / 3D Canvas */}
           <div ref={boxRef} className="relative min-h-[420px] overflow-hidden bg-background">
-            {/* Viewport chips */}
-            <div className="absolute left-3 top-3 z-10 flex flex-wrap items-center gap-1.5 text-[11px]">
-              <span className="rounded-md border border-border bg-card/90 px-2 py-1 text-muted-foreground backdrop-blur">
+            {/* Compact bottom-right status pill */}
+            <div className="pointer-events-none absolute bottom-3 right-3 z-10 flex items-center gap-2 rounded-md border border-border bg-card/85 px-2.5 py-1 text-[10px] text-muted-foreground backdrop-blur">
+              <span>
                 <Num p="measured">{viewport.nodes.length}</Num> / <Num p="measured">{d.nodes.length}</Num> files ·{" "}
                 <Num p="measured">{viewport.links.length}</Num> edges
               </span>
-              {viewport.capped ? (
-                <button
-                  type="button"
-                  onClick={() => setCapNodes(false)}
-                  className="rounded-md border border-primary/40 bg-primary/10 px-2 py-1 text-primary hover:bg-primary/20"
-                >
-                  Showing top <Num p="measured">{DEFAULT_NODE_CAP}</Num> hubs · Load all
-                </button>
-              ) : !capNodes && d.nodes.length > DEFAULT_NODE_CAP ? (
-                <button
-                  type="button"
-                  onClick={() => setCapNodes(true)}
-                  className="rounded-md border border-border bg-card/90 px-2 py-1 text-muted-foreground hover:text-foreground"
-                >
-                  Cap to <Num p="measured">{DEFAULT_NODE_CAP}</Num>
-                </button>
-              ) : null}
-              {unlinkedCount > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => setShowAllUnlinked(!showAllUnlinked)}
-                  className={cn("rounded-md border px-2 py-1 backdrop-blur", showAllUnlinked ? "border-primary/40 bg-primary/10 text-primary" : "border-border bg-card/90 text-muted-foreground hover:text-foreground")}
-                >
-                  {showAllUnlinked ? "Hide" : "Show"} <Num p="measured">{unlinkedCount}</Num> unlinked
-                </button>
-              ) : null}
-              {(d.integration_edges?.length ?? 0) > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => setShowWires(!showWires)}
-                  className={cn("inline-flex items-center gap-1 rounded-md border px-2 py-1 backdrop-blur", showWires ? "border-accent/40 bg-accent/10 text-accent" : "border-border bg-card/90 text-muted-foreground")}
-                >
-                  <Network size={11} aria-hidden /><span>Wires (<Num p="measured">{d.integration_edges?.length ?? 0}</Num>)</span>
-                </button>
-              ) : null}
-              {(d.invoke_edges?.length ?? 0) > 0 ? (
-                <button
-                  type="button"
-                  aria-pressed={showInvokes}
-                  title="Edges where one script runs another by path; the import graph cannot see them"
-                  onClick={() => setShowInvokes(!showInvokes)}
-                  className={cn("inline-flex items-center gap-1 rounded-md border px-2 py-1 backdrop-blur", showInvokes ? "border-success/40 bg-success/10 text-success" : "border-border bg-card/90 text-muted-foreground")}
-                >
-                  Runs by path (<Num p="measured">{d.invoke_edges?.length ?? 0}</Num>)
-                </button>
-              ) : null}
-              {(d.ambiguous_edges?.length ?? 0) > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => setShowAmbiguous(!showAmbiguous)}
-                  className={cn("rounded-md border px-2 py-1 backdrop-blur", showAmbiguous ? "border-warning/40 bg-warning/10 text-warning" : "border-border bg-card/90 text-muted-foreground")}
-                >
-                  Ambiguous (<Num p="measured">{d.ambiguous_edges?.length ?? 0}</Num>)
-                </button>
-              ) : null}
+              {viewport.capped ? <span className="text-primary">(top hubs)</span> : null}
             </div>
 
             {mode === "3d" ? (
@@ -505,50 +599,57 @@ export default function KnowledgeGraph() {
                   width={size.w}
                   height={size.h}
                   graphData={graphData2d}
-                backgroundColor={pal.bg}
-                nodeRelSize={3.2}
-                nodeVal={(n) => (n.id === focus || highlightFiles.has(n.id) ? 5 + Math.min(n.in_degree, 10) : 1 + Math.min(n.in_degree, 12))}
-                nodeLabel={(n) => `${n.id} · ${layerKey(n.layer)} · ${n.in_degree} dependents`}
-                nodeColor={(n) =>
-                  n.id === focus
-                    ? pal.fg
-                    : highlightFiles.has(n.id)
-                      ? pal.primary
-                      : directSet.has(n.id)
-                        ? pal.danger
-                        : haloSet.has(n.id)
-                          ? pal.warning
-                          : layerColor(n.layer)
-                }
-                linkColor={(l) => {
-                  const s = edgeEndpointId(l.source);
-                  const t = edgeEndpointId(l.target);
-                  if (l.type === "http" || l.type === "message") return pal.accent;
-                  if (l.type === "imports_ambiguous") return pal.warning;
-                  if (l.type === "invokes") return pal.invoke;
-                  if (t === focus || (focus && directSet.has(s))) return pal.danger;
-                  if (highlightFiles.has(s) && highlightFiles.has(t)) return pal.primary;
-                  return pal.mutedLink;
-                }}
-                linkDirectionalArrowLength={2.5}
-                cooldownTicks={120}
-                onNodeClick={(n) => selectFile(n.id)}
-              />
+                  backgroundColor={pal.bg}
+                  nodeRelSize={3.2}
+                  nodeVal={(n) => (n.id === focus || highlightFiles.has(n.id) ? 5 + Math.min(n.in_degree, 10) : 1 + Math.min(n.in_degree, 12))}
+                  nodeLabel={(n) => `${n.id} · ${layerKey(n.layer)} · ${n.in_degree} dependents`}
+                  nodeColor={(n) => {
+                    if (n.id === focus) return pal.fg;
+                    if (highlightFiles.has(n.id)) return pal.primary;
+                    if (directSet.has(n.id)) return pal.danger;
+                    if (haloSet.has(n.id)) return pal.warning;
+                    const hasFocusOrExplain = !!focus || highlightFiles.size > 0;
+                    return hasFocusOrExplain ? "rgba(148, 163, 184, 0.22)" : layerColor(n.layer);
+                  }}
+                  linkColor={(l) => {
+                    const s = edgeEndpointId(l.source);
+                    const t = edgeEndpointId(l.target);
+                    if (l.type === "http" || l.type === "message") return pal.accent;
+                    if (l.type === "imports_ambiguous") return pal.warning;
+                    if (l.type === "invokes") return pal.invoke;
+                    if (t === focus || (focus && directSet.has(s))) return pal.danger;
+                    if (highlightFiles.has(s) && highlightFiles.has(t)) return pal.primary;
+                    return pal.mutedLink;
+                  }}
+                  linkDirectionalArrowLength={2.5}
+                  cooldownTicks={120}
+                  onNodeClick={(n) => selectFile(n.id)}
+                />
+                <div className="pointer-events-none absolute bottom-3 left-3 rounded-md border border-border bg-card/85 px-2.5 py-1 text-[10px] text-muted-foreground backdrop-blur" data-figure-exempt>
+                  Map (2D) · {lens === "layers" ? "Vertical layer bands" : focus ? "Focus blast radius · non-halo dimmed" : "Click node for blast radius"}
+                </div>
               </Suspense>
             )}
           </div>
 
           {/* Right Inspector Drawer */}
           <aside className="scrollbar-thin overflow-auto border-t border-border bg-card/40 p-4 text-xs lg:border-l lg:border-t-0">
-            {/* Simulated Task Context Pack Card (Wow #1) */}
+            {/* Explain Panel (Kofler-style deterministic context pack) */}
             {contextResult ? (
               <div className="mb-4 rounded-lg border border-accent/40 bg-accent/5 p-3 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 font-semibold text-accent">
                     <Sparkles size={13} aria-hidden />
-                    Context Pack Simulation
+                    Explain: {contextResult.query}
                   </span>
-                  <button type="button" onClick={() => setContextResult(null)} className="text-[11px] text-muted-foreground hover:text-foreground">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextResult(null);
+                      patchParams({ explain: null });
+                    }}
+                    className="text-[11px] text-muted-foreground hover:text-foreground"
+                  >
                     Dismiss
                   </button>
                 </div>
@@ -578,11 +679,42 @@ export default function KnowledgeGraph() {
                     </div>
                   </div>
                 ) : null}
+                {contextResult.pack_text ? (
+                  <pre className="scrollbar-thin max-h-48 overflow-auto rounded border border-border bg-background p-2 font-mono text-[10px] leading-relaxed text-foreground">
+                    {contextResult.pack_text}
+                  </pre>
+                ) : null}
+                {(contextResult.edges?.length ?? 0) > 0 ? (
+                  <div className="space-y-1">
+                    <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                      Structural edges (<Num p="measured">{contextResult.edges!.length}</Num>)
+                    </p>
+                    <ul className="scrollbar-thin max-h-32 overflow-auto space-y-1 font-mono text-[10px]">
+                      {contextResult.edges!.map((e, idx) => (
+                        <li key={idx} className="flex items-center justify-between gap-1.5 rounded border border-border bg-card px-2 py-1">
+                          <span className="truncate">
+                            {e.source.split("/").pop()} → {e.target.split("/").pop()}
+                            {e.symbol ? ` (${e.symbol}${e.line ? `:${e.line}` : ""})` : ""}
+                          </span>
+                          <Badge tone={e.confidence === "extracted" ? "success" : "neutral"} className="shrink-0">
+                            {e.confidence ?? "extracted"}
+                          </Badge>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
                 <div className="flex flex-wrap gap-1.5">
+                  {contextResult.pack_text ? (
+                    <Button size="sm" variant="outline" onClick={() => copyWithFeedback("ctx-pack", contextResult.pack_text!)}>
+                      {copiedKey === "ctx-pack" ? <Check size={11} aria-hidden /> : <Copy size={11} aria-hidden />}
+                      {copiedKey === "ctx-pack" ? "Copied pack" : "Copy pack"}
+                    </Button>
+                  ) : null}
                   {contextResult.cli_command ? (
                     <Button size="sm" variant="outline" onClick={() => copyWithFeedback("ctx-cli", contextResult.cli_command!)}>
                       {copiedKey === "ctx-cli" ? <Check size={11} aria-hidden /> : <Copy size={11} aria-hidden />}
-                      {copiedKey === "ctx-cli" ? "Copied" : "Copy CLI"}
+                      {copiedKey === "ctx-cli" ? "Copied CLI" : "Copy CLI"}
                     </Button>
                   ) : null}
                   {contextResult.console_prompt ? (
@@ -590,7 +722,7 @@ export default function KnowledgeGraph() {
                       to={`/console?prompt=${encodeURIComponent(contextResult.console_prompt)}`}
                       className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2.5 text-xs font-medium hover:bg-muted"
                     >
-                      <MessageSquareText size={11} aria-hidden /> Ask Console
+                      <MessageSquareText size={11} aria-hidden /> Run in Console
                     </Link>
                   ) : null}
                 </div>
@@ -609,24 +741,6 @@ export default function KnowledgeGraph() {
 
             {/* Edge legend: one swatch per edge type drawn */}
             <EdgeLegend types={Array.from(new Set(viewport.links.map((l) => l.type ?? "imports")))} />
-
-            {/* Layer legend */}
-            <div className="mb-4 flex flex-wrap gap-1.5">
-              {Array.from(new Set(viewport.nodes.map((n) => layerKey(n.layer)))).map((l) => (
-                <button
-                  key={l}
-                  type="button"
-                  onClick={() => setLayerFilter((cur) => (cur === l ? "" : l))}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px]",
-                    layerFilter === l ? "bg-muted text-foreground ring-1 ring-primary" : "text-muted-foreground hover:bg-muted/60",
-                  )}
-                >
-                  <span className="h-2 w-2 rounded-full" style={{ background: layerColor(l) }} aria-hidden />
-                  {l}
-                </button>
-              ))}
-            </div>
 
             {focus && detail ? (
               <div className="space-y-4">
@@ -687,11 +801,22 @@ export default function KnowledgeGraph() {
                       {copiedKey === "node-cli" ? <Check size={11} aria-hidden /> : <Copy size={11} aria-hidden />}
                       {copiedKey === "node-cli" ? "Copied CLI" : "Copy CLI"}
                     </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const base = detail.node.id.split("/").pop() || detail.node.id;
+                        const syms = detail.symbols.slice(0, 3).map((s) => s.name).join(" ");
+                        patchParams({ view: "explorer", explain: [base, syms].filter(Boolean).join(" ") });
+                      }}
+                    >
+                      <Sparkles size={11} aria-hidden /> Explain connections
+                    </Button>
                     <Link
                       to={`/console?prompt=${encodeURIComponent(`Explain the callers and blast radius of ${detail.node.id}`)}`}
                       className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2 text-[11px] hover:bg-muted"
                     >
-                      <MessageSquareText size={11} aria-hidden /> Ask Console
+                      <MessageSquareText size={11} aria-hidden /> Run in Console
                     </Link>
                   </div>
                 </div>
@@ -903,6 +1028,29 @@ export default function KnowledgeGraph() {
                     <Num p="measured">{d.stats.internal_edges ?? d.edges.length}</Num> imports
                   </p>
                 </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const p = quickPath.trim();
+                    if (p) {
+                      selectFile(p);
+                      setQuickPath("");
+                    }
+                  }}
+                  className="flex gap-1.5"
+                >
+                  <input
+                    value={quickPath}
+                    onChange={(e) => setQuickPath(e.target.value)}
+                    placeholder="Load file by path…"
+                    aria-label="Load file by path"
+                    className="h-7 min-w-0 flex-1 rounded border border-border bg-background px-2 font-mono text-[11px] outline-none focus:ring-1 focus:ring-ring"
+                  />
+                  <Button type="submit" size="sm" variant="outline" disabled={!quickPath.trim()}>
+                    Open
+                  </Button>
+                </form>
 
                 <div>
                   <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Most depended hubs</p>

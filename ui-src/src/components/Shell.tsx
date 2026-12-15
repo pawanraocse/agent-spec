@@ -3,7 +3,7 @@ import { flyTargets } from "../lib/fly3d";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Command } from "cmdk";
 import { useQuery } from "@tanstack/react-query";
-import { Activity, Moon, Search, Settings, Sun, Monitor, Boxes, MessageSquareText, Trophy, Inbox, Home, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Activity, Moon, Search, Settings, Sun, Monitor, Boxes, Network, Trophy, Inbox, Home, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { apiGet } from "../api/client";
 import { useInboxCounts } from "../api/inbox";
 import type { RequestList } from "../api/traces";
@@ -14,7 +14,7 @@ const NAV = [
   { to: "/", label: "Today", icon: Home, hint: "What needs you, what the harness did, and the 14-day pulse", match: [] },
   { to: "/impact", label: "Impact", icon: Trophy, hint: "What does the harness change? Tokens kept out, A/B, retrieval accuracy", match: ["/impact", "/coach", "/learning"] },
   { to: "/requests", label: "Activity", icon: Activity, hint: "Every request, chat and workflow run, live", match: ["/requests", "/chats", "/runs"] },
-  { to: "/ask", label: "Ask", icon: MessageSquareText, hint: "Search the project's code, docs, memory and past sessions, or run the agent", match: ["/ask", "/console"] },
+  { to: "/index", label: "Index", icon: Network, hint: "Explore codebase structure, blast radius, and context packs, or run the agent", match: ["/index", "/console"] },
   { to: "/risk", label: "Inbox", icon: Inbox, hint: "Blocked risky edits, learning proposals and automations waiting on you", match: ["/risk", "/proposals", "/automations"] },
   { to: "/project", label: "Project", icon: Boxes, hint: "Skills, knowledge graph, memory, repos, health", match: ["/project"] },
 ];
@@ -53,13 +53,13 @@ const PAGES: { to: string; label: string; in?: string; keys?: string }[] = [
   { to: "/requests", label: "Requests", in: "Activity", keys: "live traces" },
   { to: "/chats", label: "Chats", in: "Activity", keys: "sessions conversations transcripts" },
   { to: "/runs", label: "Workflow runs", in: "Activity", keys: "hub runner rca pr review launch" },
-  { to: "/ask", label: "Search the project", in: "Ask", keys: "rag citations" },
-  { to: "/console", label: "Run the agent", in: "Ask", keys: "console ollama chat" },
+  { to: "/index", label: "Graphify index", in: "Index", keys: "knowledge graph dependencies blast explain" },
+  { to: "/index?view=overview", label: "How it's indexed & CLI", in: "Index", keys: "pipeline tokens artifacts cli" },
+  { to: "/console", label: "Run the agent", in: "Index", keys: "console ollama chat" },
   { to: "/risk", label: "Risky edits", in: "Inbox", keys: "approval guard blast radius" },
   { to: "/proposals", label: "Proposals", in: "Inbox", keys: "approve facts skills" },
   { to: "/automations", label: "Automations", in: "Inbox", keys: "switches autopilot" },
   { to: "/project/skills", label: "Skills & workflows", in: "Project", keys: "catalog effectiveness" },
-  { to: "/project/graph", label: "Graphify index", in: "Project", keys: "knowledge graph dependencies blast" },
   { to: "/project/memory", label: "Memory", in: "Project", keys: "facts remember prune" },
   { to: "/project/repos", label: "Repos", in: "Project", keys: "mesh cross-repo" },
   { to: "/project/index", label: "Search index", in: "Project", keys: "rebuild logs archive" },
@@ -94,7 +94,7 @@ function Palette({ open, setOpen }: { open: boolean; setOpen: (o: boolean) => vo
       <Command label="Command palette" shouldFilter={false} className="w-[620px] max-w-[92vw] overflow-hidden rounded-xl border border-border bg-card shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 border-b border-border px-3">
           <Search size={14} className="text-muted-foreground" aria-hidden />
-          <Command.Input autoFocus value={q} onValueChange={setQ} placeholder="Jump to a page, search requests and skills, or ask…" className="h-11 w-full bg-transparent text-sm outline-none" />
+          <Command.Input autoFocus value={q} onValueChange={setQ} placeholder="Jump to a page, search requests and skills, or explain…" className="h-11 w-full bg-transparent text-sm outline-none" />
           <kbd className="rounded border border-border px-1.5 text-[10px] text-muted-foreground">Esc</kbd>
         </div>
         <Command.List className="scrollbar-thin max-h-[50vh] overflow-auto p-1.5 text-sm">
@@ -117,9 +117,9 @@ function Palette({ open, setOpen }: { open: boolean; setOpen: (o: boolean) => vo
             </Command.Group>
           ) : null}
           {needle ? (
-            <Command.Group heading="Ask" className={GROUP}>
-              <Command.Item value={`ask ${needle}`} onSelect={() => go(`/ask?q=${encodeURIComponent(q.trim())}`)} className={ITEM}>
-                <MessageSquareText size={14} aria-hidden />Ask the project:<span className="truncate font-medium">{q.trim()}</span>
+            <Command.Group heading="Index" className={GROUP}>
+              <Command.Item value={`explain ${needle}`} onSelect={() => go(`/index?explain=${encodeURIComponent(q.trim())}`)} className={ITEM}>
+                <Network size={14} aria-hidden />Explain in Index:<span className="truncate font-medium">{q.trim()}</span>
               </Command.Item>
             </Command.Group>
           ) : null}
@@ -157,7 +157,7 @@ function Palette({ open, setOpen }: { open: boolean; setOpen: (o: boolean) => vo
   );
 }
 
-/** Shell: five spaces (Impact, Activity, Ask, Inbox, Project), Cmd-K, settings drawer, status bar. */
+/** Shell: six spaces (Today, Impact, Activity, Index, Inbox, Project), Cmd-K, settings drawer, status bar. */
 export function Shell() {
   const [palette, setPalette] = useState(false);
   const [settings, setSettings] = useState(false);
@@ -289,7 +289,7 @@ export function Shell() {
         </main>
       </div>
       <footer className="scrollbar-thin flex h-6 items-center gap-4 overflow-x-auto whitespace-nowrap border-t border-border px-3 text-[11px] text-muted-foreground">
-        <Link to="/project/graph" className={cn("flex items-center gap-1.5 hover:text-foreground", s?.graph?.stale && "text-warning")}>
+        <Link to="/index" className={cn("flex items-center gap-1.5 hover:text-foreground", s?.graph?.stale && "text-warning")}>
           <span className={cn("h-1.5 w-1.5 rounded-full", s?.graph?.stale ? "bg-warning" : "bg-success")} />graph {s?.graph?.text ?? "…"}
         </Link>
         <Link to="/project/health" className="flex items-center gap-1.5 hover:text-foreground">

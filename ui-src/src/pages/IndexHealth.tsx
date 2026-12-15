@@ -7,6 +7,7 @@ import { Badge } from "../components/ui/badge";
 import { Card, CardHeader, Empty } from "../components/ui/card";
 import { fmtBytes, relTime } from "../lib/utils";
 import { PageSkeleton } from "../components/ui/skeleton";
+import { RepoFreshness, type MeshRepo } from "../features/RepoFreshness";
 
 type GitState = { branch: string | null; head_sha: string; dirty: boolean | null; operation: string | null; conflicts: number };
 type Failure = { finished: string; error: string | null };
@@ -37,6 +38,7 @@ const short = (sha?: string | null) => (sha ? sha.slice(0, 7) : "—");
 export function IndexHealth() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["health"], queryFn: () => apiGet<HealthData>("/api/index-health"), refetchInterval: 15000 });
+  const reposQ = useQuery({ queryKey: ["search-repos"], queryFn: () => apiGet<{ repos: MeshRepo[] }>("/api/search/repos"), refetchInterval: 30000 });
   const run = useMutation({
     mutationFn: (action: string) => apiPost<ActionResult>("/api/index-health", { action }),
     onSuccess: (data) => {
@@ -69,7 +71,7 @@ export function IndexHealth() {
         <CardHeader title="Knowledge graph" subtitle="What the graph was built from, against what git says now."
           right={
             <div className="flex items-center gap-2">
-              <Link to="/project/graph" className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-primary hover:bg-muted">
+              <Link to="/index" className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-primary hover:bg-muted">
                 Open Graphify Index →
               </Link>
               {d.actions.includes("rebuild-graph") ? (
@@ -115,6 +117,9 @@ export function IndexHealth() {
       {d.mesh ? (
         <Card>
           <CardHeader title="Repo mesh" subtitle="A member whose HEAD moved since the mesh build has stale cross-repo edges." />
+          {(reposQ.data?.repos?.length ?? 0) > 1 ? (
+            <div className="px-4 pt-3"><RepoFreshness repos={reposQ.data!.repos} /></div>
+          ) : null}
           <ul className="divide-y divide-border text-xs">
             {d.mesh.members.map((m) => (
               <li key={m.id} className="flex items-center gap-3 px-4 py-2">

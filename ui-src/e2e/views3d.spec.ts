@@ -29,6 +29,6 @@ test("3D views: context galaxy, repo constellation and knowledge graph draw, and
   await page.getByRole("button", { name: "Show 3D view" }).click();
   await shoot(page, "3D constellation of the mesh repositories", "3d-repo-constellation.png", out);
 
-  await page.goto("/project/graph?mode=3d");
+  await page.goto("/index?mode=3d");
   await shoot(page, "Interactive 3D knowledge graph", "3d-knowledge-graph.png", out);
 });

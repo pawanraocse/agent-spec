@@ -14,6 +14,8 @@ type Props = {
   nodes: GraphNode[];
   onSelectHit: (hit: GraphSearchHit) => void;
   onContextResult: (result: GraphSearchResult | null) => void;
+  explainQuery?: string | null;
+  onExplainCommit?: (q: string | null) => void;
 };
 
 const KINDS: { id: SearchKind; label: string }[] = [
@@ -45,18 +47,27 @@ function Highlight({ text, query }: { text: string; query: string }) {
   );
 }
 
-/** Instant graph search bar supporting Find (files/symbols/endpoints/topics) and Task Context Pack simulation. */
-export function GraphSearchBar({ nodes, onSelectHit, onContextResult }: Props) {
+/** Instant graph search bar supporting Find (files/symbols/endpoints/topics) and Kofler-style Explain (context pack). */
+export function GraphSearchBar({ nodes, onSelectHit, onContextResult, explainQuery, onExplainCommit }: Props) {
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
-  const [draft, setDraft] = useState("");
-  const [debounced, setDebounced] = useState("");
+  const [draft, setDraft] = useState(() => explainQuery ?? "");
+  const [debounced, setDebounced] = useState(() => (explainQuery ?? "").trim());
   const [kind, setKind] = useState<SearchKind>("all");
-  const [mode, setMode] = useState<SearchMode>("find");
+  const [mode, setMode] = useState<SearchMode>(() => (explainQuery ? "context" : "find"));
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+
+  useEffect(() => {
+    if (explainQuery) {
+      setMode("context");
+      setDraft(explainQuery);
+      setDebounced(explainQuery.trim());
+      setOpen(false);
+    }
+  }, [explainQuery]);
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(draft.trim()), 60);
@@ -143,15 +154,19 @@ export function GraphSearchBar({ nodes, onSelectHit, onContextResult }: Props) {
       <div className="flex items-center gap-1.5 rounded-md border border-border bg-card/95 px-2.5 py-1 text-xs shadow-sm focus-within:ring-2 focus-within:ring-ring">
         <button
           type="button"
-          onClick={() => setMode(mode === "find" ? "context" : "find")}
+          onClick={() => {
+            const next = mode === "find" ? "context" : "find";
+            setMode(next);
+            if (next === "find") onExplainCommit?.(null);
+          }}
           className={cn(
             "inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors",
             mode === "context" ? "bg-accent/15 text-accent" : "bg-muted text-muted-foreground hover:text-foreground",
           )}
-          title={mode === "context" ? "Task Context Pack simulator active" : "Switch to Task Context Pack simulator"}
+          title={mode === "context" ? "Explain: graph-grounded context pack (no full-repo grep)" : "Switch to Explain mode"}
         >
           {mode === "context" ? <Sparkles size={11} aria-hidden /> : <Search size={11} aria-hidden />}
-          {mode === "context" ? "Context Pack" : "Find"}
+          {mode === "context" ? "Explain" : "Find"}
         </button>
         <input
           ref={inputRef}
@@ -174,6 +189,11 @@ export function GraphSearchBar({ nodes, onSelectHit, onContextResult }: Props) {
             } else if (e.key === "ArrowUp" && hits.length > 0) {
               e.preventDefault();
               setActive((i) => (i - 1 + hits.length) % hits.length);
+            } else if (e.key === "Enter" && mode === "context" && draft.trim()) {
+              e.preventDefault();
+              setDebounced(draft.trim());
+              setOpen(false);
+              onExplainCommit?.(draft.trim());
             } else if (e.key === "Enter" && hits[active]) {
               e.preventDefault();
               choose(hits[active]);
@@ -183,7 +203,7 @@ export function GraphSearchBar({ nodes, onSelectHit, onContextResult }: Props) {
           }}
           placeholder={
             mode === "context"
-              ? "Simulate task prompt (e.g. session end token threshold)…"
+              ? 'Explain "the sync process"…'
               : "Instant search: file, Class.method, /api/route, topic… (/)"
           }
           className="h-6 w-full bg-transparent text-xs outline-none placeholder:text-muted-foreground"
@@ -196,6 +216,7 @@ export function GraphSearchBar({ nodes, onSelectHit, onContextResult }: Props) {
               setDraft("");
               setDebounced("");
               onContextResult(null);
+              onExplainCommit?.(null);
               inputRef.current?.focus();
             }}
             className="text-muted-foreground hover:text-foreground"
@@ -242,7 +263,7 @@ export function GraphSearchBar({ nodes, onSelectHit, onContextResult }: Props) {
           ) : (
             <div className="flex items-center justify-between border-b border-border bg-accent/10 px-3 py-1.5 text-[11px]">
               <span className="font-medium text-accent">
-                Simulated <code>graphify context</code> pack
+                Graph-grounded <code>context</code> pack (no full-repo grep)
               </span>
               {remote.data?.token_proof ? (
                 <span className="text-success">

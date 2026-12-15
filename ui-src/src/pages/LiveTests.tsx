@@ -26,13 +26,13 @@ type Overview = {
 
 const TIERS = [
   { id: "quick", label: "Quick", hint: "No model: install, doctor, digest, dashboard, failure mode (~10 s)" },
-  { id: "live", label: "Live", hint: "Adds every Ollama case: hooks, Impact facts, guard, redaction, Console, Ask (~2 min)" },
+  { id: "live", label: "Live", hint: "Adds every Ollama case: hooks, Impact facts, guard, redaction, Console, search (~2 min)" },
   { id: "full", label: "Full", hint: "Adds the demo dry run and the skill benchmark (~10 min)" },
 ] as const;
 
 const AREA_LABEL: Record<string, string> = {
   backend: "Model backend", install: "Install", context: "Context", dashboard: "Dashboard", agent: "Agent + hooks",
-  guard: "Guards", console: "Agent Console", ask: "Ask", failure: "Failure modes", demo: "Demo", bench: "Benchmark",
+  guard: "Guards", console: "Agent Console", ask: "Search & Context", failure: "Failure modes", demo: "Demo", bench: "Benchmark",
 };
 
 const OWED: Record<string, string> = {

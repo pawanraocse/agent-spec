@@ -230,3 +230,81 @@ def status() -> dict:
     fb = ollama_model() if provider != "none" else None
     return {"provider": provider, "cursor": bool(cli), "cursor_model": model if provider == "cursor" else None,
             "cursor_down": cursor_down(), "ollama": ("ollama:" + fb[1]) if fb else None}
+
+
+# ---- Ask: the dashboard's question box ------------------------------------------------------
+# Ask probes Ollama once per process and remembers a failure, so a machine without Ollama pays
+# nothing on later questions. Cursor is the fallback. Memory keeps complete() above, unchanged.
+ASK_CURSOR_TIMEOUT_S = 120.0  # placeholder: replaced by the value measured in the latency run
+ASK_OLLAMA_TIMEOUT_S = 180.0
+_ask_ollama: dict = {"checked": False, "target": None}
+
+
+def _ask_ollama_target(provider: str, model: str | None):
+    """(url, model) when Ollama answers. Probed once per process; a failure stays cached until reset_ask()."""
+    if provider not in ("auto", "ollama"):
+        return None
+    with _lock:
+        if _ask_ollama["checked"]:
+            return _ask_ollama["target"]
+    try:
+        target = ollama_model()
+    except Exception:  # noqa: BLE001 - a broken probe must never break Ask
+        target = None
+    with _lock:
+        _ask_ollama.update(checked=True, target=target)
+    return target
+
+
+def _ask_ollama_failed() -> None:
+    with _lock:
+        _ask_ollama.update(checked=True, target=None)
+
+
+def reset_ask() -> None:
+    """Forget the Ask probe and any cooldowns, so the next question checks Ollama again and retries Cursor."""
+    with _lock:
+        _ask_ollama.update(checked=False, target=None)
+    reset()
+
+
+def ask_complete(system: str, user: str) -> dict:
+    """The Ask answer: Ollama first when its one-time probe found it, then cursor-agent. Raises LLMError."""
+    provider, model = spec()
+    if provider == "none":
+        raise LLMError("no answer model configured (AGENT_SPEC_LLM=none)")
+    order = {"auto": ("ollama", "cursor"), "cursor": ("cursor",), "ollama": ("ollama",)}[provider]
+    reasons = []
+    for step in order:
+        try:
+            if step == "ollama":
+                target = _ask_ollama_target(provider, model)
+                if not target:
+                    reasons.append("ollama: not reachable (checked once)")
+                    continue
+                res = ollama_complete(system, user, target[0], target[1], ASK_OLLAMA_TIMEOUT_S)
+            else:
+                if not cursor_cli():
+                    reasons.append("cursor-agent: not installed")
+                    continue
+                res = cursor_complete(system, user, model if provider == "cursor" else None,
+                                      timeout=ASK_CURSOR_TIMEOUT_S)
+        except LLMError as exc:
+            if step == "ollama":
+                _ask_ollama_failed()
+                reasons.append("ollama: %s" % exc)
+            else:
+                reasons.append("cursor-agent: %s" % exc)
+            continue
+        return dict(res, fallback_from="; ".join(reasons) or None)
+    raise LLMError("; ".join(reasons) or "no answer model available")
+
+
+def ask_status() -> dict:
+    """What Ask will use, from the cached state. No model call; the Ollama probe runs once."""
+    provider, model = spec()
+    cli = cursor_cli() if provider in ("auto", "cursor") else None
+    target = _ask_ollama_target(provider, model)
+    return {"provider": provider, "cursor": bool(cli), "cursor_model": model if provider == "cursor" else None,
+            "cursor_down": cursor_down(), "ollama": ("ollama:" + target[1]) if target else None,
+            "ollama_checked": _ask_ollama["checked"]}

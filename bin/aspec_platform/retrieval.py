@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import array
 import fnmatch
+from collections import Counter
+import importlib.util
 import json
 import math
 import os
@@ -806,34 +808,36 @@ def related_files(project: str, paths: list, limit: int = 8) -> list:
 
 
 GRAPHIFY_CLI = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "graphify-cli.py"))
-_GRAPH_FILE = re.compile(r"^  (\S+)\s*$")
-_GRAPH_ROLE = re.compile(r"^      (match|neighbour)\b.*dependents=(\d+)")
+
+
+_GRAPHIFY_MOD = None
+
+
+def _graphify_cli():
+    """bin/graphify-cli.py, loaded once: Ask calls the same `pick_context` that `context` prints."""
+    global _GRAPHIFY_MOD
+    if _GRAPHIFY_MOD is None:
+        spec = importlib.util.spec_from_file_location("graphify_cli", GRAPHIFY_CLI)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _GRAPHIFY_MOD = mod
+    return _GRAPHIFY_MOD
 
 
 def graph_context(project: str, question: str, budget: int = 6) -> list:
     """Files Graphify's `context --task` selects for the question: [{path, role, dependents}].
 
-    The graph's own selection, passed to the answer model as it is; nothing here re-ranks it.
-    Empty when the project has no graph or the CLI fails (Ask still has the keyword hits).
+    The graph's own selection, in-process (no subprocess, ~1-20 ms instead of ~80-290 ms), so
+    Ask names exactly the files `context` names. Empty when the project has no graph.
     """
-    if not os.path.isfile(os.path.join(common.agent_spec_dir(project), "graph", "knowledge-graph.json")):
+    from . import graph_view
+    graph = graph_view.load_graph(project)
+    if not graph:
         return []
-    try:
-        out = subprocess.run([sys.executable, GRAPHIFY_CLI, "context", "--task", question, "--budget", str(budget)],
-                             cwd=project, capture_output=True, text=True, timeout=10).stdout
-    except (subprocess.SubprocessError, OSError):
+    _, picked, fan_in = _graphify_cli().pick_context(graph, question, budget)
+    if not picked:
         return []
-    files, path = [], None
-    for line in out.splitlines():
-        m = _GRAPH_FILE.match(line)
-        if m:
-            path = m.group(1)
-            continue
-        r = _GRAPH_ROLE.match(line)
-        if r and path:
-            files.append({"path": path, "role": r.group(1), "dependents": int(r.group(2))})
-            path = None
-    return files[:budget]
+    return [{"path": nid, "role": why, "dependents": fan_in.get(nid, 0)} for nid, why in picked[:budget]]
 
 
 def _graph_hits(conn, question: str, graph: list, have: set) -> list:
@@ -908,8 +912,25 @@ def get_llm():
     return (provider, model) if provider == "ollama" and model else None
 
 
-def ask(conn, project: str, question: str, filters: dict | None = None, limit: int = 8) -> dict:
-    """Retrieve and cite; a model writes the answer when one is reachable (see llm.py: Cursor first)."""
+def _trail(result: dict, graph: list, hits: list, started: float) -> dict:
+    """What Ask shows of how it found things. Every field is a count or a time the code measured."""
+    semantic = sum(1 for h in hits if "semantic" in h.get("matched_by", [])) if result.get("mode") == "hybrid" else None
+    return {
+        "provenance": "measured",
+        "elapsed_ms": round((time.monotonic() - started) * 1000, 1),
+        "keyword_hits": len(result.get("hits", [])),
+        "semantic_hits": semantic,  # None when embeddings are off: the page says "off", not 0
+        "graph_matched": sum(1 for g in graph if g["role"] == "match"),
+        "graph_neighbours": sum(1 for g in graph if g["role"] == "neighbour"),
+        "graph_added": sum(1 for h in hits if any(m.startswith("graph:") for m in h.get("matched_by", []))),
+        "index_sources": len({h["source"] for h in hits}),
+        "by_kind": dict(Counter(h["kind"] for h in hits)),
+    }
+
+
+def retrieve(conn, project: str, question: str, filters: dict | None = None, limit: int = 8) -> dict:
+    """Everything Ask shows before any model runs: keyword hits, Graphify files, related files, the trail."""
+    started = time.monotonic()
     result = search(conn, question, filters, limit)
     kinds = (filters or {}).get("kinds") or []
     # Graphify's file selection rides along with the keyword hits (appended, never re-ranked) so
@@ -917,12 +938,25 @@ def ask(conn, project: str, question: str, filters: dict | None = None, limit: i
     graph = graph_context(project, question) if (not kinds or "code" in kinds) else []
     hits = result["hits"] + _graph_hits(conn, question, graph, {h["source"] for h in result["hits"]})
     code_paths = [h["source"] for h in hits if h["kind"] == "code"][:3]
-    out = dict(result, hits=hits, graph=graph, related=related_files(project, code_paths),
-               cursor_prompt=cursor_prompt(question, hits), answer=None)
+    return dict(result, hits=hits, graph=graph, related=related_files(project, code_paths),
+                cursor_prompt=cursor_prompt(question, hits), answer=None,
+                trail=_trail(result, graph, hits, started), answer_model=llm.ask_status())
+
+
+def ask(conn, project: str, question: str, filters: dict | None = None, limit: int = 8,
+        include_answer: bool = True) -> dict:
+    """Retrieve, then optionally let a model write a cited answer. Ask's page makes these two calls."""
+    out = retrieve(conn, project, question, filters, limit)
+    return answer_for(conn, project, question, out) if include_answer else out
+
+
+def answer_for(conn, project: str, question: str, out: dict) -> dict:
+    """The model step over a `retrieve()` result: a cited answer, or the warning that says why not."""
+    hits, graph = out["hits"], out["graph"]
     if hits and llm.spec()[0] != "none":
         prompt = "Question: %s\n\n%s\n\nSources:\n%s" % (question, _graph_block(graph), _sources_block(conn, hits))
         try:
-            res = llm.complete(ASK_SYSTEM, prompt)
+            res = llm.ask_complete(ASK_SYSTEM, prompt)
         except llm.LLMError as exc:
             out["warnings"] = out["warnings"] + ["answer model unavailable: %s" % exc]
         else:
@@ -939,7 +973,7 @@ def ask(conn, project: str, question: str, filters: dict | None = None, limit: i
         if out["answer"]:  # the model failed: nothing to log, the warning says why
             _log_answer(project, out["answer"], len(hits), len(graph))
     # After the call: a failed Cursor attempt marks it down, and the page's model line says so.
-    out["answer_model"] = llm.status()
+    out["answer_model"] = llm.ask_status()
     return out
 
 
@@ -1165,9 +1199,9 @@ def search_repos(conns: dict, q: str, filters: dict | None = None, limit: int = 
             "hits": hits, "warnings": warnings, "repos": per_repo, "provenance": "measured"}
 
 
-def ask_repos(conns: dict, repos: list, question: str, filters: dict | None = None, limit: int = 8,
-              hub: str | None = None) -> dict:
-    """`ask` across repos: merged hits, each repo's Graphify selection, one cited answer."""
+def retrieve_repos(conns: dict, repos: list, question: str, filters: dict | None = None, limit: int = 8) -> dict:
+    """`retrieve` across repos: merged hits and each repo's Graphify selection. No model runs here."""
+    started = time.monotonic()
     result = search_repos(conns, question, filters, limit)
     kinds = (filters or {}).get("kinds") or []
     paths = {r["repo_id"]: r["path"] for r in repos}
@@ -1185,7 +1219,21 @@ def ask_repos(conns: dict, repos: list, question: str, filters: dict | None = No
     prompt_for_cursor = cursor_prompt(question, hits) + (
         "\n\nThese sources span several repositories (cited as repo:path); re-query with "
         "`agent-spec-platform.py ask --repos %s`." % ",".join(conns))
-    out = dict(result, hits=hits, graph=graph, related=related, cursor_prompt=prompt_for_cursor, answer=None)
+    return dict(result, hits=hits, graph=graph, related=related, cursor_prompt=prompt_for_cursor, answer=None,
+                trail=_trail(result, graph, hits, started), answer_model=llm.ask_status())
+
+
+def ask_repos(conns: dict, repos: list, question: str, filters: dict | None = None, limit: int = 8,
+              hub: str | None = None, include_answer: bool = True) -> dict:
+    """`ask` across repos: retrieval, then optionally one cited answer over all of it."""
+    out = retrieve_repos(conns, repos, question, filters, limit)
+    return answer_repos(conns, repos, question, out, hub) if include_answer else out
+
+
+def answer_repos(conns: dict, repos: list, question: str, out: dict, hub: str | None = None) -> dict:
+    """The model step over a `retrieve_repos()` result."""
+    paths = {r["repo_id"]: r["path"] for r in repos}
+    hits, graph = out["hits"], out["graph"]
     if hits and llm.spec()[0] != "none":
         block = "\n".join("- %s:%s (%s, %d dependents)" % (g["repo"], g["path"], g["role"], g["dependents"])
                           for g in graph)
@@ -1193,7 +1241,7 @@ def ask_repos(conns: dict, repos: list, question: str, filters: dict | None = No
             question, ("Files the Graphify import graph selects, per repository:\n" + block) if block else "",
             _sources_block(conns, hits))
         try:
-            res = llm.complete(ASK_SYSTEM_MULTI, prompt)
+            res = llm.ask_complete(ASK_SYSTEM_MULTI, prompt)
         except llm.LLMError as exc:
             out["warnings"] = out["warnings"] + ["answer model unavailable: %s" % exc]
         else:
@@ -1207,5 +1255,5 @@ def ask_repos(conns: dict, repos: list, question: str, filters: dict | None = No
                              "phantoms": phantoms.check(text, [(rid, paths[rid], c) for rid, c in conns.items()])}
         if hub and out["answer"]:
             _log_answer(hub, out["answer"], len(hits), len(graph))
-    out["answer_model"] = llm.status()
+    out["answer_model"] = llm.ask_status()
     return out

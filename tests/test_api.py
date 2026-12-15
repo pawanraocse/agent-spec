@@ -144,6 +144,12 @@ class ApiTest(ApiCase):
         self.assertEqual(self.request("/api/graph/node?file=missing.py")[0], 404)
         self.assertEqual(self.request("/api/graph/search?q=app", method="POST")[0], 405)
         self.assertEqual(self.request("/api/graph/search?q=app", token=False)[0], 401)
+        # /api/ask* routes are removed in favor of /index + /api/search + /api/graph/search
+        self.assertEqual(self.request("/api/ask?q=app")[0], 404)
+        self.assertEqual(self.request("/api/ask/answer", method="POST")[0], 405)
+        ctx = self.get_json("/api/graph/search?q=app&mode=context")
+        self.assertIn("pack_text", ctx)
+        self.assertIn("edges", ctx)
 
     def test_today_and_cursor_workspaces_without_db(self):
         os.remove(self.dbpath)

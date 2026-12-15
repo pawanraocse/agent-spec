@@ -118,8 +118,8 @@ CASES = [
      "console enabled with backend ollama; a job streams frames to done; the request is traced"),
     ("L13", "live", False, "console", "", "Console follow-up resumes the conversation",
      "a second message on the same chat id lands in the same conversation"),
-    ("L14", "live", False, "ask", "", "Ask answers with citations",
-     "/api/ask returns hits and an ollama answer citing at least one source"),
+    ("L14", "live", False, "ask", "", "Search & graph context pack return grounded hits",
+     "/api/search returns hits and /api/graph/search?mode=context returns pack_text"),
     ("L15", "live", False, "agent", "", "Three concurrent chats",
      "three parallel chats give three distinct injection rows; every events.jsonl line parses"),
     ("L16", "smoke", False, "failure", "", "Ollama down fails closed and fast",
@@ -494,13 +494,12 @@ class Run:
             code, _, err = self.sh([sys.executable, ".agent-spec/bin/agent-spec-platform.py", *step], env=env, timeout=900)
             check(code == 0, "%s exited %d: %s" % (step[0], code, err[-300:]))
         os.environ.update(AGENT_SPEC_EMBED="ollama:" + embed, AGENT_SPEC_LLM="ollama:" + self.chat_models[0])
-        out = self.dashboard().call("GET", "/api/ask?q=" + urllib.request.quote("Who consumes the orders-api routes?"))
-        check(out.get("hits"), "ask returned no hits")
-        ans = out.get("answer") or {}
-        check(ans.get("text"), "no LLM answer; warnings %s" % out.get("warnings"))
-        check(ans.get("cited"), "answer cites no source: %r" % ans.get("text", "")[:200])
-        return {"note": "%d hits, mode %s, cited %s" % (len(out["hits"]), out.get("mode"), ans.get("cited")),
-                "metrics": {"mode": out.get("mode"), "answer": ans.get("text", "")[:300]}}
+        out = self.dashboard().call("GET", "/api/search?q=" + urllib.request.quote("Who consumes the orders-api routes?"))
+        check(out.get("hits"), "search returned no hits")
+        ctx = self.dashboard().call("GET", "/api/graph/search?mode=context&q=" + urllib.request.quote("orders-api routes"))
+        check(ctx.get("pack_text") is not None or ctx.get("context_files") is not None, "graph context returned invalid payload")
+        return {"note": "%d search hits, mode %s" % (len(out["hits"]), out.get("mode")),
+                "metrics": {"mode": out.get("mode"), "hits": len(out["hits"])}}
 
     def L15(self):
         self.need_live()

@@ -17,7 +17,6 @@ import { RunDetail, Runs } from "../pages/Runs";
 import { SessionDetail, Sessions } from "../pages/Sessions";
 import { Learning } from "../pages/Learning";
 import { Live } from "../pages/Live";
-import { Ask } from "../pages/Ask";
 import { Impact } from "../features/Impact";
 import { ContextExplorer } from "../features/ContextExplorer";
 import { GraphIndexOverview } from "../features/GraphIndexOverview";
@@ -178,15 +177,6 @@ describe("page-level honesty (DV-005)", () => {
     await findByText(/left the failing test unaddressed/);
     expect(container.textContent).toContain("no test, build or lint command after the last edit");
     expect(container.textContent).toContain("not assessable");
-    expect(unlabelledFigures(container)).toEqual([]);
-  });
-
-  it("Ask: sources carry provenance and no answer is shown without a model (PI-005)", async () => {
-    const { container, findByText } = mount("/ask?q=why%20does%20login%20fail", <Ask />, "/ask");
-    await findByText("src/auth/login.py · login");
-    expect(container.textContent).toContain("Copy prompt for Cursor");
-    expect(container.textContent).not.toContain("Answer");
-    expect(container.querySelector("mark")?.textContent).toBe("login");
     expect(unlabelledFigures(container)).toEqual([]);
   });
 

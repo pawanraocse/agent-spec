@@ -22,7 +22,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import agent_exec, automations, common, context_explorer_view, db, demo_seed, insights, observe, platform_data, retrieval, savings, showcase, skill_savings, audit_export, cursor_sessions, health, livetest_view, memory_view, mesh_view, mission, proposals, risk_view, session_compare, skill_effect, traces, transcript_sources, views
+from . import agent_exec, automations, common, context_explorer_view, db, demo_seed, insights, llm, observe, platform_data, retrieval, savings, showcase, skill_savings, audit_export, cursor_sessions, health, livetest_view, memory_view, mesh_view, mission, proposals, risk_view, session_compare, skill_effect, traces, transcript_sources, views
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(HERE, "ui")
@@ -87,27 +87,25 @@ def _search_filters(params) -> dict:
             "session": _first(params, "session")}
 
 
-NOT_INDEXED = {"query": "", "mode": "keyword", "hits": [], "related": [], "answer": None,
+NOT_INDEXED = {"query": "", "mode": "keyword", "hits": [], "related": [],
                "warnings": ["the project index is empty: wait for background ingest or run "
                             "`agent-spec-platform.py ingest index`"]}
 
 
-def _search(project, conn, q, ask=False):
-    """PI-003: /api/search and /api/ask over the local index (read-only connection)."""
+def _search(project, conn, q):
+    """PI-003: /api/search over the local index (read-only connection)."""
     text = (_first(q, "q") or "").strip()[:500]
     if not text:
         raise ApiError(400, "q is required")
     wanted = (_first(q, "repos") or "").strip()
     if wanted:
-        return _search_repos(project, conn, text, wanted, q, ask)
+        return _search_repos(project, conn, text, wanted, q)
     if conn is None:
         return dict(NOT_INDEXED, query=text)
-    if ask:
-        return retrieval.ask(conn, project, text, _search_filters(q), _limit(q, 8))
     return retrieval.search(conn, text, _search_filters(q), _limit(q, 10))
 
 
-def _search_repos(project, conn, text, wanted, q, ask):
+def _search_repos(project, conn, text, wanted, q):
     """`repos=all` or `repos=<id>,<id>`: the same query over each mesh repo's own index."""
     try:
         repos = retrieval.select_repos(project, wanted)
@@ -117,10 +115,7 @@ def _search_repos(project, conn, text, wanted, q, ask):
     try:
         if not conns:
             return dict(NOT_INDEXED, query=text, warnings=warnings or NOT_INDEXED["warnings"], repos={})
-        if ask:
-            out = retrieval.ask_repos(conns, repos, text, _search_filters(q), _limit(q, 8), hub=project)
-        else:
-            out = retrieval.search_repos(conns, text, _search_filters(q), _limit(q, 10))
+        out = retrieval.search_repos(conns, text, _search_filters(q), _limit(q, 10))
     finally:
         for c in opened:
             c.close()
@@ -154,7 +149,6 @@ PROJECT_ROUTES = {
     "/api/skill-savings": lambda project, conn, q: skill_savings.overview(project, conn, *traces.all_traces(project, conn)),
     "/api/savings/ledger": lambda project, conn, q: skill_savings.ledger(project, conn, *traces.all_traces(project, conn)),
     "/api/search": lambda project, conn, q: _search(project, conn, q),
-    "/api/ask": lambda project, conn, q: _search(project, conn, q, ask=True),
     "/api/index": lambda project, conn, q: retrieval.index_status(conn) if conn is not None else {"ready": False, "by_kind": {}},
     "/api/search/repos": lambda project, conn, q: {"repos": [
         dict(r, indexed=fresh["indexed"], freshness=fresh)

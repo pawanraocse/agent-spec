@@ -564,7 +564,7 @@ def _context_pack(project: str, idx: dict, query: str, limit: int) -> dict:
             words.append(w)
     if not words:
         return {"query": query, "mode": "context", "terms": [], "hits": [],
-                "context_files": [], "token_proof": None}
+                "context_files": [], "edges": [], "token_proof": None}
 
     terms = set(words)
     per_file = idx["per_file_terms"]
@@ -590,7 +590,7 @@ def _context_pack(project: str, idx: dict, query: str, limit: int) -> dict:
 
     if not scores:
         return {"query": query, "mode": "context", "terms": words, "hits": [],
-                "context_files": [], "token_proof": None}
+                "context_files": [], "edges": [], "token_proof": None}
 
     wants_tests = re.search(r"\btests?\b|\bspec\b|pytest|vitest", query, re.I) is not None
     test_weight = 1.25 if wants_tests else _TEST_FACTOR
@@ -652,12 +652,53 @@ def _context_pack(project: str, idx: dict, query: str, limit: int) -> dict:
     pack_bytes = len(pack_text.encode("utf-8"))
     reduction_pct = round(100.0 * max(0, raw_bytes - pack_bytes) / raw_bytes, 1) if raw_bytes > 0 else 0.0
 
+    # Deterministic structural edges between picked files (imports + top symbol calls) for Explain UX.
+    picked_set = {nid for nid, _ in picked}
+    pack_edges: list[dict] = []
+    seen_pack_edges: set[tuple[str, str, str, str]] = set()
+    for nid, _ in picked:
+        for tgt in import_out.get(nid, ()):
+            if tgt in picked_set and tgt != nid:
+                key = (nid, tgt, "imports", "")
+                if key not in seen_pack_edges:
+                    seen_pack_edges.add(key)
+                    pack_edges.append({"source": nid, "target": tgt, "type": "imports", "confidence": "extracted"})
+    sym_by_id = idx["symbol_by_id"]
+    callees_by_sym = idx["callees_by_symbol"]
+    for nid, _ in picked:
+        for s in idx["symbols_by_file"].get(nid, ()):
+            sid = s.get("id", "")
+            for c in callees_by_sym.get(sid, ()):
+                t_sym = sym_by_id.get(c["target"], {})
+                tgt_file = t_sym.get("file") or c["target"].split("::", 1)[0]
+                if tgt_file in picked_set and tgt_file != nid:
+                    short_sym = c["target"].split("::", 1)[1] if "::" in c["target"] else c["target"]
+                    conf = "extracted" if c.get("confidence", "high") == "high" else "name-resolved"
+                    key = (nid, tgt_file, "calls", short_sym)
+                    if key not in seen_pack_edges:
+                        seen_pack_edges.add(key)
+                        pack_edges.append({
+                            "source": nid,
+                            "target": tgt_file,
+                            "type": "calls",
+                            "symbol": short_sym,
+                            "line": s.get("line"),
+                            "confidence": conf,
+                        })
+                if len(pack_edges) >= 24:
+                    break
+            if len(pack_edges) >= 24:
+                break
+        if len(pack_edges) >= 24:
+            break
+
     return {
         "query": query,
         "mode": "context",
         "terms": words,
         "hits": context_files,
         "context_files": context_files,
+        "edges": pack_edges,
         "pack_text": pack_text,
         "cli_command": f'python3 ./.agent-spec/bin/graphify-cli.py context "{query}"',
         "console_prompt": f"Using graphify context for '{query}': focus on " + ", ".join(c["file"] for c in context_files[:5]),
