@@ -72,6 +72,18 @@ def overview(project: str) -> dict:
     }
 
 
+def set_settings(project: str, updates: dict) -> dict:
+    """The "What gets blocked" card: which rules block, and the gated-file list. Written to risk.json
+    by the classifier itself, so the same validation covers the dashboard and the CLI."""
+    risk = _risk_module(project)
+    if risk is None:
+        raise ValueError("this project has no risk classifier; re-run install.sh --register")
+    try:
+        return {"ok": True, "config": risk.set_settings(project, updates)}
+    except OSError as exc:
+        raise ValueError("could not write risk.json: %s" % exc)
+
+
 def decide(project: str, key: str, decision: str) -> dict:
     if decision not in ("approve", "deny"):
         raise ValueError("decision must be approve or deny")

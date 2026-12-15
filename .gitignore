@@ -24,11 +24,8 @@ target/
 .agent-spec/
 .agents/
 .claude/
-.cursor/rules/
-.cursor/hooks.json
-.cursor/hooks/
-.cursor/agents/
-.cursor/skills/
+.cursor/
+.memory/
 
 # Keep package sources; ignore accidental local Cursor user state
 *.swp

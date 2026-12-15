@@ -35,7 +35,17 @@ DEFAULTS = {
     "core_globs": [],
     "migration_globs": ["*migrations/*", "*migrate/*", "*.migration.*", "*/alembic/versions/*", "*flyway*/*.sql"],
     "approval_ttl_s": 1800,
+    # What blocks (tier 3). Off by default: only the gate's own files (.agent-spec/bin) are blocked.
+    # Everything else is still classified and recorded; the dashboard's "What gets blocked" card
+    # flips these and the gated_files list.
+    "block_fan_in": False,
+    "block_cross_repo": False,
+    "block_migrations": False,
+    "block_core_layers": False,
+    "block_destructive": False,
+    "gated_files": [],
 }
+TOGGLES = ("block_fan_in", "block_cross_repo", "block_migrations", "block_core_layers", "block_destructive")
 READ_TOOLS = {"read", "read_file", "grep", "glob", "ls", "list_dir", "codebase_search", "grep_search",
               "file_search", "search", "webfetch", "websearch", "fetch", "semsearch"}
 EDIT_TOOLS = {"write", "edit", "multiedit", "strreplace", "str_replace", "search_replace", "edit_file",
@@ -54,9 +64,16 @@ DESTRUCTIVE = re.compile(
 PROTECTED = (".agent-spec/risk.json", ".agent-spec/risk/*", ".agent-spec/bin/*", ".agent-spec/bin/*/*",
              ".cursor/hooks/*", ".cursor/hooks.json")
 PROTECTED_HINTS = ("agent-spec/risk.json", "agent-spec/risk/", "agent-spec/bin", ".cursor/hooks")
-SHELL_WRITE = re.compile(r"(>>?|\btee\b|\bsed\s+-[a-zA-Z]*i|\bmv\b|\bcp\b|\brm\b|\btruncate\b|\bln\b|"
-                         r"\bchmod\b|\bpython3?\b|\bperl\b|\bnode\b|\bruby\b|\bdd\b|\binstall\b)")
 REDIRECT = re.compile(r">>?\s*['\"]?([^\s'\";|&<>]+)")
+# Write commands whose operands shell_paths() cannot see. mv/cp/rm/tee/sed -i are covered there.
+COMMAND_WRITE = re.compile(r"(?:^|[;&|(]\s*)(?:sudo\s+)?(?:chmod|ln|install|dd|truncate)\b")
+# A script that writes a file, run inline (`python3 -c "open(p, 'w')"`).
+WRITE_CALL = re.compile(r"open\([^)]*['\"][wax]\+?['\"]|write_text|write_bytes|\.write\(|"
+                        r"os\.(?:remove|unlink|rename|replace|rmdir|makedirs)|shutil\.|"
+                        r"\.unlink\(|\.rename\(|writeFile|rmSync|unlinkSync", re.I)
+# `rm` of build output or a temp path is routine cleanup, not a destructive change.
+DISPOSABLE = re.compile(r"^(?:\.?/)?(?:[\w.@+-]+/)*(?:target|node_modules|dist|__pycache__|"
+                        r"\.pytest_cache|\.mypy_cache|\.ruff_cache)/?$|^/(?:private/)?(?:tmp|var/folders)/")
 OPERANDS = re.compile(r"\b(?:tee(?:\s+-a)?|sed\s+-[a-zA-Z]*i(?:\s+\S+)?|mv|cp|rm(?:\s+-[a-zA-Z]+)*|truncate(?:\s+-s\s*\S+)?)"
                       r"\s+((?:[^\s;|&<>]+\s*)+)")
 
@@ -87,6 +104,33 @@ def is_protected(rel):
     return any(fnmatch.fnmatch(rel, g) for g in PROTECTED)
 
 
+def _writes_gate(command):
+    """True when a shell command writes the gate's own files. Reads that only mention the gate's
+    paths (`cat .agent-spec/risk.json`, `python3 bin/agent-spec-risk.py --help`) do not."""
+    cleaned = _without_harmless(command)
+    targets = REDIRECT.findall(cleaned)
+    if any(h in t.lower() for t in targets for h in PROTECTED_HINTS):
+        return True
+    if not any(h in command.lower() for h in PROTECTED_HINTS):
+        return False
+    # A relative redirect after `cd .agent-spec/bin` writes into the gate's own directory.
+    if any(not t.startswith(("/", "~")) for t in targets):
+        return True
+    return bool(COMMAND_WRITE.search(cleaned) or WRITE_CALL.search(cleaned))
+
+
+def _without_disposable_rm(command):
+    """The command with `rm` calls removed whose every operand is build output or a temp path."""
+    kept = []
+    for seg in re.split(r";|&&|\|\||\||\n", command):
+        toks = seg.split()
+        ops = [t.strip("'\"") for t in toks[1:] if not t.startswith(("-", "2>", ">", "&", "<"))]
+        if toks[:1] == ["rm"] and ops and all(DISPOSABLE.match(t) and ".." not in t for t in ops):
+            continue
+        kept.append(seg)
+    return ";".join(kept)
+
+
 def shell_paths(command):
     """Files a shell command writes, best effort: redirect targets, and operands of tee, sed -i,
     mv, cp, rm and truncate. Flags and quoted sed scripts are skipped."""
@@ -112,7 +156,56 @@ def config(project):
             cfg.update({k: v for k, v in data.items() if k in DEFAULTS})
     except (OSError, ValueError):
         pass
+    cfg["gated_files"] = [p for p in cfg["gated_files"] if isinstance(p, str) and p] \
+        if isinstance(cfg["gated_files"], list) else []
     return cfg
+
+
+def _clean_pattern(raw):
+    """A gated-file pattern, relative to the project. Refuses patterns that would gate everything,
+    escape the project, or point at the gate's own state (already protected)."""
+    pat = str(raw or "").strip().replace("\\", "/")
+    if not pat or pat.startswith("/") or ".." in pat.split("/"):
+        raise ValueError("pattern must be a relative path inside the project: %r" % raw)
+    if not pat.strip("*/."):
+        raise ValueError("pattern %r would match every file" % raw)
+    if pat.startswith((".agent-spec/", ".cursor/")) or is_protected(pat):
+        raise ValueError("%s is already protected; the gate never lets an approval unlock it" % pat)
+    return pat
+
+
+def set_settings(project, updates):
+    """Persist the dashboard's block choices into risk.json. Only known keys; anything else is an
+    error, so a typo cannot silently do nothing. Returns the effective config."""
+    if not isinstance(updates, dict):
+        raise ValueError("settings must be an object")
+    path = os.path.join(spec_dir(project), "risk.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    for key, value in updates.items():
+        if key in TOGGLES:
+            data[key] = bool(value)
+        elif key == "gated_files":
+            if not isinstance(value, list) or len(value) > 200:
+                raise ValueError("gated_files must be a list of up to 200 patterns")
+            cleaned = []
+            for raw in value:
+                pat = _clean_pattern(raw)
+                if pat not in cleaned:
+                    cleaned.append(pat)
+            data[key] = cleaned
+        else:
+            raise ValueError("unknown setting: %s" % key)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+    os.replace(path + ".tmp", path)
+    return config(project)
 
 
 _GRAPH = {}
@@ -197,11 +290,11 @@ def classify(project, tool, args):
         if "agent-spec-risk" in lowered and re.search(r"\b(approve|deny)\b", lowered):
             out.update(tier=3, protected=True, reasons=["approves or denies a gated action; only a person can"])
             return out
-        if any(h in lowered for h in PROTECTED_HINTS) and SHELL_WRITE.search(_without_harmless(target)):
+        if _writes_gate(target):
             out.update(tier=3, protected=True, reasons=["changes the risk gate's own config, approvals or code"])
             return out
-        if DESTRUCTIVE.search(target):
-            out.update(tier=3, reasons=["destructive shell command"])
+        if DESTRUCTIVE.search(_without_disposable_rm(target)):
+            out.update(tier=3 if cfg["block_destructive"] else 2, reasons=["destructive shell command"])
         elif VERIFY.search(target):
             out.update(tier=0, reasons=["test, build or read-only git command"])
         else:
@@ -227,20 +320,25 @@ def classify(project, tool, args):
         return out
     fan_in, layer, cross = graph_facts(project, rel)
     out.update(fan_in=fan_in, layer=layer, cross_repo_callers=cross)
-    tier, reasons = 1, ["edit"]
-    if any(fnmatch.fnmatch(rel, g) for g in cfg["migration_globs"]):
-        tier, reasons = 3, reasons + ["database migration"]
-    if cross:
-        tier, reasons = 3, reasons + ["%d caller(s) in other repos" % cross]
-    if fan_in >= cfg["tier3_fan_in"]:
-        tier, reasons = 3, reasons + ["%d files depend on it (tier 3 at %d)" % (fan_in, cfg["tier3_fan_in"])]
-    elif fan_in >= cfg["tier2_fan_in"]:
-        tier, reasons = max(tier, 2), reasons + ["%d files depend on it (tier 2 at %d)" % (fan_in, cfg["tier2_fan_in"])]
-    if layer and layer in cfg["core_layers"]:
-        tier, reasons = max(tier, 2), reasons + ["core layer %s" % layer]
+    # Each rule proposes a tier. Tier 3 only where the user turned that rule on (block_*), or for
+    # gated_files and core_globs; otherwise the rule is recorded as tier 2 (allowed, warned).
+    hits = []
+    if any(fnmatch.fnmatch(rel, g) for g in cfg["gated_files"]):
+        hits.append((3, "listed in the gate's file list"))
     if any(fnmatch.fnmatch(rel, g) for g in cfg["core_globs"]):
-        tier, reasons = 3, reasons + ["matches a core path in risk.json"]
-    out.update(tier=tier, reasons=reasons)
+        hits.append((3, "matches a core path in risk.json"))
+    if any(fnmatch.fnmatch(rel, g) for g in cfg["migration_globs"]):
+        hits.append((3 if cfg["block_migrations"] else 2, "database migration"))
+    if cross:
+        hits.append((3 if cfg["block_cross_repo"] else 2, "%d caller(s) in other repos" % cross))
+    if fan_in >= cfg["tier3_fan_in"]:
+        hits.append((3 if cfg["block_fan_in"] else 2, "%d files depend on it (tier 3 at %d)" % (fan_in, cfg["tier3_fan_in"])))
+    elif fan_in >= cfg["tier2_fan_in"]:
+        hits.append((2, "%d files depend on it (tier 2 at %d)" % (fan_in, cfg["tier2_fan_in"])))
+    if layer and layer in cfg["core_layers"]:
+        hits.append((3 if cfg["block_core_layers"] else 2, "core layer %s" % layer))
+    tier = max([1] + [t for t, _ in hits])
+    out.update(tier=tier, reasons=["edit"] + [r for _, r in hits])
     return out
 
 

@@ -486,7 +486,7 @@ def make_handler(project: str, token: str | None):
             self.send_header("Content-Security-Policy", _csp())
             self.end_headers()
 
-        ALLOW_POST = frozenset(("/api/agent/sessions", "/api/seed", "/api/automations", "/api/index-health", "/api/risk", "/api/proposals", "/api/mesh", "/api/livetest", "/api/memory", "/api/transcripts"))
+        ALLOW_POST = frozenset(("/api/agent/sessions", "/api/seed", "/api/automations", "/api/index-health", "/api/risk", "/api/risk/settings", "/api/proposals", "/api/mesh", "/api/livetest", "/api/memory", "/api/transcripts"))
 
         def _read_body(self) -> bytes:
             length = int(self.headers.get("Content-Length") or "0")
@@ -576,6 +576,13 @@ def make_handler(project: str, token: str | None):
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
                 return self._json(200, dict(result, proposals=proposals.overview(project)))
+            if path == "/api/risk/settings":
+                # "What gets blocked": which rules block and the gated-file list. Same guards as /api/risk.
+                try:
+                    result = risk_view.set_settings(project, body.get("set") or {})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                return self._json(200, dict(result, risk=risk_view.overview(project)))
             if path == "/api/risk":
                 # H-030: approve or deny one blocked tier-3 action. The approval is used once by
                 # the agent's retry; every decision is a row in metrics/risk.jsonl (P3-012).

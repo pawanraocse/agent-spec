@@ -60,7 +60,8 @@ def test_unregistered_project_is_installed_indexed_and_flags_onboarding():
     os.makedirs(sub)
     code, out = run(home, sub)  # from a subdirectory: the git root is the project
     assert code == 0 and out["root"] == proj and out["registered"] == "installed", out
-    assert ".agent-spec/" in open(os.path.join(proj, ".gitignore")).read()
+    ignore = open(os.path.join(proj, ".gitignore")).read().splitlines()
+    assert all(entry in ignore for entry in (".agent-spec/", ".cursor/", ".memory/")), ignore
     assert out["graph"] == "ok" and os.path.isfile(os.path.join(proj, ".agent-spec", "graph", "knowledge-graph.json"))
     assert out["onboard"] == "needed" and out["next"] == "/agent-spec-onboard"
     assert "agent-spec-session-start" in open(os.path.join(proj, ".cursor", "hooks.json")).read()
