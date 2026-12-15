@@ -13,7 +13,7 @@ import { cn } from "../lib/utils";
 const NAV = [
   { to: "/", label: "Today", icon: Home, hint: "What needs you, what the harness did, and the 14-day pulse", match: [] },
   { to: "/impact", label: "Impact", icon: Trophy, hint: "What does the harness change? Tokens kept out, A/B, retrieval accuracy", match: ["/impact", "/coach", "/learning"] },
-  { to: "/requests", label: "Activity", icon: Activity, hint: "Every request, chat and workflow run, live", match: ["/requests", "/chats", "/runs"] },
+  { to: "/chats", label: "Activity", icon: Activity, hint: "Every request, chat and workflow run, live", match: ["/requests", "/chats", "/runs"] },
   { to: "/index", label: "Index", icon: Network, hint: "Explore codebase structure, blast radius, and context packs, or run the agent", match: ["/index", "/console"] },
   { to: "/risk", label: "Inbox", icon: Inbox, hint: "Blocked risky edits, learning proposals and automations waiting on you", match: ["/risk", "/proposals", "/automations"] },
   { to: "/project", label: "Project", icon: Boxes, hint: "Skills, knowledge graph, memory, repos, health", match: ["/project"] },

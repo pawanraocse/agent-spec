@@ -33,8 +33,8 @@ const IMPACT: SpaceTab[] = [
   { to: "/learning", label: "Learning" },
 ];
 const ACTIVITY: SpaceTab[] = [
-  { to: "/requests", label: "Requests" },
   { to: "/chats", label: "Chats" },
+  { to: "/requests", label: "Requests" },
   { to: "/runs", label: "Workflow runs" },
 ];
 const INDEX: SpaceTab[] = [
@@ -80,7 +80,7 @@ const MOVED: [string, string][] = [
   ["sessions", "/chats"], ["sessions/:id", "/chats/:id"], ["project/sessions", "/chats"], ["project/sessions/:id", "/chats/:id"],
   ["project/runs", "/runs"], ["project/runs/:id", "/runs/:id"],
   ["project/risk", "/risk"], ["project/proposals", "/proposals"], ["project/automations", "/automations"],
-  ["memory", "/project/memory"], ["knowledge", "/project/memory"], ["governance", "/project/health"], ["inbox", "/risk"], ["activity", "/requests"],
+  ["memory", "/project/memory"], ["knowledge", "/project/memory"], ["governance", "/project/health"], ["inbox", "/risk"], ["activity", "/chats"],
 ];
 
 export default function App() {
