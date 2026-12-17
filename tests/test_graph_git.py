@@ -209,6 +209,119 @@ def test_automation_build_logs_its_outcome():
         shutil.rmtree(t)
 
 
+def status(root):
+    with open(os.path.join(root, ".agent-spec", "graph", ".status.json")) as fh:
+        return json.load(fh)
+
+
+def test_branch_round_trip_reparses_nothing():
+    """Gap 1: switching back to a branch serves its files from the displaced-version store."""
+    t = make_repo()
+    try:
+        build(t)
+        git(t, "checkout", "-q", "-b", "feature")
+        with open(os.path.join(t, "b.py"), "w") as fh:
+            fh.write("X = 1\nY = 2\n")
+        git(t, "commit", "-q", "-am", "feature")
+        build(t)
+        assert status(t)["reparsed"] == 1, status(t)
+        git(t, "checkout", "-q", "main")
+        g = build(t)
+        assert status(t)["reparsed"] == 0, status(t)
+        assert g["git"]["branch"] == "main", g["git"]
+        git(t, "checkout", "-q", "feature")
+        build(t)
+        assert status(t)["reparsed"] == 0, status(t)
+    finally:
+        shutil.rmtree(t)
+
+
+def test_touched_unchanged_file_is_not_reparsed():
+    t = make_repo()
+    try:
+        build(t)
+        path = os.path.join(t, "b.py")
+        st = os.stat(path)
+        os.utime(path, (st.st_atime, st.st_mtime + 5))
+        build(t)
+        assert status(t)["reparsed"] == 0, status(t)
+    finally:
+        shutil.rmtree(t)
+
+
+def onboard_done(root):
+    subprocess.run([sys.executable, os.path.join(BIN, "agent-spec-memory.py"), "onboard-done"], cwd=root,
+                   check=True, capture_output=True)
+
+
+def test_onboard_done_stamps_and_clears_flag():
+    t = make_repo()
+    try:
+        flag = os.path.join(t, ".agent-spec", ".onboarding-needed")
+        open(flag, "w").close()
+        onboard_done(t)
+        assert not os.path.exists(flag)
+        with open(os.path.join(t, ".agent-spec", ".onboarded.json")) as fh:
+            stamp = json.load(fh)
+        assert stamp["branch"] == "main" and len(stamp["head_sha"]) == 40, stamp
+    finally:
+        shutil.rmtree(t)
+
+
+def test_digest_flags_onboarding_docs_from_another_branch():
+    """Gap 2: docs written on main, chat opened on feature, are called out; small drift on the
+    same branch is not."""
+    t = make_repo()
+    try:
+        onboard_done(t)
+        mod = digest_module(t)
+        assert mod.onboard_drift_line() == ""
+        with open(os.path.join(t, "c.py"), "w") as fh:
+            fh.write("Z = 3\n")
+        git(t, "add", "-A")
+        git(t, "commit", "-q", "-m", "small")
+        assert mod.onboard_drift_line() == "", "one file on the same branch is not drift"
+        git(t, "checkout", "-q", "-b", "feature")
+        with open(os.path.join(t, "d.py"), "w") as fh:
+            fh.write("W = 4\n")
+        git(t, "add", "-A")
+        git(t, "commit", "-q", "-m", "feature")
+        line = mod.onboard_drift_line()
+        assert "onboarding docs describe main @" in line and " file(s) differ from feature @" in line, line
+        assert "/agent-spec-onboard" in line, line
+    finally:
+        shutil.rmtree(t)
+
+
+def test_onboarding_drift_says_nothing_when_git_cannot_answer():
+    """Finding 3: a git timeout is unknown, not "that commit is no longer in this history"."""
+    t = make_repo()
+    try:
+        onboard_done(t)
+        git(t, "checkout", "-q", "-b", "feature")
+        with open(os.path.join(t, "d.py"), "w") as fh:
+            fh.write("W = 4\n")
+        git(t, "add", "-A")
+        git(t, "commit", "-q", "-m", "feature")
+        mod = digest_module(t)
+        real = mod.subprocess.run
+
+        def slow_diff(cmd, *a, **kw):
+            if "diff" in cmd:
+                raise subprocess.TimeoutExpired(cmd, 2)
+            return real(cmd, *a, **kw)
+        mod.subprocess.run = slow_diff
+        try:
+            assert mod.onboard_drift_line() == ""
+        finally:
+            mod.subprocess.run = real
+        with open(os.path.join(t, ".agent-spec", ".onboarded.json"), "w") as fh:
+            json.dump({"branch": "main", "head_sha": "0" * 40}, fh)
+        assert "no longer in this history" in mod.onboard_drift_line()
+    finally:
+        shutil.rmtree(t)
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in tests:

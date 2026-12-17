@@ -98,15 +98,50 @@ separate git decision.
 
 | Moment | Hook / trigger | What runs | Output |
 |---|---|---|---|
-| Chat opens | `sessionStart` → `cursor-session-start.py` | `agent-spec-digest.py`: incremental graph refresh (fail-open after 3 s), doctor status, last snapshot section, ranked facts, staged-learning line | A digest of about 2.5 KB (cap 2,600 B) injected into context |
+| Chat opens | `sessionStart` → `cursor-session-start.py` | `agent-spec-digest.py`: the last chat's thread first ([§4.1](#41-session-thread-handoff)), incremental graph refresh (fail-open after 3 s), doctor status, ranked facts, staged-learning line | A digest of about 2.5 KB (cap 2,600 B, plus up to 700 B when a thread is resumed) injected into context |
 | Every tool call | `preToolUse` → `cursor-pre-tool-use.py` | Guards: whole-file reads of big files, secret paths (quarantine), risky edits (risk gate); one-shot nudges toward the graph or ranged reads | `allow`, a nudge, or a block; guard rows in `metrics/events.jsonl` |
-| Every traced hook | `cursor-event.py` | Appends the documented hook fields | `metrics/events.jsonl` (request traces, [§7.3](#73-request-traces)) |
+| Every traced hook | `cursor-event.py` | Appends the documented hook fields; prompt, shell, edit, failure, reply and stop events also update the chat's thread | `metrics/events.jsonl` (request traces, [§7.3](#73-request-traces)), `sessions/<chat>/thread.json` |
 | Chat ends | `stop` / `sessionEnd` → `cursor-session-end.py` | Session receipt; experience row unless trivial (≤1 prompt and 0 tools); friction staging; detached `agent-spec-memory.py hygiene --log` | `metrics/receipts`, `.agent-spec/memory/staged-candidates.jsonl`, consolidation when due |
 | Branch switch, pull, rebase | git hooks | Incremental graph rebuild in the background | Fresh graph |
 | Context grows past about 80k tokens | Digest follow-up on a human prompt | Suggests `/agent-spec-compact` or `/agent-spec-snapshot` | One line, once |
 
-The digest's truncation keeps its fixed guidance tail and closing tag, so an over-cap memory block
-cuts from the middle and never drops the instructions.
+The digest's truncation keeps the thread block at its head and its fixed guidance tail and closing
+tag, so an over-cap memory block cuts from the middle and never drops the instructions or the
+resume state.
+
+### 4.1 Session thread (handoff)
+
+A new chat must carry on from the last one without asking. Before this record, it often could
+not: the snapshot was written only when `/agent-spec-snapshot` ran or the stop hook's follow-up
+fired (6+ prompts, or 3+ and 80k tokens: 1 of 220 recorded chats in this repo qualified, and no
+follow-up was ever sent), the user's question survived only as a model-written heading, nothing
+kept per-turn state, and the digest clipped the resume block to 600 B with items cut at 140 chars.
+
+`bin/agent-spec-thread.py` keeps one record per chat, `.agent-spec/sessions/<chat>/thread.json`
+(the source of truth), with `thread.md` rendered beside it.
+
+| Field | Written by | When |
+|---|---|---|
+| `intent` (first prompt, verbatim, redacted, ≤ 8,000 chars) | `cursor-event.py` → `apply_event` | `beforeSubmitPrompt`, once |
+| `root_intent`, `parent` | Same; `note --intent` or a handoff `### Intent` when there are no prompt hooks | A first prompt like `continue` or `where we left off` (or a longer one that opens by naming the last session, chat, work or task) links the newest open thread and inherits its intent, next step, open items, decisions, and its attempts and errors tagged `<chat>#<turn>`; the parent becomes `continued` |
+| Later asks (verbatim), per-turn log (last 6 turns) | Same | Every `beforeSubmitPrompt` |
+| `tried` (shell command or edited file → `ok` / `fail (exit N)` / `ran`), `errors` (verbatim), `files` | Same | `postToolUse` (shell, edit, delete, Task only), `postToolUseFailure` (any tool), `afterFileEdit` |
+| `next`, `open`, `decided` | Same, from the reply's `Next:` / `Blocker:` / `Decision:` / `Cause:` lines | `afterAgentResponse` |
+| Turn result and stop status | Same | `afterAgentResponse`, `stop` |
+| Done, corrections, open, next, load, verbatim intent if missing | `agent-spec-memory.py handoff` (`fold_section`) and `agent-spec-thread.py note` | `/agent-spec-snapshot`, `/agent-spec-compact` |
+
+Every turn updates the record, so a chat that crashes leaves its state: a last turn with a prompt
+and no reply or stop is shown as "got no reply". Each list has a cap, only the last six turns keep
+their detail, and only 40 thread folders are kept (open threads with content outlive one-turn
+questions). Writes are atomic under a per-thread `flock`. The hook loads the module by path,
+isolates it in its own `try`, and `AGENT_SPEC_THREAD=0` turns it off.
+
+The digest calls `digest_block()` first: the newest open thread that is not a one-turn question,
+with its intent verbatim (up to 700 chars, then a pointer to `agent-spec-thread.py show`), state,
+next, open, latest ask, last two errors, recent attempts, decisions and files, laid out by
+priority in whole lines within 1,300 B. It sits before the cut, so `[truncated]` never reaches it.
+With no thread (hooks off, older install) the digest falls back to the newest snapshot section.
+`SESSION-SNAPSHOT.md` remains the human history; resume state lives only in the thread.
 
 ## 5. Graphify: the code graph
 
@@ -169,7 +204,8 @@ Limits, stated plainly:
 | Facts | `.agent-spec/memory/facts/<id>.md` (frontmatter + body) | `agent-spec-memory.py` only | Digest, dashboard, retrieval |
 | Retired facts | `.agent-spec/memory/archived/`, `.agent-spec/memory/forgotten/`; superseded facts stay in `facts/` with `status: superseded` | Same CLI | Dashboard history, Restore |
 | Fact evidence | `.agent-spec/memory/fact-stats.json` (hits, last hit, recurrence verdict), `.agent-spec/memory/links.json` (fact → files; snapshot section → files it names, and the files its chat touched, joined through the `<!-- conversation: id -->` stamp `handoff` writes) | `reinforce`, `write_links` | Digest ranking, dashboard |
-| Session snapshot | `.agent-spec/SESSION-SNAPSHOT.md`, older sections rolled into `.agent-spec/memory/snapshots/snapshots-YYYY-MM.md`; 30 days after a month ends its decisions, corrections and gotchas go to `.agent-spec/memory/snapshots/LEARNINGS.md` and the month file is removed (LL-019) | `/agent-spec-snapshot`, roll-up, retention | Digest (newest section only) |
+| Session thread | `.agent-spec/sessions/<chat>/thread.json` + `thread.md` ([§4.1](#41-session-thread-handoff)) | `cursor-event.py` every turn, `handoff`, `agent-spec-thread.py note` | Digest (resume block), `agent-spec-thread.py show` |
+| Session snapshot | `.agent-spec/SESSION-SNAPSHOT.md`, older sections rolled into `.agent-spec/memory/snapshots/snapshots-YYYY-MM.md`; 30 days after a month ends its decisions, corrections and gotchas go to `.agent-spec/memory/snapshots/LEARNINGS.md` and the month file is removed (LL-019) | `/agent-spec-snapshot`, roll-up, retention | Digest (newest section, only when no thread exists) |
 | Staged candidates | `.agent-spec/memory/staged-candidates.jsonl` (cap 15 pending + 15 reviewed) | Session end (friction, corrections) | Consolidation |
 | Proposals | `.agent-spec/memory/proposed/`, `.agent-spec/memory/proposed-rules/`, `.agent-spec/memory/proposed-retire/` (approve runs `forget`) | Consolidation, `/agent-spec-learn` | Inbox › Proposals |
 | Team facts | `.agent-spec/team-facts/` | `merge-team` | Digest (read-only) |
@@ -552,6 +588,7 @@ dashboard launches must be in it):
 | `agent-spec-gate.py` | SDLC gate state |
 | `agent-spec-run.py` | Workflow run directories |
 | `agent-spec-recall.py` | Experience recall |
+| `agent-spec-thread.py` | Per-chat thread record: intent verbatim, per-turn state, digest resume block |
 | `agent-spec-risk.py` | Risk gate for edits |
 | `agent-spec-tokens.py`, `agent-spec-roi.py` | Token measurement and receipts ROI |
 | `agent-spec-backlog.py` | `todo-plan.md` parsing with evidence-gated status changes |

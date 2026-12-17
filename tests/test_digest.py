@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 import sys
 import tempfile
 
@@ -79,6 +80,20 @@ def test_graph_stale_timeout_names_manual_rebuild():
         out = digest(t, {"AGENT_SPEC_BUILD_TIMEOUT": "0.001"})
         assert "stale (timeout" in out, out
         assert "agent-spec-index" in out, "must name the manual rebuild path"
+        # The build is detached, not killed: it finishes after the digest gave up waiting.
+        graph = os.path.join(t, ".agent-spec", "graph", "knowledge-graph.json")
+        lock = os.path.join(t, ".agent-spec", "graph", ".build.lock")
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if os.path.isfile(graph) and os.path.isfile(lock):
+                with open(lock) as fh:  # released only when the builder has written everything
+                    try:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except OSError:
+                        pass
+            time.sleep(0.1)
+        assert os.path.isfile(graph), "timed-out build must keep running in the background"
     finally:
         shutil.rmtree(t)
 

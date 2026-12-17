@@ -27,8 +27,13 @@ re-confirming via grep/Read.
 `./.agent-spec/bin/agent-spec-digest.py` on the first **Code work** call (never on Direct).
 No `.agent-spec/`: run `python3 "$(cat ~/.cursor/skills/.agent-spec-root)/bin/agent-spec-ensure.py"`.
 
+The digest's `last session:` block is the previous chat's thread (hooks update it every turn):
+resume from its `next:` without asking, and quote its intent verbatim, never paraphrased. End a
+reply that changes the plan with a `Next:` line; the hooks record it.
+
 Handoff to new chat: write only the new `## YYYY-MM-DD — title` bullets to
-`.agent-spec/HANDOFF.md`, then run `./.agent-spec/bin/agent-spec-memory.py handoff --promote all`.
+`.agent-spec/HANDOFF.md`, then run `./.agent-spec/bin/agent-spec-memory.py handoff --promote all`
+(it also folds them into the thread record).
 Never edit `SESSION-SNAPSHOT.md` or pass backticks in double-quoted shell args.
 
 ## Hard Stops (every tier)

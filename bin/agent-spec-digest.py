@@ -143,6 +143,26 @@ def resume_lines():
     return out
 
 
+def thread_lines():
+    """The resume block from the last chat's thread record (agent-spec-thread.py): its intent
+    verbatim, state, next step, open items, errors and attempts, updated by the hooks at every
+    turn. [] when no thread exists (no hooks yet, or an older install): the digest then falls
+    back to the newest snapshot section."""
+    sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent-spec-thread.py")
+    for path in (os.path.join(SPEC, "bin", "agent-spec-thread.py"), sibling):
+        if not os.path.isfile(path):
+            continue
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("agent_spec_thread", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod.digest_block(ROOT)
+        except Exception:
+            return []
+    return []
+
+
 def last_snapshot_summary():
     """The most recent snapshot's summary — snapshots append, so take the last section."""
     text = read(os.path.join(SPEC, "SESSION-SNAPSHOT.md"))
@@ -249,6 +269,50 @@ def git_label(g):
     return label
 
 
+ONBOARD_DRIFT_FILES = 25  # files changed since onboarding before the digest says the docs lag
+
+
+def onboard_drift_line():
+    """Onboarding docs written on another branch, or this many files ago; "" when current or
+    never stamped (stamped by `agent-spec-memory.py onboard-done`). A measured fact only:
+    whether to re-onboard is the model's call."""
+    stamp = load_json(os.path.join(SPEC, ".onboarded.json"))
+    if not isinstance(stamp, dict) or not stamp.get("head_sha"):
+        return ""
+
+    def git(*args):
+        """stdout, or None on a non-zero exit. Raises LookupError when git could not answer
+        (missing, timed out): unknown is reported as nothing, never as a claim about history."""
+        try:
+            res = subprocess.run(["git", "-C", ROOT] + list(args), capture_output=True,
+                                 text=True, timeout=2)
+        except (OSError, subprocess.SubprocessError):
+            raise LookupError
+        return res.stdout if res.returncode == 0 else None
+
+    try:
+        head = (git("rev-parse", "HEAD") or "").strip()
+        if not head or head == stamp["head_sha"]:
+            return ""
+        branch = (git("symbolic-ref", "--short", "-q", "HEAD") or "").strip() or "(detached)"
+        known = git("cat-file", "-e", stamp["head_sha"] + "^{commit}") is not None
+        diff = git("diff", "--name-only", stamp["head_sha"], "HEAD") if known else None
+    except LookupError:
+        return ""
+    where = "%s @ %s" % (stamp.get("branch") or "?", stamp["head_sha"][:7])
+    if not known:
+        drift = "that commit is no longer in this history"
+    elif diff is None:
+        return ""
+    else:
+        changed = len([p for p in diff.splitlines() if p])
+        if changed < ONBOARD_DRIFT_FILES and branch == stamp.get("branch"):
+            return ""
+        drift = "%d file(s) differ from %s @ %s" % (changed, branch, head[:7])
+    return ("onboarding docs describe %s; %s | fix if structure moved: `/agent-spec-onboard`"
+            % (where, drift))
+
+
 def remembered():
     """Facts recorded with agent-spec-memory. Bounded by that tool, not by this one."""
     sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent-spec-memory.py")
@@ -295,17 +359,23 @@ def ensure_fresh_graph():
         timeout = float(os.environ.get("AGENT_SPEC_BUILD_TIMEOUT", "3"))
     except ValueError:
         timeout = 3.0
+    # Detached, so a build that outlives the timeout keeps going and the next chat finds it
+    # done (its lock turns any overlapping run into exit 3) instead of starting over (gap 4).
     try:
-        res = subprocess.run([sys.executable, builder, "--quiet"], cwd=ROOT,
-                             capture_output=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return "stale (timeout %gs — large repo or slow disk; run %s)" % (timeout, REBUILD_HINT)
+        proc = subprocess.Popen([sys.executable, builder, "--quiet"], cwd=ROOT,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
     except Exception:
         return "stale (build did not run — run %s)" % REBUILD_HINT
+    try:
+        returncode = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return ("stale (timeout %gs — still building in the background, the next chat sees it; "
+                "or run %s)" % (timeout, REBUILD_HINT))
 
-    if res.returncode == BUILD_LOCK_EXIT:
+    if returncode == BUILD_LOCK_EXIT:
         return "stale (lock held — another build is running; graph may lag a moment)"
-    if res.returncode != 0:
+    if returncode != 0:
         return "stale (build failed — run %s)" % REBUILD_HINT
     status = load_json(os.path.join(SPEC, "graph", ".status.json")) or {}
     if not status.get("reparsed"):
@@ -404,12 +474,24 @@ def build_digest():
         out.append("ONBOARDING NEEDED (agent action, automatic) — run `/agent-spec-onboard` now, "
                    "silently, before the first code-work step. Never ask the user to run it.")
 
+    # The thread goes first and is never cut: it is what a new chat needs most, it has its own
+    # byte budget (agent-spec-thread.py DIGEST_CAP), and the bytes it uses past the snapshot
+    # resume block it replaces are added to the cap rather than taken from the facts.
+    thread = thread_lines()
+    out.extend(thread)
+    protected = len(out)
+    thread_bytes = sum(len(ln.encode("utf-8")) + 1 for ln in thread)
+    cap = MAX_BYTES + max(0, thread_bytes - RESUME_CAP)
+
     out.append(graph_line())
     if graph_status:
         out.append("graph: " + graph_status)
     mesh = mesh_line()
     if mesh:
         out.append(mesh)
+    drift = onboard_drift_line()
+    if drift:
+        out.append(drift)
     out.append("pipeline: " + gate())
 
     team = team_line()
@@ -419,8 +501,8 @@ def build_digest():
     if doctor:
         out.append(doctor)
 
-    resume = resume_lines()
-    summary = "" if resume else last_snapshot_summary()
+    resume = [] if thread else resume_lines()
+    summary = "" if (resume or thread) else last_snapshot_summary()
     if resume:
         out.extend(resume)
     elif summary:
@@ -453,12 +535,14 @@ def build_digest():
     out.append("</agent-spec-digest>")
 
     text = "\n".join(out)
-    if len(text) <= MAX_BYTES:
+    if len(text) <= cap:
         return text
-    # Over the cap: cut the variable middle, never the tool guidance and the closing tag, which
-    # are what keep the chat off whole-file reads.
+    # Over the cap: cut the variable middle, never the thread before it nor the tool guidance and
+    # the closing tag after it, which are what keep the chat off whole-file reads.
+    head = "\n".join(out[:protected])
     tail = "\n[truncated]\n" + "\n".join(out[fixed:])
-    return "\n".join(out[:fixed])[:max(0, MAX_BYTES - len(tail))] + tail
+    middle = "\n".join(out[protected:fixed])
+    return head + "\n" + middle[:max(0, cap - len(head) - 1 - len(tail))] + tail
 
 
 def main():

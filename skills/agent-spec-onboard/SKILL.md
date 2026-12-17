@@ -26,5 +26,5 @@ Write down what the code shows and tag derived claims `[INFERRED]`. Reserve `[NE
 ## Close & Hard stops
 1. Run [`self-review`](../agent-spec-self-review/SKILL.md) on `PROJECT-INDEX.md` and `CONSTITUTION.md`.
 2. Report in `<= 5` lines: stack, module count, build/test commands, `[INFERRED]` and `[NEEDS CLARIFICATION]` counts.
-3. `rm .agent-spec/.onboarding-needed` (only after both files are written and reviewed).
+3. `./.agent-spec/bin/agent-spec-memory.py onboard-done` (only after both files are written and reviewed): stamps the branch and commit, clears `.onboarding-needed`.
 4. Ask **at most 3** high-impact questions once at the end. Never edit source code or invent build/test commands.

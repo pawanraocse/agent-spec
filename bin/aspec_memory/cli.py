@@ -28,7 +28,7 @@ from .snapshots import (
 )
 from .reinforce import cmd_reinforce, cmd_rule_apply, cmd_rule_remove
 from .consolidate import cmd_consolidate
-from .curate import cmd_arch_check, cmd_arch_init, cmd_health
+from .curate import cmd_arch_check, cmd_arch_init, cmd_health, cmd_onboard_done
 
 
 def main():
@@ -189,6 +189,9 @@ def main():
     p.set_defaults(func=cmd_health)
 
     sub.add_parser("arch-init", help="create .agent-spec/ARCHITECT-CONTEXT.md stub and arch/ if absent").set_defaults(func=cmd_arch_init)
+
+    sub.add_parser("onboard-done", help="stamp the branch and commit onboarding described, and clear "
+                   ".onboarding-needed").set_defaults(func=cmd_onboard_done)
 
     p = sub.add_parser("arch-check", help="validate ARCHITECT-CONTEXT.md and arch/*.md (size <= 3KB, links, staleness)")
     p.add_argument("--json", action="store_true")

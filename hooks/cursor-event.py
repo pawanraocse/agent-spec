@@ -16,7 +16,9 @@ The dashboard builds traces from these rows: `generation_id` is the request (tra
 is how DV-002 records live fixtures.
 
 Allowed-code reason: plumbing (and latency: the hook runs on every tool call, so it must
-be cheap and never block the agent). It always exits 0, and prints nothing except H-074's
+be cheap and never block the agent). Prompt, edit, shell, failure, reply and stop events also
+update the chat's thread record through agent-spec-thread.py (`update_thread`). It always exits
+0, and prints nothing except H-074's
 first-touch fact: `{"additional_context": ...}` on the postToolUse of the first read or edit
 of a file in a chat, when an active fact is linked to that file.
 """
@@ -477,6 +479,46 @@ def first_touch(root: str, row: dict, data: dict):
     return "Remembered about %s:\n%s" % (rel, pick[1])
 
 
+THREAD_EVENTS = frozenset({"beforeSubmitPrompt", "postToolUse", "postToolUseFailure", "afterFileEdit",
+                           "afterAgentResponse", "stop"})
+
+
+def _thread_module(root: str):
+    """agent-spec-thread.py loaded by path: the project's installed copy, else the package
+    checkout this hook runs from. None when absent or broken (the event row is still written)."""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for path in (os.path.join(root, ".agent-spec", "bin", "agent-spec-thread.py"),
+                 os.path.join(here, "bin", "agent-spec-thread.py")):
+        if os.path.isfile(path):
+            try:
+                import importlib.util
+                spec = importlib.util.spec_from_file_location("agent_spec_thread", path)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+            except Exception:
+                return None
+    return None
+
+
+def update_thread(root: str, row: dict, data, redact) -> None:
+    """Fold this event into the chat's thread record (.agent-spec/sessions/<id>/thread.json): the
+    first prompt verbatim, then what each turn tried and how it went. Every turn, not only at
+    session end, so a chat that crashes still leaves its state. Fail-open, isolated from the rest
+    of the hook; skipped with AGENT_SPEC_THREAD=0."""
+    if row.get("event") not in THREAD_EVENTS or os.environ.get("AGENT_SPEC_THREAD") == "0":
+        return
+    if not isinstance(data, dict):
+        return
+    try:
+        mod = _thread_module(root)
+        if mod is None:
+            return
+        mod.apply_event(root, row, data, redact)
+    except Exception:
+        pass
+
+
 def main() -> int:
     try:
         default_event = sys.argv[1].lstrip("-") if len(sys.argv) > 1 else ""
@@ -500,8 +542,12 @@ def main() -> int:
             # HA-002: the session-end hook rebuilds the graph on the next stop. An empty file;
             # opening it is the whole cost on the per-tool-call path.
             open(os.path.join(root, ".agent-spec", ".graph-dirty"), "a").close()
+        seen = data  # what the readers below see; `data` stays the raw payload for _record
         if row["event"] == "afterAgentResponse" and isinstance(data, dict):
-            check_reply(root, row, data.get("text") or _transcript_reply(data.get("transcript_path")))
+            if not data.get("text"):  # read the transcript once, for both readers below
+                seen = dict(data, text=_transcript_reply(data.get("transcript_path")))
+            check_reply(root, row, seen.get("text"))
+        update_thread(root, row, seen, redact)
         context = first_touch(root, row, data) if row["event"] == "postToolUse" else None
         if context:
             sys.stdout.write(json.dumps({"additional_context": context}))

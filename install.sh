@@ -451,6 +451,9 @@ EOF
   cp "${REPO_DIR}/bin/agent-spec-digest.py" "${project_root}/.agent-spec/bin/agent-spec-digest.py"
   cp "${REPO_DIR}/bin/agent-spec-gate.py"   "${project_root}/.agent-spec/bin/agent-spec-gate.py"
   cp "${REPO_DIR}/bin/agent-spec-memory.py" "${project_root}/.agent-spec/bin/agent-spec-memory.py"
+  # Session thread record (intent verbatim, per-turn state): written by the cursor-event hook and
+  # `handoff`, read by the digest. All three load it by path from here and fail open without it.
+  cp "${REPO_DIR}/bin/agent-spec-thread.py" "${project_root}/.agent-spec/bin/agent-spec-thread.py"
   # H-083: agent-spec-memory.py is a thin entry point; its code is the aspec_memory package beside it.
   rm -rf "${project_root}/.agent-spec/bin/aspec_memory"
   cp -R "${REPO_DIR}/bin/aspec_memory" "${project_root}/.agent-spec/bin/aspec_memory"

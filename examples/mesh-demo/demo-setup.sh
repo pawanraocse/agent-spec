@@ -95,6 +95,17 @@ echo "5/7 recorded conversation replayed through the hooks"
 python3 - "$HUB" <<'PY'
 import json, os, subprocess, sys
 hub = sys.argv[1]
+# Nothing blocks by default; the demo turns on the cross-repo rule, as a user would on the
+# dashboard's "What gets blocked" card, so the edit below waits for approval.
+risk_path = os.path.join(hub, ".agent-spec", "risk.json")
+try:
+    with open(risk_path, encoding="utf-8") as fh:
+        risk = json.load(fh)
+except (OSError, ValueError):
+    risk = {}
+risk["block_cross_repo"] = True
+with open(risk_path, "w", encoding="utf-8") as fh:
+    json.dump(risk, fh, indent=2)
 # The prompt first, through the real hook, so the chat is listed by what was asked.
 prompt = {"hook_event_name": "beforeSubmitPrompt", "conversation_id": "demo-conv-risk",
           "generation_id": "demo-gen-risk", "cwd": hub, "workspace_roots": [hub],

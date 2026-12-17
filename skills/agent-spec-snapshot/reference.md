@@ -32,3 +32,27 @@ Promote sparingly — a decision and its reason, a constraint someone imposed, a
 cost time. Not the narrative: never promote `### Done` bullets, which are history the snapshot
 already keeps. Promoted facts expire by type (90 days for a reference, 120 for a decision or
 gotcha, never for a constraint); pass `--expires-days 0` only for something that stays true. See [`agent-spec-remember`](../agent-spec-remember/SKILL.md).
+
+## The thread record
+
+`.agent-spec/sessions/<chat>/thread.json` is the one resume record; `thread.md` beside it is a
+rendered view. The Cursor hooks write it every turn: the first prompt verbatim as the intent,
+each later prompt verbatim, shell commands and edits with their result, failed tool calls with
+the error string verbatim, the reply's `Next:` / `Decision:` / `Blocker:` lines, and how the
+turn stopped. `handoff` folds the section's `### Intent`, `### Done`, `### Corrections`,
+`### Open`, `### Next` and `### Load next session` into the same record. `SESSION-SNAPSHOT.md`
+stays the human history; the digest resumes from the thread.
+
+Without `HANDOFF.md`, one call does the same for a single item:
+
+```bash
+./.agent-spec/bin/agent-spec-thread.py note --next 'run the full suite' --open 'flaky test_x'
+./.agent-spec/bin/agent-spec-thread.py note --tried 'pytest -q tests' --result 'fail: 2 failed'
+./.agent-spec/bin/agent-spec-thread.py close --status done
+```
+
+Without prompt hooks (hooks off, or another editor), nothing captures the user's words: put
+them verbatim under `### Intent` in the first handoff of the chat, or run
+`agent-spec-thread.py note --id <chat> --intent '<words>'`. Either way a request such as
+"continue the last task" links the new thread to the previous one and inherits its intent,
+plan, attempts and errors, as a hooked prompt would.

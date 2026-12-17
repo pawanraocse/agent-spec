@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useMemo, useRef, useState } from "react";
 import type { ForceGraphMethods } from "react-force-graph-2d";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
-import { AlertTriangle, Box, Check, Copy, Eye, FolderTree, Layers, LocateFixed, MessageSquareText, Network, RefreshCw, ShieldAlert, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { AlertTriangle, Box, Check, Copy, Eye, FolderTree, Layers, LocateFixed, MessageSquareText, RefreshCw, ShieldAlert, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { apiGet, apiPost } from "../api/client";
 import { Num } from "../components/Num";
 import { Badge } from "../components/ui/badge";

@@ -70,7 +70,7 @@ function BlockRules({ d }: { d: RiskData }) {
             <li key={r.key} className="flex items-start gap-3 px-4 py-3">
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium">{r.label}</div>
-                <p className="text-xs text-muted-foreground">{r.what}</p>
+                <p className="text-xs text-muted-foreground" data-figure-exempt>{r.what}</p>
               </div>
               <button type="button" role="switch" aria-checked={on} aria-label={r.label} disabled={save.isPending || !cfg}
                 onClick={() => save.mutate({ [r.key]: !on })}

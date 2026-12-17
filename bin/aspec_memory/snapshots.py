@@ -230,6 +230,40 @@ def current_conversation():
     return conv
 
 
+def _thread_module():
+    """agent-spec-thread.py beside agent-spec-memory.py (the package's parent folder), loaded by
+    path: both are installed standalone into .agent-spec/bin/. None when absent or broken."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "agent-spec-thread.py")
+    if not os.path.isfile(path):
+        path = os.path.join(SPEC, "bin", "agent-spec-thread.py")
+    if not os.path.isfile(path):
+        return None
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("agent_spec_thread", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def fold_into_thread(section, conv=None):
+    """Fold a handoff section into the chat's thread record, so the snapshot skill and the hooks
+    write one record and the digest resumes from it. Returns the thread.md path, or None
+    (fail-open: the snapshot section is already written)."""
+    mod = _thread_module()
+    if mod is None:
+        return None
+    try:
+        thread = mod.fold_section(ROOT, section, conv)
+    except Exception:
+        return None
+    if not thread:
+        return None
+    return os.path.join(".agent-spec", "sessions", mod._safe_id(thread["conversation_id"]), "thread.md")
+
+
 def cmd_handoff(args):
     """Put a new section into SESSION-SNAPSHOT.md without the agent reading or editing it.
 
@@ -266,6 +300,9 @@ def cmd_handoff(args):
     if os.path.abspath(src) == os.path.abspath(HANDOFF):
         os.remove(src)  # a one-shot input; its content now lives in the snapshot
     print("snapshot: section added to %s" % os.path.relpath(SNAPSHOT, ROOT))
+    folded = fold_into_thread(section, conv)
+    if folded:
+        print("thread: %s updated" % folded)
     code = 0
     if args.promote and args.promote != "none":
         heading, items = snapshot_bullets(text)

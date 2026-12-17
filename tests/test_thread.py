@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""Per-session thread record (bin/agent-spec-thread.py): the user's intent kept verbatim, each
+turn consolidated by the Cursor hooks, and the next chat's digest resuming from it.
+
+Every event goes through the real hook (hooks/cursor-event.py) as a subprocess, the way Cursor
+runs it, into a sandbox project; the digest is the real bin/agent-spec-digest.py.
+
+Run: python3 -m pytest -q tests/test_thread.py
+"""
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import pytest
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN = os.path.join(REPO, "bin")
+HOOK = os.path.join(REPO, "hooks", "cursor-event.py")
+
+QUERY = ("Why does test_login fail after the token refresh? Don't change the public API.\n"
+         "Keep the fix under 20 lines, and never touch `auth/legacy.py`.")
+
+
+def _load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+thread_mod = _load(os.path.join(BIN, "agent-spec-thread.py"), "agent_spec_thread_test")
+
+
+@pytest.fixture
+def project():
+    root = tempfile.mkdtemp()
+    spec_bin = os.path.join(root, ".agent-spec", "bin")
+    os.makedirs(spec_bin)
+    for name in ("agent-spec-digest.py", "agent-spec-thread.py", "agent-spec-memory.py"):
+        shutil.copy(os.path.join(BIN, name), os.path.join(spec_bin, name))
+    shutil.copytree(os.path.join(BIN, "aspec_memory"), os.path.join(spec_bin, "aspec_memory"),
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    yield root
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def hook(root, conv, event, env=None, **fields):
+    payload = {"hook_event_name": event, "conversation_id": conv, "generation_id": "gen-" + event,
+               "workspace_roots": [root], "model": "test-model", "cursor_version": "3.30.8"}
+    payload.update(fields)
+    proc = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), text=True, capture_output=True,
+                          cwd=tempfile.gettempdir(), timeout=20, env=dict(os.environ, **(env or {})))
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "", proc.stdout  # the thread update never talks to Cursor
+    return proc
+
+
+def thread(root, conv):
+    with open(os.path.join(root, ".agent-spec", "sessions", conv, "thread.json"), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def digest(root):
+    res = subprocess.run([sys.executable, os.path.join(root, ".agent-spec", "bin", "agent-spec-digest.py")],
+                         cwd=root, capture_output=True, text=True, timeout=30)
+    assert res.returncode == 0, res.stderr
+    return res.stdout
+
+
+def shell(root, conv, command, exit_code, stdout=""):
+    hook(root, conv, "postToolUse", tool_name="Shell", tool_input={"command": command},
+         tool_output=json.dumps({"exitCode": exit_code, "stdout": stdout}))
+
+
+def session_one(root, conv="chat-one-1111"):
+    """A chat that investigates, edits, fails a test, plans, then crashes mid-turn."""
+    hook(root, conv, "beforeSubmitPrompt", prompt=QUERY)
+    hook(root, conv, "postToolUse", tool_name="Read", tool_input={"file_path": os.path.join(root, "src/auth.py")})
+    shell(root, conv, "pytest -q tests/test_login.py", 1, "E   KeyError: 'session'\n1 failed in 0.41s")
+    hook(root, conv, "afterFileEdit", file_path=os.path.join(root, "src", "auth.py"), edits=[])
+    hook(root, conv, "afterAgentResponse",
+         text="The refresh path drops the session.\n\n**Cause:** `refresh()` rebuilds the dict without `session`.\n"
+              "Decision: re-attach `session` inside `refresh()`; the public API is unchanged.\n"
+              "Next: rerun `pytest -q tests/test_login.py`, then the full suite.")
+    hook(root, conv, "stop", status="completed")
+    hook(root, conv, "beforeSubmitPrompt", prompt="now also cover the expired-token path")
+    # crash: no afterAgentResponse, no stop, no snapshot
+
+
+# ---------------------------------------------------------------- intent capture
+
+def test_intent_is_the_first_prompt_verbatim_and_survives_later_turns(project):
+    conv = "chat-intent"
+    hook(project, conv, "beforeSubmitPrompt", prompt=QUERY)
+    for i in range(thread_mod.MAX_TURNS + 3):
+        hook(project, conv, "beforeSubmitPrompt", prompt="follow-up %d" % i)
+    t = thread(project, conv)
+    assert t["intent"] == QUERY  # multi-line, negations and backticks kept exactly
+    assert t["intent_source"] == "prompt"
+    assert t["turn_count"] == thread_mod.MAX_TURNS + 4
+    assert len(t["turns"]) == thread_mod.MAX_TURNS  # old turns compacted, the intent is not
+    assert [a["prompt"] for a in t["consolidated"]["asks"]][-1] == "follow-up %d" % (thread_mod.MAX_TURNS + 2)
+    assert len(t["consolidated"]["asks"]) <= thread_mod.CAPS["asks"]
+
+
+def test_intent_secrets_are_redacted_and_long_intent_is_capped(project):
+    hook(project, "chat-secret", "beforeSubmitPrompt", prompt="deploy with api_key=sk-test-0123456789abcdef please")
+    t = thread(project, "chat-secret")
+    assert "sk-test-0123456789abcdef" not in t["intent"] and "[REDACTED]" in t["intent"]
+    long_prompt = "word " * 3000
+    hook(project, "chat-long", "beforeSubmitPrompt", prompt=long_prompt)
+    t = thread(project, "chat-long")
+    assert len(t["intent"]) <= thread_mod.INTENT_MAX and t["intent_chars"] == len(long_prompt)
+    assert long_prompt.startswith(t["intent"].rstrip("…"))
+
+
+def test_redaction_pattern_matches_the_hook(project):
+    hook_mod = _load(HOOK, "cursor_event_for_thread")
+    assert hook_mod._SECRET.pattern == thread_mod._SECRET.pattern
+
+
+# ---------------------------------------------------------------- per-turn update
+
+def test_each_turn_records_tried_results_errors_and_plan(project):
+    session_one(project)
+    t = thread(project, "chat-one-1111")
+    c = t["consolidated"]
+    tried = {x["what"]: x["result"] for x in c["tried"]}
+    assert tried["$ pytest -q tests/test_login.py"] == "fail (exit 1)"
+    assert tried["edit src/auth.py"] == "ok"
+    assert not any(w.startswith("Read") for w in tried), "reads are not attempts"
+    assert c["errors"][0]["error"] == "E   KeyError: 'session'\n1 failed in 0.41s"  # verbatim
+    assert c["files"] == ["src/auth.py"]
+    assert c["next"] == ["rerun `pytest -q tests/test_login.py`, then the full suite."]
+    assert "re-attach `session` inside `refresh()`; the public API is unchanged." in c["decided"]
+    assert any(d.startswith("cause: ") for d in c["decided"])
+    first = t["turns"][0]
+    assert first["result"] == "fail" and first["stop"] == "completed"
+    assert first["reply"] == "The refresh path drops the session."
+    assert os.path.isfile(os.path.join(project, ".agent-spec", "sessions", "chat-one-1111", "thread.md"))
+
+
+def test_tool_failure_keeps_the_error_string_verbatim(project):
+    conv = "chat-fail"
+    hook(project, conv, "beforeSubmitPrompt", prompt="run the subagent")
+    err = "Model unavailable on Free Free includes Grok 4.7.\n\nAgent ID: c1a1 (can be used with `resume`)"
+    hook(project, conv, "postToolUseFailure", tool_name="Task", error_message=err, failure_type="error",
+         tool_input={"subagent_type": "agent-spec-search", "description": "Locate hooks.json"})
+    c = thread(project, conv)["consolidated"]
+    assert c["errors"][-1]["error"] == err
+    assert c["tried"][-1] == {"what": "subagent agent-spec-search: Locate hooks.json", "result": "fail", "turn": 1}
+
+
+def test_passing_rerun_replaces_the_failed_result(project):
+    conv = "chat-rerun"
+    hook(project, conv, "beforeSubmitPrompt", prompt="fix it")
+    shell(project, conv, "pytest -q", 1, "FAILED tests/test_a.py::test_x - AssertionError")
+    hook(project, conv, "beforeSubmitPrompt", prompt="again")
+    shell(project, conv, "pytest -q", 0, "3 passed")
+    t = thread(project, conv)
+    assert [x for x in t["consolidated"]["tried"] if x["what"] == "$ pytest -q"] == \
+        [{"what": "$ pytest -q", "result": "ok", "turn": 2}]
+    assert t["consolidated"]["errors"][0]["error"] == "FAILED tests/test_a.py::test_x - AssertionError"
+
+
+def test_subagent_events_and_unknown_chats_are_not_threads(project):
+    hook(project, "child-1", "postToolUse", tool_name="Shell", tool_input={"command": "ls"},
+         parent_tool_call_id="tool-9", tool_output="{}")
+    hook(project, "", "beforeSubmitPrompt", prompt="no id")
+    assert not os.path.isdir(os.path.join(project, ".agent-spec", "sessions", "child-1"))
+    assert thread_mod.all_threads(project) == []
+
+
+def test_hook_is_fail_open_on_a_corrupt_record_and_can_be_switched_off(project):
+    folder = os.path.join(project, ".agent-spec", "sessions", "chat-bad")
+    os.makedirs(folder)
+    with open(os.path.join(folder, "thread.json"), "w") as fh:
+        fh.write("{not json")
+    hook(project, "chat-bad", "beforeSubmitPrompt", prompt="still works")
+    assert thread(project, "chat-bad")["intent"] == "still works"  # a bad record is treated as absent
+    hook(project, "chat-off", "beforeSubmitPrompt", prompt="x", env={"AGENT_SPEC_THREAD": "0"})
+    assert not os.path.isdir(os.path.join(project, ".agent-spec", "sessions", "chat-off"))
+    events = os.path.join(project, ".agent-spec", "metrics", "events.jsonl")
+    assert sum(1 for _ in open(events)) == 2  # the event row is written either way
+
+
+def test_prune_keeps_open_work_over_trivial_chats(project):
+    keep = 4
+    for i in range(6):
+        t = thread_mod.new_thread("q-%d" % i, now="2026-12-0%dT00:00:00Z" % (i + 1))
+        thread_mod.save(project, t)
+    real = thread_mod.new_thread("real-work", now="2026-11-01T00:00:00Z")
+    real["consolidated"]["next"] = ["finish it"]
+    thread_mod.save(project, real)
+    assert thread_mod.prune(project, keep=keep) == 3
+    left = {t["conversation_id"] for t in thread_mod.all_threads(project)}
+    assert "real-work" in left and len(left) == keep
+
+
+def test_full_store_never_prunes_the_new_chats_thread(project, monkeypatch):
+    """Threads stay open unless a skill closes them: with the store full of open work, a new
+    chat's thread (trivial until its first attempt) must survive, intent and all."""
+    for i in range(4):
+        t = thread_mod.new_thread("old-%d" % i, now="2026-12-0%dT00:00:00Z" % (i + 1))
+        t["consolidated"]["next"] = ["step %d" % i]
+        thread_mod.save(project, t)
+    monkeypatch.setattr(thread_mod, "KEEP_THREADS", 4)
+    thread_mod.apply_event(project, {"conversation_id": "new-chat", "event": "beforeSubmitPrompt"},
+                           {"prompt": "the new task, verbatim"})
+    left = {t["conversation_id"] for t in thread_mod.all_threads(project)}
+    assert thread_mod.load(project, "new-chat")["intent"] == "the new task, verbatim"
+    assert len(left) == 4 and "old-0" not in left, left  # the oldest open thread went instead
+
+
+def test_folded_handoff_items_are_redacted(project):
+    section = ("## 2026-12-17 — deploy\n\n### Done\n- ran deploy with token=abc123secret\n\n"
+               "### Next\n- retry with password=hunter2\n")
+    t = thread_mod.fold_section(project, section, "chat-redact")
+    blob = json.dumps(t)
+    assert "abc123secret" not in blob and "hunter2" not in blob, blob
+    assert "[REDACTED]" in t["consolidated"]["done"][0], t["consolidated"]
+
+
+# ---------------------------------------------------------------- digest rendering
+
+def test_crashed_session_without_snapshot_resumes_in_the_next_digest(project):
+    session_one(project)
+    assert not os.path.exists(os.path.join(project, ".agent-spec", "SESSION-SNAPSHOT.md"))
+    out = digest(project)
+    lines = out.splitlines()
+    assert lines[1].startswith("last session: ") and "turn 2 got no reply" in lines[1], lines[1]
+    for qline in QUERY.splitlines():
+        assert "    > " + qline in lines, qline  # the exact original query
+    assert "  next: rerun `pytest -q tests/test_login.py`, then the full suite." in lines
+    assert "  latest ask (turn 2): now also cover the expired-token path" in lines
+    assert "  error (turn 1, `$ pytest -q tests/test_login.py`): E   KeyError: 'session' | 1 failed in 0.41s" in lines
+    assert any(ln.startswith("  tried: ") and "`$ pytest -q tests/test_login.py` → fail (exit 1)" in ln for ln in lines)
+    assert "[truncated]" not in out
+
+
+def test_thread_block_survives_the_global_cut(project):
+    session_one(project)
+    cwd = os.getcwd()
+    try:
+        os.chdir(project)
+        mod = _load(os.path.join(project, ".agent-spec", "bin", "agent-spec-digest.py"), "digest_thread_cut")
+        mod.remembered = lambda: "\n".join("- [decision] fact %d: %s" % (i, "y" * 200) for i in range(40))
+        out = mod.build_digest()
+    finally:
+        os.chdir(cwd)
+    block = thread_mod.digest_block(project)
+    assert "[truncated]" in out
+    head = out.split("\n[truncated]\n")[0]
+    for line in block:
+        assert line in head.splitlines(), line  # every thread line, whole
+    assert out.rstrip().endswith("</agent-spec-digest>") and "graph before grep or Read" in out
+    assert out.index(block[0]) < out.index("remembered:") < out.index("[truncated]")
+
+
+def test_thread_block_stays_within_its_budget(project):
+    conv = "chat-big"
+    hook(project, conv, "beforeSubmitPrompt", prompt="please " * 400)
+    for i in range(14):
+        shell(project, conv, "make target-%d %s" % (i, "x" * 120), 2, "error: thing %d broke %s" % (i, "z" * 300))
+    hook(project, conv, "afterAgentResponse", text="\n".join(
+        ["Next: step %d %s" % (i, "n" * 250) for i in range(6)] + ["Blocker: b%d %s" % (i, "b" * 250) for i in range(6)]
+        + ["Decision: d%d %s" % (i, "d" * 250) for i in range(6)]))
+    block = thread_mod.digest_block(project)
+    size = sum(len(ln.encode()) + 1 for ln in block)
+    assert size <= thread_mod.DIGEST_CAP + 120, size
+    assert any("[+" in ln and "agent-spec-thread.py show" in ln for ln in block), "long intent points to the full text"
+    assert block[-1].startswith("  full record: .agent-spec/sessions/chat-big/thread.md (+")
+    assert any(ln.startswith("  next: step 0") for ln in block), "the next step outranks attempts and decisions"
+
+
+def test_no_thread_falls_back_to_the_snapshot_section(project):
+    with open(os.path.join(project, ".agent-spec", "SESSION-SNAPSHOT.md"), "w") as fh:
+        fh.write("## 2026-12-01 — old style\n\n### Open\n- legacy open item\n")
+    out = digest(project)
+    assert "last session: 2026-12-01 — old style" in out and "  open: legacy open item" in out
+
+
+# ---------------------------------------------------------------- two-session handoff
+
+def test_two_session_handoff_shows_the_exact_query_attempts_and_next_step(project):
+    session_one(project)
+    second = digest(project)  # what chat two is given at sessionStart
+    assert all(("    > " + q) in second for q in QUERY.splitlines())
+    assert "`$ pytest -q tests/test_login.py` → fail (exit 1)" in second
+    assert "  next: rerun `pytest -q tests/test_login.py`, then the full suite." in second
+
+    # Chat two says only "continue": it inherits the original intent and the plan.
+    hook(project, "chat-two-2222", "beforeSubmitPrompt", prompt="continue")
+    two = thread(project, "chat-two-2222")
+    assert two["parent"] == "chat-one-1111" and two["root_intent"] == QUERY
+    assert two["consolidated"]["next"] == ["rerun `pytest -q tests/test_login.py`, then the full suite."]
+    assert two["consolidated"]["open"] == ["unanswered ask from the previous chat: now also cover the expired-token path"]
+    assert "re-attach `session` inside `refresh()`; the public API is unchanged." in two["consolidated"]["decided"]
+    # What was tried comes along, tagged with the chat it happened in, so a chain never loses it.
+    assert [(e["turn"], e["error"]) for e in two["consolidated"]["errors"]] == [
+        ("chat-one-1111#1", "E   KeyError: 'session'\n1 failed in 0.41s")]
+    assert {"what": "$ pytest -q tests/test_login.py", "result": "fail (exit 1)", "turn": "chat-one-1111#1"} \
+        in two["consolidated"]["tried"]
+    assert thread(project, "chat-one-1111")["status"] == "continued"
+    shell(project, "chat-two-2222", "pytest -q tests/test_login.py", 0, "1 passed")
+    hook(project, "chat-two-2222", "afterAgentResponse", text="Done: test_login passes.\nNext: run the full suite.")
+
+    third = digest(project)  # chat three still sees the first chat's words, not "continue"
+    lines = third.splitlines()
+    assert "chat chat-two" in lines[1]
+    assert lines[2].startswith("  original intent (verbatim, from ")
+    assert all(("    > " + q) in lines for q in QUERY.splitlines())
+    assert "  this chat asked (verbatim):" in lines and "    > continue" in lines
+    assert "  next: run the full suite." in lines
+    assert "  open: unanswered ask from the previous chat: now also cover the expired-token path" in lines
+    assert "chat-one" not in third.split("full record:")[1]  # the continued chat is not offered again
+
+
+def test_chain_of_three_chats_keeps_the_first_chats_attempts(project):
+    session_one(project)
+    hook(project, "chat-two-2222", "beforeSubmitPrompt", prompt="continue")
+    hook(project, "chat-two-2222", "afterAgentResponse", text="Next: write the expired-token test.")
+    hook(project, "chat-three-33", "beforeSubmitPrompt", prompt="resume")
+    three = thread(project, "chat-three-33")
+    assert three["root_intent"] == QUERY and three["parent"] == "chat-two-2222"
+    assert any(x["turn"] == "chat-one-1111#1" and x["result"] == "fail (exit 1)" for x in three["consolidated"]["tried"])
+    assert "  error (turn chat-one-1111#1, `$ pytest -q tests/test_login.py`): E   KeyError: 'session' | 1 failed in 0.41s" \
+        in digest(project).splitlines()
+
+
+def test_long_first_prompt_naming_the_last_work_links_and_keeps_its_own_words(project):
+    session_one(project)
+    ask = ("check if the last work is fully done, then make the handoff solid: keep the original query "
+           "verbatim, record what was tried and its result, and the plan, at every turn. ") * 3
+    hook(project, "chat-long", "beforeSubmitPrompt", prompt=ask)
+    t = thread(project, "chat-long")
+    assert t["parent"] == "chat-one-1111" and t["root_intent"] == QUERY and t["intent"] == ask
+    lines = digest(project).splitlines()
+    assert "  this chat asked (verbatim):" in lines
+    assert any(ln.startswith("    > check if the last work is fully done") for ln in lines)
+    assert any(ln.startswith("  next: ") for ln in lines)
+
+
+def test_note_intent_without_hooks_links_the_previous_thread(project):
+    session_one(project)
+    cli = os.path.join(project, ".agent-spec", "bin", "agent-spec-thread.py")
+    res = subprocess.run([sys.executable, cli, "note", "--id", "editor-x", "--intent", "continue the last task"],
+                         cwd=project, capture_output=True, text=True, timeout=20)
+    assert res.returncode == 0, res.stderr
+    t = thread(project, "editor-x")
+    assert t["parent"] == "chat-one-1111" and t["root_intent"] == QUERY
+    assert t["intent"] == "continue the last task" and t["intent_source"] == "note"
+    assert t["consolidated"]["next"] == ["rerun `pytest -q tests/test_login.py`, then the full suite."]
+
+
+def test_unrelated_new_chat_does_not_inherit(project):
+    session_one(project)
+    hook(project, "chat-other", "beforeSubmitPrompt", prompt="Rename the CLI flag --foo to --bar")
+    assert thread(project, "chat-other")["parent"] is None
+    assert thread(project, "chat-one-1111")["status"] == "open"
+
+
+def test_snapshot_handoff_folds_into_the_same_thread(project):
+    session_one(project)
+    with open(os.path.join(project, ".agent-spec", "HANDOFF.md"), "w") as fh:
+        fh.write("## 2026-12-16 — login refresh fix\n\n### Done\n- re-attached session in refresh()\n\n"
+                 "### Open\n- expired-token path has no test\n\n### Next\n- write test_expired_token, then run the suite\n\n"
+                 "### Load next session\n`src/auth.py`, `tests/test_login.py`\n")
+    res = subprocess.run([sys.executable, ".agent-spec/bin/agent-spec-memory.py", "handoff", "--promote", "none"],
+                         cwd=project, capture_output=True, text=True, timeout=30,
+                         env=dict(os.environ, AGENT_SPEC_CONVERSATION_ID="chat-one-1111"))
+    assert res.returncode == 0, res.stderr
+    assert "thread: .agent-spec/sessions/chat-one-1111/thread.md updated" in res.stdout
+    t = thread(project, "chat-one-1111")
+    assert t["intent"] == QUERY, "the handoff never replaces the verbatim intent"
+    assert t["consolidated"]["next"] == ["write test_expired_token, then run the suite"]
+    assert t["consolidated"]["open"] == ["expired-token path has no test"]
+    assert t["load"] == "`src/auth.py`, `tests/test_login.py`"
+    out = digest(project)
+    assert out.count("last session:") == 1  # one source: the thread, not the snapshot section too
+    assert "  next: write test_expired_token, then run the suite" in out
+    assert "  load: `src/auth.py`, `tests/test_login.py`" in out
+
+
+def test_note_cli_and_close(project):
+    hook(project, "chat-note", "beforeSubmitPrompt", prompt="ship the thing")
+    run = lambda *a: subprocess.run([sys.executable, ".agent-spec/bin/agent-spec-thread.py", *a], cwd=project,
+                                    capture_output=True, text=True, timeout=20)
+    res = run("note", "--next", "tag v1.2", "--decided", "skip the beta", "--tried", "npm run build",
+              "--result", "fail: missing env FOO")
+    assert res.returncode == 0, res.stderr
+    c = thread(project, "chat-note")["consolidated"]  # resolved as the chat updated moments ago
+    assert c["next"] == ["tag v1.2"] and c["decided"] == ["skip the beta"]
+    assert c["errors"][-1]["error"] == "fail: missing env FOO"
+    assert "ship the thing" in run("show").stdout
+    assert run("close", "--id", "chat-note").returncode == 0
+    assert thread_mod.digest_block(project) == []  # nothing open to resume
+
+
+def test_top_next_and_open_items_are_never_dropped_for_a_long_intent(project):
+    """Found live: a 1,150-char intent plus a long first open item hid that item while a short,
+    minor third one still showed. The intent's shown part shrinks first; within a group, a
+    hidden item hides the ones after it."""
+    t = thread_mod.new_thread("manual-20261217-033300")
+    t["intent"], t["intent_source"] = ("Make the handoff reliable. " * 45).strip(), "snapshot"
+    t["consolidated"]["next"] = ["N" * 250]
+    t["consolidated"]["open"] = ["Nothing is committed. " + "o" * 240, "second " + "s" * 240, "minor"]
+    t["consolidated"]["decided"] = ["d" * 250] * 3
+    t["snapshot"] = {"ts": "2026-12-17T03:33:00Z", "heading": "2026-12-17 — Session thread record"}
+    thread_mod.save(project, t)
+    block = thread_mod.digest_block(project)
+    assert block[0] == ("last session: %s (chat manual-20261217-033300) — from the snapshot of 2026-12-17: "
+                        "Session thread record" % t["updated"][:16].replace("T", " ")), block[0]
+    assert block[1] == "  intent (verbatim, from the snapshot):"
+    assert any(ln.startswith("  next: NNN") for ln in block)
+    assert any(ln.startswith("  open: Nothing is committed.") for ln in block)
+    assert "  open: minor" not in block or any(ln.startswith("  open: second") for ln in block)
+    assert any(ln.startswith("    [+") for ln in block), "the intent points to its full text"
+    assert sum(len(ln.encode()) + 1 for ln in block) <= thread_mod.DIGEST_CAP
+
+
+def test_snapshot_only_thread_via_handoff_says_where_it_came_from(project):
+    with open(os.path.join(project, ".agent-spec", "HANDOFF.md"), "w") as fh:
+        fh.write("## 2026-12-17 — editor without hooks\n\n### Intent\n> Fix the flaky test.\n> Don't touch CI.\n\n"
+                 "### Next\n- pin the clock in test_reinforce\n")
+    res = subprocess.run([sys.executable, ".agent-spec/bin/agent-spec-memory.py", "handoff", "--promote", "none"],
+                         cwd=project, capture_output=True, text=True, timeout=30)
+    assert res.returncode == 0, res.stderr
+    out = digest(project).splitlines()
+    assert re.match(r"last session: .* \(chat manual-\d{8}-\d{6}\) — from the snapshot of \d{4}-\d{2}-\d{2}: "
+                    r"editor without hooks$", out[1]), out[1]
+    assert out[2:5] == ["  intent (verbatim, from the snapshot):", "    > Fix the flaky test.", "    > Don't touch CI."]
+    assert "  next: pin the clock in test_reinforce" in out

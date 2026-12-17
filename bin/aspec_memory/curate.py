@@ -4,6 +4,7 @@ Thin deterministic plumbing only; synthesis belongs to /agent-spec-curate-learni
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -449,6 +450,37 @@ def cmd_health(args):
     for r in data["rule_ready"]:
         print("    - %s [%s] (%d sessions, %d/%d B): %s"
               % (r["id"], r["subject"], r["sessions"], r["rule_bytes"], r["digest_bytes"], r["preview"]))
+    return 0
+
+
+ONBOARDED = os.path.join(SPEC, ".onboarded.json")
+
+
+def _git(*args):
+    try:
+        res = subprocess.run(["git", "-C", ROOT] + list(args), capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return res.stdout.strip() if res.returncode == 0 else ""
+
+
+def onboard_done():
+    """Record the branch and commit the onboarding docs describe, then clear the installer's
+    flag. The digest compares this stamp with HEAD to say when the docs lag the code."""
+    stamp = {"branch": _git("symbolic-ref", "--short", "-q", "HEAD") or "(detached)",
+             "head_sha": _git("rev-parse", "HEAD"), "at": datetime.now().isoformat(timespec="seconds")}
+    os.makedirs(SPEC, exist_ok=True)
+    with open(ONBOARDED, "w", encoding="utf-8") as fh:
+        json.dump(stamp, fh)
+    flag = os.path.join(SPEC, ".onboarding-needed")
+    if os.path.exists(flag):
+        os.remove(flag)
+    return stamp
+
+
+def cmd_onboard_done(args):
+    stamp = onboard_done()
+    print("onboarded at %s @ %s" % (stamp["branch"], (stamp["head_sha"] or "no git")[:7]))
     return 0
 
 

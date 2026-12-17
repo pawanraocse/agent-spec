@@ -1,0 +1,934 @@
+#!/usr/bin/env python3
+"""Per-session thread record: the user's intent verbatim, consolidated at every turn.
+
+A new chat used to lose the previous one's thread: the snapshot was written only when a skill
+ran (or a follow-up fired on a long chat), the original question survived only as a
+model-written heading, and nothing kept per-turn state. This module is the one record a new
+chat resumes from.
+
+    .agent-spec/sessions/<conversation>/thread.json   the source of truth
+    .agent-spec/sessions/<conversation>/thread.md     a rendered view for humans and `show`
+
+Writers:
+  * hooks/cursor-event.py calls apply_event() on beforeSubmitPrompt (the prompt, verbatim),
+    postToolUse / postToolUseFailure / afterFileEdit (what was tried and how it went, error
+    strings verbatim), afterAgentResponse (the reply's Next / Decision / Blocker lines) and
+    stop (how the turn ended). So a chat that crashes or is abandoned still leaves its state.
+  * `agent-spec-thread.py note` and `agent-spec-memory.py handoff` (the snapshot and compact
+    skills) add what only the agent knows: decisions, open items, the next step.
+
+Reader: agent-spec-digest.py renders digest_block() first in the sessionStart digest, within
+its own byte budget, so the global cut never reaches it.
+
+Bounded by design: the intent and each prompt are capped, only the last MAX_TURNS turns keep
+their detail (older ones are already folded into the consolidated lists), every list has a
+cap, and only KEEP_THREADS thread folders are kept.
+
+Stdlib only. Every public entry point is fail-open for its callers: hooks wrap it, and a bad
+record is treated as absent, never as an error.
+
+    CLI: agent-spec-thread.py show [--id ID] [--json]
+         agent-spec-thread.py list
+         agent-spec-thread.py note [--id ID] [--tried T --result R] [--decided D] [--next N]
+                                   [--open O] [--load L] [--status S] [--intent I] [--file F]
+         agent-spec-thread.py close [--id ID] [--status done|abandoned]
+         agent-spec-thread.py digest
+"""
+from __future__ import annotations
+
+import argparse
+import calendar
+import json
+import os
+import re
+import sys
+import time
+
+VERSION = 1
+SESSIONS = os.path.join(".agent-spec", "sessions")
+KEEP_THREADS = 40
+MAX_TURNS = 6
+INTENT_MAX = 8000          # chars of the first prompt kept, verbatim
+PROMPT_MAX = 2000          # chars of each later prompt kept, verbatim
+ERROR_MAX = 400            # chars of one error string, verbatim
+WHAT_MAX = 200             # chars of one "tried" description
+ITEM_MAX = 300             # chars of one decided / next / open item
+CAPS = {"tried": 12, "errors": 5, "files": 15, "decided": 8, "next": 4, "open": 6, "done": 8, "asks": 3}
+TURN_TRIED_MAX = 10
+RECENT_S = 900             # a CLI call with no --id picks the thread updated this recently
+OTHER_DAYS = 14            # other open threads listed in the digest, by age
+
+# Same pattern as hooks/cursor-event.py (core hooks never import the platform extra); a test
+# keeps the two in step. key=value secrets, private keys, AWS key ids, bearer tokens, URL
+# credentials, sk- style keys.
+_SECRET = re.compile(
+    r"(?i)((?:password|passwd|pwd|secret|token|api[_-]?key|apikey|authorization|credentials?)\S*?\s*[:=]\s*)"
+    r"(?:Bearer\s+|Basic\s+)?[\"']?[^\s\"',;]+[\"']?"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"
+    r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
+    r"|(?i:\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}"
+    r"|(?<=://)[^/\s:@]+:[^@\s/]+(?=@)"
+    r"|\b(?:sk|pk|rk|ghp|gho|xox[abp])[-_][A-Za-z0-9_-]{16,}")
+
+
+def redact(text) -> str:
+    return _SECRET.sub(lambda m: (m.group(1) or "") + "[REDACTED]", str(text))
+
+
+# Tools whose call is an attempt worth recording; reads and searches are not.
+SHELL_TOOLS = frozenset({"Shell", "run_terminal_cmd", "Bash"})
+EDIT_TOOLS = frozenset({"Write", "Edit", "StrReplace", "MultiEdit", "search_replace", "edit_file", "write"})
+DELETE_TOOLS = frozenset({"Delete", "delete_file"})
+TASK_TOOLS = frozenset({"Task"})
+
+# A first prompt that only asks to carry on: the thread inherits the previous one's intent.
+CONTINUE = re.compile(
+    r"^\W*(?:continue|resume|carry on|go on|keep going|proceed|pick (?:it |this |that )?up|next step|"
+    r"where were we|what were we doing|finish (?:it|that|this|the)|same task|back to (?:it|that|work))\b"
+    r"|\b(?:last|previous|prior|earlier) (?:session|chat|conversation|work|task)\b|\bwhere (?:we|i|you) left off\b",
+    re.I)
+# A longer first prompt links only when its opening names the earlier work outright ("check if
+# the last work is done, then ..."): it keeps its own intent and gains the parent's as the root.
+CONTINUE_LONG = re.compile(
+    r"\b(?:last|previous|prior|earlier|yesterday'?s?) (?:session|chat|conversation|work|task)\b"
+    r"|\bwhere (?:we|i|you) left off\b|\b(?:continue|resume) (?:the |from the |where )", re.I)
+
+# Labelled lines in a reply: `Next: ...`, `**Decision.** ...`, `- Blocker — ...`.
+LABEL = re.compile(
+    r"^\s*(?:[-*]\s+|\d+\.\s+)?(?:\*\*|__)?(next steps?|next|plan|decision|decided|blockers?|open|"
+    r"done|result|verify|verified|cause|fix)(?:\*\*|__)?\s*(?:[:.\u2014-]|\*\*)\s*(?:\*\*)?\s*(.+)$",
+    re.I | re.M)
+LABEL_KIND = {"next": "next", "next step": "next", "next steps": "next", "plan": "next",
+              "decision": "decided", "decided": "decided", "cause": "decided", "fix": "decided",
+              "blocker": "open", "blockers": "open", "open": "open",
+              "done": "result", "result": "result", "verify": "result", "verified": "result"}
+
+
+# ---------------------------------------------------------------- storage
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _safe_id(conv) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", str(conv or ""))[:120].strip("._")
+
+
+def sessions_dir(root: str) -> str:
+    return os.path.join(root, SESSIONS)
+
+
+def thread_path(root: str, conv: str) -> str:
+    return os.path.join(sessions_dir(root), _safe_id(conv), "thread.json")
+
+
+def load(root: str, conv: str) -> dict | None:
+    try:
+        with open(thread_path(root, conv), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get("conversation_id") else None
+
+
+def new_thread(conv: str, now: str | None = None) -> dict:
+    now = now or _now()
+    return {"version": VERSION, "conversation_id": str(conv)[:128], "started": now, "updated": now,
+            "status": "open", "intent": None, "intent_source": None, "parent": None,
+            "root_intent": None, "root_started": None, "turn_count": 0, "turns": [],
+            "consolidated": {k: [] for k in CAPS}, "status_note": None, "load": None,
+            "snapshot": None}
+
+
+def save(root: str, thread: dict, render_md: bool = True) -> None:
+    """Atomic write of thread.json (and thread.md): a reader never sees half a record."""
+    folder = os.path.join(sessions_dir(root), _safe_id(thread["conversation_id"]))
+    os.makedirs(folder, exist_ok=True)
+    out = [("thread.json", json.dumps(thread, indent=1, ensure_ascii=False) + "\n")]
+    if render_md:
+        out.append(("thread.md", render(thread)))
+    for name, text in out:
+        tmp = os.path.join(folder, "%s.%d.tmp" % (name, os.getpid()))
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, os.path.join(folder, name))
+
+
+class _Lock:
+    """Per-thread exclusive lock (fcntl where it exists). Parallel tool calls fire hooks at the
+    same time; without it two read-modify-writes lose one update. Gives up after ~1 s and
+    proceeds: the write is atomic, so the worst case is one lost event, never a torn file."""
+
+    def __init__(self, root, conv):
+        self.path = os.path.join(sessions_dir(root), _safe_id(conv), "thread.lock")
+        self.fh = None
+
+    def __enter__(self):
+        try:
+            import fcntl
+        except ImportError:
+            return self
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            self.fh = open(self.path, "a")
+            for _ in range(50):
+                try:
+                    fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return self
+                except OSError:
+                    time.sleep(0.02)
+        except OSError:
+            self.fh = None
+        return self
+
+    def __exit__(self, *exc):
+        if self.fh:
+            try:
+                self.fh.close()
+            except OSError:
+                pass
+        return False
+
+
+def all_threads(root: str) -> list:
+    """Every readable thread, newest `updated` first."""
+    base = sessions_dir(root)
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        t = load(root, name)
+        if t:
+            out.append(t)
+    out.sort(key=lambda t: str(t.get("updated") or ""), reverse=True)
+    return out
+
+
+def trivial(t: dict) -> bool:
+    """A one-turn chat that tried nothing, hit no error and recorded no note: a question that
+    was answered, with nothing to resume."""
+    c = t.get("consolidated") or {}
+    return (int(t.get("turn_count") or 0) <= 1 and not c.get("tried") and not c.get("errors")
+            and not c.get("decided") and not c.get("next") and not c.get("open")
+            and not c.get("done") and not t.get("status_note"))
+
+
+def prune(root: str, keep: int | None = None, protect: str | None = None) -> int:
+    """Keep the newest `keep` thread folders; an open, non-trivial thread outlives closed and
+    trivial ones. `protect` (the thread just created) is always kept: a new chat is trivial
+    until its first attempt, and threads stay open unless a skill closes them, so without it
+    a full store would delete each new chat's thread, and its verbatim intent, on creation.
+    Returns how many were removed."""
+    keep = KEEP_THREADS if keep is None else keep
+    threads = all_threads(root)
+    if len(threads) <= keep:
+        return 0
+    ranked = sorted(threads, key=lambda t: (t["conversation_id"] == protect,
+                                            t.get("status") == "open" and not trivial(t),
+                                            str(t.get("updated") or "")), reverse=True)
+    removed = 0
+    for t in ranked[keep:]:
+        folder = os.path.join(sessions_dir(root), _safe_id(t["conversation_id"]))
+        try:
+            for name in os.listdir(folder):
+                os.remove(os.path.join(folder, name))
+            os.rmdir(folder)
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+# ---------------------------------------------------------------- consolidation helpers
+
+def _clip(text, cap: int) -> str:
+    s = str(text or "")
+    return s if len(s) <= cap else s[:cap - 1].rstrip() + "…"
+
+
+def _push(lst: list, item, cap: int, key=None) -> None:
+    """Append `item`, dropping an earlier equal one (by `key`), keep the newest `cap`."""
+    k = key(item) if key else item
+    lst[:] = [x for x in lst if (key(x) if key else x) != k]
+    lst.append(item)
+    del lst[:-cap]
+
+
+def _as_dict(val):
+    if isinstance(val, str):
+        try:
+            val = json.loads(val)
+        except ValueError:
+            return None
+    return val if isinstance(val, dict) else None
+
+
+def _rel(root: str, path) -> str:
+    p = str(path or "")
+    if not p:
+        return ""
+    try:
+        full = os.path.realpath(p if os.path.isabs(p) else os.path.join(root, p))
+        base = os.path.realpath(root)
+        if full.startswith(base + os.sep):
+            return os.path.relpath(full, base).replace(os.sep, "/")
+    except (OSError, ValueError):
+        pass
+    return p
+
+
+EXIT_RE = re.compile(r"(?i)\bexit(?:ed)?(?: with)?(?: code| status)?[:= ]\s*(-?\d+)")
+ERRLINE_RE = re.compile(r"(?i)(error|exception|traceback|assert|not found|denied|fatal|cannot|no such)")
+FAILLINE_RE = re.compile(r"(?i)\bfail")
+
+
+def shell_outcome(tool_output) -> tuple:
+    """(result, error) for a shell call: "ok", "fail (exit N)" or "ran" when the output does not
+    say; the error is the output's last error-looking line, verbatim."""
+    obj = _as_dict(tool_output)
+    code = None
+    text = ""
+    if obj is not None:
+        for key in ("exitCode", "exit_code", "returncode", "code"):
+            if isinstance(obj.get(key), int) and not isinstance(obj.get(key), bool):
+                code = obj[key]
+                break
+        text = "\n".join(str(obj.get(k) or "") for k in ("stderr", "output", "stdout"))
+    else:
+        text = str(tool_output or "")
+        m = None
+        for m in EXIT_RE.finditer(text[-2000:]):
+            pass
+        if m:
+            code = int(m.group(1))
+    if code is None:
+        return "ran", ""
+    if code == 0:
+        return "ok", ""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    # The last error-looking line names the cause; the last line (often "1 failed in 0.4s") the
+    # outcome. Both verbatim, the cause first.
+    cause = next((ln for ln in reversed(lines) if ERRLINE_RE.search(ln)), "")
+    summary = next((ln for ln in reversed(lines) if FAILLINE_RE.search(ln)), lines[-1] if lines else "")
+    err = "\n".join(x for x in dict.fromkeys((cause, summary)) if x)
+    return "fail (exit %d)" % code, err
+
+
+def extract_labels(text: str) -> dict:
+    """{"next": [...], "decided": [...], "open": [...], "result": [...]} from labelled reply lines."""
+    out = {}
+    for m in LABEL.finditer(str(text or "")):
+        kind = LABEL_KIND.get(m.group(1).lower())
+        body = m.group(2).strip().strip("*_").strip()
+        if kind and m.group(1).lower() in ("cause", "fix"):
+            body = "%s: %s" % (m.group(1).lower(), body)
+        if kind and len(body) >= 3:
+            out.setdefault(kind, [])
+            if body not in out[kind]:
+                out[kind].append(_clip(body, ITEM_MAX))
+    return out
+
+
+def _first_line(text: str) -> str:
+    for line in str(text or "").splitlines():
+        s = line.strip().lstrip("#").strip()
+        if s:
+            return _clip(s, 300)
+    return ""
+
+
+def _turn(thread: dict) -> dict:
+    """The current turn, created when an event arrives before any prompt was seen."""
+    if not thread["turns"]:
+        thread["turn_count"] = int(thread.get("turn_count") or 0) + 1
+        thread["turns"].append({"n": thread["turn_count"], "ts": thread["updated"], "prompt": None,
+                                "tried": [], "errors": [], "reply": None, "stop": None, "result": None})
+    return thread["turns"][-1]
+
+
+def _turn_result(turn: dict) -> str:
+    if turn.get("errors") or any(str(t.get("result", "")).startswith("fail") for t in turn.get("tried") or []):
+        return "fail"
+    if turn.get("tried"):
+        return "ok" if all(t.get("result") == "ok" for t in turn["tried"]) else "ran"
+    return "answered"
+
+
+def _record_try(thread: dict, what: str, result: str, error: str = "") -> None:
+    turn = _turn(thread)
+    c = thread["consolidated"]
+    entry = {"what": _clip(what, WHAT_MAX), "result": result, "turn": turn["n"]}
+    _push(turn["tried"], entry, TURN_TRIED_MAX, key=lambda x: x["what"])
+    _push(c["tried"], dict(entry), CAPS["tried"], key=lambda x: x["what"])
+    if error:
+        err = {"what": entry["what"], "error": _clip(error, ERROR_MAX), "turn": turn["n"]}
+        _push(turn["errors"], err, 5, key=lambda x: x["error"])
+        _push(c["errors"], dict(err), CAPS["errors"], key=lambda x: x["error"])
+
+
+def _compact_turns(thread: dict) -> None:
+    """Only the last MAX_TURNS turns keep their detail; their attempts and errors are already in
+    the consolidated lists, so older turns are dropped whole."""
+    if len(thread["turns"]) > MAX_TURNS:
+        del thread["turns"][:-MAX_TURNS]
+
+
+# ---------------------------------------------------------------- hook entry
+
+def _set_intent(root: str, thread: dict, prompt: str, source: str) -> None:
+    thread["intent"] = _clip(prompt, INTENT_MAX)
+    thread["intent_chars"] = len(prompt)
+    thread["intent_source"] = source
+    if source in ("prompt", "note", "snapshot") and (CONTINUE.search(prompt) if len(prompt) <= 300
+                               else CONTINUE_LONG.search(prompt[:300])):
+        parent = primary(root, exclude=thread["conversation_id"])
+        if parent:
+            thread["parent"] = parent["conversation_id"]
+            thread["root_intent"] = parent.get("root_intent") or parent.get("intent")
+            thread["root_started"] = parent.get("root_started") or parent.get("started")
+            # Carry the plan over: the new chat starts where the old one stopped. Attempts and
+            # errors come too, so a chain of chats never loses what was tried; their `turn`
+            # names the earlier chat (`<chat>#<turn>`) so they read as history, not as this
+            # chat's work. An ask the parent never answered (it crashed mid-turn) becomes the
+            # first open item, verbatim.
+            pc = parent.get("consolidated") or {}
+            for key in ("next", "open", "decided", "files", "done"):
+                thread["consolidated"][key] = list(pc.get(key) or [])
+            plabel = _label(parent)
+            for key in ("tried", "errors"):
+                thread["consolidated"][key] = [
+                    dict(x, turn=x["turn"] if "#" in str(x.get("turn")) else "%s#%s" % (plabel, x.get("turn")))
+                    for x in pc.get(key) or [] if isinstance(x, dict)]
+            last = (parent.get("turns") or [None])[-1]
+            if last and last.get("prompt") and not last.get("reply") and not last.get("stop") \
+                    and last.get("prompt") != parent.get("intent"):
+                item = _clip("unanswered ask from the previous chat: " + last["prompt"], ITEM_MAX)
+                thread["consolidated"]["open"] = ([item] + thread["consolidated"]["open"])[:CAPS["open"]]
+            thread["load"] = parent.get("load")
+            parent["status"] = "continued"
+            parent["continued_by"] = thread["conversation_id"]
+            save(root, parent)
+
+
+def apply_event(root: str, row: dict, data: dict, redact_fn=None) -> dict | None:
+    """Fold one hook event into its conversation's thread. Returns the thread, or None when the
+    event is not one a thread records (a subagent's own calls, an unknown conversation)."""
+    if not isinstance(row, dict) or not isinstance(data, dict):
+        return None
+    conv = row.get("conversation_id")
+    event = row.get("event")
+    if not conv or conv == "unknown" or not _safe_id(conv) or row.get("parent_tool_call_id"):
+        return None
+    if event not in ("beforeSubmitPrompt", "postToolUse", "postToolUseFailure", "afterFileEdit",
+                     "afterAgentResponse", "stop"):
+        return None
+    tool = str(data.get("tool_name") or "")
+    if event == "postToolUse" and tool not in SHELL_TOOLS | EDIT_TOOLS | DELETE_TOOLS | TASK_TOOLS:
+        return None  # reads, searches, MCP lookups: not attempts (their failures still are)
+    rd = redact_fn or redact
+    with _Lock(root, conv):
+        thread = load(root, conv)
+        created = thread is None
+        if created:
+            thread = new_thread(conv)
+        thread["updated"] = _now()
+        if thread.get("status") in ("done", "abandoned", "continued") and event == "beforeSubmitPrompt":
+            thread["status"] = "open"  # the chat came back to life
+        render_md = event in ("beforeSubmitPrompt", "afterAgentResponse", "stop", "postToolUseFailure")
+
+        if event == "beforeSubmitPrompt":
+            prompt = rd(str(data.get("prompt") or ""))
+            thread["turn_count"] = int(thread.get("turn_count") or 0) + 1
+            thread["turns"].append({"n": thread["turn_count"], "ts": thread["updated"],
+                                    "prompt": _clip(prompt, PROMPT_MAX), "tried": [], "errors": [],
+                                    "reply": None, "stop": None, "result": None})
+            _compact_turns(thread)
+            if thread.get("intent") is None and prompt.strip():
+                _set_intent(root, thread, prompt, "prompt")
+            elif prompt.strip():
+                _push(thread["consolidated"]["asks"], {"turn": thread["turn_count"], "prompt": _clip(prompt, 1000)},
+                      CAPS["asks"], key=lambda x: x["turn"])
+        elif event in ("postToolUse", "postToolUseFailure"):
+            obj = _as_dict(data.get("tool_input")) or {}
+            failed = event == "postToolUseFailure"
+            error = rd(str(data.get("error_message") or "")) if failed else ""
+            if tool in SHELL_TOOLS:
+                what = "$ " + rd(str(obj.get("command") or "")).strip()
+                result, err = ("fail", error) if failed else shell_outcome(data.get("tool_output"))
+                _record_try(thread, what, result, error or rd(err))
+            elif tool in EDIT_TOOLS | DELETE_TOOLS:
+                path = _rel(root, obj.get("file_path") or obj.get("path") or obj.get("target_file"))
+                verb = "delete" if tool in DELETE_TOOLS else "edit"
+                _record_try(thread, "%s %s" % (verb, path or "?"), "fail" if failed else "ok", error)
+                if path and not failed:
+                    _push(thread["consolidated"]["files"], path, CAPS["files"])
+            elif tool in TASK_TOOLS:
+                what = "subagent %s: %s" % (obj.get("subagent_type") or "?", rd(str(obj.get("description") or "")))
+                _record_try(thread, what, "fail" if failed else "ok", error)
+            else:  # a failed read, search or MCP call: the error matters, the call itself less so
+                target = next((str(obj[k]) for k in ("file_path", "path", "command", "pattern", "query", "url",
+                                                     "description") if obj.get(k)), "")
+                _record_try(thread, ("%s %s" % (tool or "tool", rd(target)[:120])).strip(), "fail", error)
+        elif event == "afterFileEdit":
+            path = _rel(root, data.get("file_path"))
+            if path:
+                turn = _turn(thread)
+                if not any(t["what"] == "edit " + path for t in turn["tried"]):
+                    _record_try(thread, "edit " + path, "ok")
+                _push(thread["consolidated"]["files"], path, CAPS["files"])
+        elif event == "afterAgentResponse":
+            text = rd(str(data.get("text") or ""))
+            turn = _turn(thread)
+            turn["reply"] = _first_line(text)
+            labels = extract_labels(text)
+            c = thread["consolidated"]
+            if labels.get("next"):
+                c["next"] = labels["next"][:CAPS["next"]]  # the latest plan replaces the old one
+            for item in labels.get("decided", []):
+                _push(c["decided"], item, CAPS["decided"])
+            if labels.get("open"):
+                c["open"] = labels["open"][:CAPS["open"]]
+            if labels.get("result"):
+                turn["said"] = labels["result"][:2]
+            turn["result"] = _turn_result(turn)
+        elif event == "stop":
+            turn = _turn(thread)
+            turn["stop"] = str(data.get("status") or "completed")[:32]
+            turn["result"] = _turn_result(turn)
+
+        save(root, thread, render_md=render_md or created)
+    if created:
+        prune(root, protect=thread["conversation_id"])
+    return thread
+
+
+# ---------------------------------------------------------------- agent notes
+
+SECTION_KIND = {"intent": "intent", "original intent": "intent", "done": "done", "corrections": "decided",
+                "decisions": "decided", "decided": "decided", "open": "open", "open items": "open",
+                "still open": "open", "next": "next", "next step": "next", "next steps": "next",
+                "plan": "next", "load next session": "load", "files to load": "load", "load": "load",
+                "tried": "tried", "status": "status"}
+
+
+def parse_section(text: str) -> dict:
+    """A snapshot / HANDOFF.md section -> {kind: [items]} by its `### Heading` blocks. Bullets
+    that wrap onto indented lines are joined; a block with no bullets is one paragraph item."""
+    out = {}
+    heading = re.match(r"^##\s+(.+)$", text.strip(), re.M)
+    if heading:
+        out["heading"] = [heading.group(1).strip()]
+    for m in re.finditer(r"^###\s+(.+?)\s*$([\s\S]*?)(?=^###?\s|\Z)", text, re.M):
+        kind = SECTION_KIND.get(m.group(1).strip().rstrip(":").lower())
+        if not kind:
+            continue
+        items, para = [], []
+        for line in m.group(2).splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            b = re.match(r"^(?:[-*]|\d+\.)\s+(.*)$", s)
+            if b:
+                items.append(b.group(1).strip())
+            elif items and line.startswith((" ", "\t")):
+                items[-1] += " " + s
+            else:
+                para.append(s)
+        if kind == "intent":
+            # Verbatim: the quoted block as written, minus a leading `> `.
+            raw = [re.sub(r"^\s*> ?", "", ln) for ln in m.group(2).strip("\n").splitlines()]
+            items = ["\n".join(raw).strip()] if any(r.strip() for r in raw) else []
+        elif not items and para:
+            items = [" ".join(para)]
+        if items:
+            out.setdefault(kind, []).extend(items)
+    return out
+
+
+def apply_note(thread: dict, *, tried=None, result=None, decided=(), next_=(), open_=(), done=(),
+               load=None, status=None, intent=None) -> dict:
+    c = thread.setdefault("consolidated", {k: [] for k in CAPS})
+    for k in CAPS:
+        c.setdefault(k, [])
+    thread["updated"] = _now()
+    if intent and not thread.get("intent"):
+        thread["intent"] = _clip(intent, INTENT_MAX)
+        thread["intent_chars"] = len(intent)
+        thread["intent_source"] = "note"
+    if tried:
+        res = (result or "noted").strip()
+        _record_try(thread, tried, "fail" if res.lower().startswith(("fail", "error")) else res,
+                    res if res.lower().startswith(("fail", "error")) else "")
+    for item in decided or ():
+        _push(c["decided"], _clip(item, ITEM_MAX), CAPS["decided"])
+    for item in done or ():
+        _push(c["done"], _clip(item, ITEM_MAX), CAPS["done"])
+    if next_:
+        c["next"] = [_clip(i, ITEM_MAX) for i in next_][:CAPS["next"]]
+    if open_:
+        c["open"] = [_clip(i, ITEM_MAX) for i in open_][:CAPS["open"]]
+    if load:
+        thread["load"] = _clip(load, ITEM_MAX)
+    if status:
+        thread["status_note"] = _clip(status, ITEM_MAX)
+    return thread
+
+
+def fold_section(root: str, section: str, conv: str | None = None) -> dict | None:
+    """Fold a snapshot section (the /agent-spec-snapshot format) into the thread it describes, so
+    the snapshot skill and the hooks write one record. A section with no known chat gets a
+    `manual-` thread: the digest still finds it."""
+    parts = parse_section(section)
+    if not any(k in parts for k in ("done", "decided", "open", "next", "load", "intent", "status", "tried")):
+        return None
+    conv = conv or resolve(root)
+    created = False
+    if not conv:
+        conv, created = "manual-" + time.strftime("%Y%m%d-%H%M%S", time.gmtime()), True
+    with _Lock(root, conv):
+        thread = load(root, conv) or new_thread(conv)
+        heading = (parts.get("heading") or [""])[0]
+        if not thread.get("intent") and parts.get("intent"):
+            _set_intent(root, thread, redact(parts["intent"][0]), "snapshot")  # links a parent, as a prompt would
+        if not thread.get("intent") and not parts.get("intent") and heading:
+            thread["intent"] = heading
+            thread["intent_source"] = "snapshot heading (not verbatim)"
+        # Redacted like `note`: a handoff section is agent-written, but it may quote a command or
+        # an error that carried a secret.
+        red = {k: [redact(x) for x in v] for k, v in parts.items() if k != "heading"}
+        apply_note(thread, decided=red.get("decided", ()), next_=red.get("next", ()),
+                   open_=red.get("open", ()), done=red.get("done", ()),
+                   load=" ".join(red.get("load", [])) or None,
+                   status=" ".join(red.get("status", [])) or None,
+                   intent=(red.get("intent") or [None])[0])
+        for item in red.get("tried", ()):
+            what, _, res = item.partition(" → ")
+            _record_try(thread, what, (res or "noted").strip())
+        thread["snapshot"] = {"ts": thread["updated"], "heading": _clip(heading, 200)}
+        save(root, thread)
+    if created:
+        prune(root, protect=thread["conversation_id"])
+    return thread
+
+
+def resolve(root: str, explicit: str | None = None) -> str | None:
+    """The chat a CLI call belongs to: --id, $AGENT_SPEC_CONVERSATION_ID, else the thread whose
+    last update is under RECENT_S old (the hook updated it at this turn's prompt)."""
+    for cand in (explicit, os.environ.get("AGENT_SPEC_CONVERSATION_ID")):
+        if cand and _safe_id(cand):
+            return str(cand)[:128]
+    threads = all_threads(root)
+    if not threads:
+        return None
+    t = threads[0]
+    try:
+        age = time.time() - calendar.timegm(time.strptime(t["updated"], "%Y-%m-%dT%H:%M:%SZ"))
+    except (ValueError, KeyError, TypeError):
+        return None
+    return t["conversation_id"] if 0 <= age <= RECENT_S else None
+
+
+# ---------------------------------------------------------------- rendering
+
+def primary(root: str, exclude: str | None = None) -> dict | None:
+    """The thread a new chat resumes: newest open non-trivial one, else the newest open one."""
+    open_ = [t for t in all_threads(root) if t.get("status") == "open" and t["conversation_id"] != exclude]
+    return next((t for t in open_ if not trivial(t)), open_[0] if open_ else None)
+
+
+def state_line(t: dict) -> str:
+    turns = t.get("turns") or []
+    last = turns[-1] if turns else None
+    parts = []
+    if t.get("status_note"):
+        parts.append(t["status_note"])
+    if last and last.get("prompt") is not None and not last.get("reply") and not last.get("stop"):
+        parts.append("turn %d got no reply: the chat crashed or was closed mid-turn" % last["n"])
+    elif last:
+        res = last.get("result") or _turn_result(last)
+        parts.append("turn %d %s%s" % (last["n"], res,
+                                       "" if last.get("stop") in (None, "completed") else ", stop=" + str(last["stop"])))
+    if not parts and t.get("snapshot"):
+        # A thread written only by a snapshot (hooks off, e.g. another editor): say where it came from.
+        snap = t["snapshot"]
+        heading = re.sub(r"^\d{4}-\d{2}-\d{2}\S*\s*(?:\([^)]*\)\s*)?[—-]?\s*", "", str(snap.get("heading") or ""))
+        parts.append("from the snapshot of %s%s" % (str(snap.get("ts") or "")[:10], ": " + heading if heading else ""))
+    return "; ".join(parts) or "no turns recorded"
+
+
+def _quote(text: str, prefix: str) -> list:
+    return [prefix + ln if ln.strip() else prefix.rstrip() for ln in str(text).splitlines()] or [prefix.rstrip()]
+
+
+def render(t: dict) -> str:
+    """thread.md: the full record, newest state first."""
+    c = t.get("consolidated") or {}
+    out = ["# Thread %s" % t["conversation_id"], "",
+           "<!-- generated from thread.json by agent-spec-thread.py; edit with `note`, not by hand -->", "",
+           "started %s | updated %s | status %s | turns %s" % (t.get("started"), t.get("updated"),
+                                                               t.get("status"), t.get("turn_count")), ""]
+    if t.get("root_intent") and t.get("root_intent") != t.get("intent"):
+        out += ["## Original intent (from %s, chat %s)" % (t.get("root_started"), t.get("parent")), ""]
+        out += _quote(t["root_intent"], "> ") + [""]
+    out += ["## " + intent_label(t).capitalize(), ""]
+    out += _quote(t.get("intent") or "(not captured)", "> ") + [""]
+    if t.get("intent_chars") and t["intent_chars"] > len(t.get("intent") or ""):
+        out += ["(first %d of %d chars kept)" % (len(t["intent"]), t["intent_chars"]), ""]
+    out += ["## State", "", state_line(t), ""]
+    for title, key in (("Next", "next"), ("Open", "open"), ("Decided", "decided"), ("Done", "done")):
+        if c.get(key):
+            out += ["## " + title, ""] + ["- " + i for i in c[key]] + [""]
+    if t.get("load"):
+        out += ["## Load next session", "", t["load"], ""]
+    if c.get("errors"):
+        out += ["## Errors (verbatim)", ""]
+        for e in c["errors"]:
+            out += ["- turn %s, `%s`:" % (e.get("turn"), e.get("what"))] + _quote(e.get("error", ""), "  > ")
+        out.append("")
+    if c.get("tried"):
+        out += ["## Tried", ""] + ["- turn %s: `%s` → %s" % (x.get("turn"), x.get("what"), x.get("result"))
+                                   for x in c["tried"]] + [""]
+    if c.get("files"):
+        out += ["## Files changed", "", ", ".join("`%s`" % f for f in c["files"]), ""]
+    if c.get("asks"):
+        out += ["## Later asks (verbatim)", ""]
+        for a in c["asks"]:
+            out += ["- turn %s:" % a.get("turn")] + _quote(a.get("prompt", ""), "  > ")
+        out.append("")
+    if t.get("turns"):
+        out += ["## Last turns", ""]
+        for turn in t["turns"]:
+            out.append("- turn %s (%s): %s, %d tried, %d errors%s" % (
+                turn.get("n"), turn.get("ts"), turn.get("result") or "in progress", len(turn.get("tried") or []),
+                len(turn.get("errors") or []), "; reply: " + turn["reply"] if turn.get("reply") else ""))
+        out.append("")
+    return "\n".join(out)
+
+
+DIGEST_CAP = 1300     # bytes of the digest the thread may use; laid out first, so never cut
+INTENT_CAP = 700      # chars of the intent shown in the digest; the rest is one `show` away
+LINE_CAP = 260
+
+
+INTENT_MIN = 200      # the intent shrinks to this before the top next / open item is dropped
+
+
+def _bytes(lines: list) -> int:
+    return sum(len(ln.encode("utf-8")) + 1 for ln in lines)
+
+
+def _fit(lines: list, cap: int) -> tuple:
+    """(group, line) pairs in priority order -> whole lines within `cap` bytes. Once a line of a
+    group does not fit, the rest of that group is dropped too, so a short third open item never
+    shows while the first is hidden; another group's smaller line may still fit. Never cuts a
+    line in half."""
+    out, used, skipped, closed = [], 0, 0, set()
+    for group, line in lines:
+        n = len(line.encode("utf-8")) + 1
+        if group in closed or used + n > cap:
+            closed.add(group)
+            skipped += 1
+            continue
+        out.append(line)
+        used += n
+    return out, skipped
+
+
+def _intent_lines(text: str, label: str, limit: int = INTENT_CAP) -> list:
+    text = str(text or "")
+    shown = text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0]
+    lines = ["  %s:" % label] + _quote(shown, "    > ")
+    if len(shown) < len(text):
+        lines.append("    [+%d chars: agent-spec-thread.py show]" % (len(text) - len(shown)))
+    return lines
+
+
+INTENT_LABELS = {"prompt": "intent (verbatim)", "snapshot": "intent (verbatim, from the snapshot)",
+                 "note": "intent (recorded by the agent)"}
+
+
+def intent_label(t: dict) -> str:
+    src = t.get("intent_source")
+    return INTENT_LABELS.get(src) or "intent (%s)" % (src or "not captured")
+
+
+def _label(t: dict) -> str:
+    """The chat as the digest names it: 8 chars of a Cursor UUID; any other id (`manual-...`,
+    `claude-...`) whole, since its first 8 chars are shared."""
+    sid = _safe_id(t["conversation_id"])
+    return sid[:8] if re.match(r"^[0-9a-f]{8}-[0-9a-f]{4}-", sid) else sid[:40]
+
+
+def digest_block(root: str, cap: int = DIGEST_CAP) -> list:
+    """The resume block for the sessionStart digest: [] when there is no thread to resume.
+
+    Layout by priority: the head line, the intent (verbatim, up to INTENT_CAP chars), and the top
+    `next` and `open` items are always shown; when they do not fit, the intent's shown part
+    shrinks (down to INTENT_MIN, with a pointer to the rest) before either item is dropped.
+    Everything else fills what is left, group by group."""
+    t = primary(root)
+    if not t:
+        return []
+    c = t.get("consolidated") or {}
+    short = _safe_id(t["conversation_id"])
+    turns = int(t.get("turn_count") or 0)
+    head = "last session: %s (chat %s%s) — %s" % (
+        str(t.get("updated") or "")[:16].replace("T", " "), _label(t),
+        ", %d turn%s" % (turns, "" if turns == 1 else "s") if turns else "", _clip(state_line(t), 160))
+    tail = "  full record: .agent-spec/sessions/%s/thread.md" % short
+    reserve = len(tail.encode("utf-8")) + 30  # the tail and its "(+N lines not shown)"
+
+    def intent_block(limit):
+        if t.get("root_intent") and t.get("root_intent") != t.get("intent"):
+            return (_intent_lines(t["root_intent"], "original intent (verbatim, from %s)" % str(t.get("root_started"))[:10],
+                                  limit)
+                    # "continue" is short; a long linked prompt is a real ask and gets the same room.
+                    + _intent_lines(t.get("intent"), "this chat asked (verbatim)", limit))
+        return _intent_lines(t.get("intent") or "(not captured)", intent_label(t), limit)
+
+    nexts = ["  next: " + _clip(i, LINE_CAP) for i in c.get("next") or []]
+    opens = ["  open: " + _clip(i, LINE_CAP) for i in c.get("open") or []]
+    top = nexts[:1] + opens[:1]
+    limit = INTENT_CAP
+    must = [head] + intent_block(limit)
+    while _bytes(must + top) + reserve > cap and limit > INTENT_MIN:
+        limit = max(INTENT_MIN, limit - 100)
+        must = [head] + intent_block(limit)
+    top_fit, _ = _fit([("top%d" % i, ln) for i, ln in enumerate(top)], max(0, cap - reserve - _bytes(must)))
+
+    rest = [("next", ln) for ln in nexts[1:]] + [("open", ln) for ln in opens[1:]]
+    if c.get("asks"):
+        a = c["asks"][-1]
+        rest.append(("ask", "  latest ask (turn %s): %s" % (a.get("turn"), _clip(" ".join(str(a.get("prompt")).split()),
+                                                                                LINE_CAP))))
+    for e in (c.get("errors") or [])[-2:][::-1]:  # newest first
+        rest.append(("error", "  error (turn %s, `%s`): %s" % (
+            e.get("turn"), _clip(e.get("what"), 60),
+            _clip(" | ".join(ln.strip() for ln in str(e.get("error")).splitlines() if ln.strip()), LINE_CAP))))
+    tried = c.get("tried") or []
+    if tried:
+        rest.append(("tried", "  tried: " + _clip("; ".join("`%s` → %s" % (_clip(x["what"], 70), x["result"])
+                                                          for x in reversed(tried[-5:])), LINE_CAP + 120)))
+    for item in (c.get("decided") or [])[-3:][::-1]:  # newest first
+        rest.append(("decided", "  decided: " + _clip(item, LINE_CAP)))
+    if t.get("load"):
+        rest.append(("load", "  load: " + _clip(t["load"], LINE_CAP)))
+    elif c.get("files"):
+        rest.append(("load", "  files: " + _clip(", ".join("`%s`" % f for f in reversed(c["files"][-6:])), LINE_CAP)))
+    others = [o for o in all_threads(root) if o.get("status") == "open" and not trivial(o)
+              and o["conversation_id"] != t["conversation_id"]
+              and str(o.get("updated") or "") >= time.strftime("%Y-%m-%d", time.gmtime(time.time() - OTHER_DAYS * 86400))]
+    if others:
+        rest.append(("others", "  other open threads: " + " | ".join(
+            "%s %s \"%s\"" % (str(o.get("updated"))[:10], _label(o),
+                              _clip(" ".join(str(o.get("intent") or "?").split()), 60)) for o in others[:2])))
+    rest_fit, skipped = _fit(rest, max(0, cap - reserve - _bytes(must) - _bytes(top_fit)))
+    skipped += len(top) - len(top_fit)
+    if skipped:
+        tail += " (+%d lines not shown)" % skipped
+    return must + top_fit + rest_fit + [tail]
+
+
+# ---------------------------------------------------------------- CLI
+
+def _root() -> str:
+    return os.getcwd()
+
+
+def _pick(root: str, ident: str | None) -> dict | None:
+    if ident:
+        t = load(root, ident)
+        if t:
+            return t
+        return next((x for x in all_threads(root) if _safe_id(x["conversation_id"]).startswith(_safe_id(ident))), None)
+    return primary(root) or (all_threads(root) or [None])[0]
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="agent-spec-thread.py", description=__doc__.split("\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("show")
+    s.add_argument("--id")
+    s.add_argument("--json", action="store_true")
+    sub.add_parser("list")
+    sub.add_parser("digest")
+    n = sub.add_parser("note")
+    n.add_argument("--id")
+    n.add_argument("--tried")
+    n.add_argument("--result")
+    n.add_argument("--decided", action="append", default=[])
+    n.add_argument("--next", action="append", default=[])
+    n.add_argument("--open", action="append", default=[])
+    n.add_argument("--done", action="append", default=[])
+    n.add_argument("--load")
+    n.add_argument("--status")
+    n.add_argument("--intent")
+    n.add_argument("--file", help="a snapshot-format section (### Done / Open / Next / ...) to fold in")
+    c = sub.add_parser("close")
+    c.add_argument("--id")
+    c.add_argument("--status", default="done", choices=("done", "abandoned", "open"))
+    args = p.parse_args(argv)
+    root = _root()
+
+    if args.cmd == "show":
+        t = _pick(root, args.id)
+        if not t:
+            print("no thread recorded in %s" % SESSIONS, file=sys.stderr)
+            return 1
+        sys.stdout.write(json.dumps(t, indent=1, ensure_ascii=False) + "\n" if args.json else render(t))
+        return 0
+    if args.cmd == "list":
+        for t in all_threads(root):
+            print("%s  %-8s %-9s %2s turns  %s" % (str(t.get("updated"))[:16], _safe_id(t["conversation_id"])[:8],
+                                                  t.get("status"), t.get("turn_count") or 0,
+                                                  _clip(" ".join(str(t.get("intent") or "").split()), 70)))
+        return 0
+    if args.cmd == "digest":
+        print("\n".join(digest_block(root)))
+        return 0
+    if args.cmd == "note":
+        if args.file:
+            try:
+                with open(args.file, encoding="utf-8") as fh:
+                    section = fh.read()
+            except OSError as exc:
+                print("cannot read %s: %s" % (args.file, exc), file=sys.stderr)
+                return 2
+            t = fold_section(root, section, resolve(root, args.id))
+            if not t:
+                print("%s has no ### Done / Open / Next / Load section" % args.file, file=sys.stderr)
+                return 2
+        else:
+            conv = resolve(root, args.id) or "manual-" + time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+            with _Lock(root, conv):
+                t = load(root, conv) or new_thread(conv)
+                if args.intent and not t.get("intent"):
+                    # A chat without prompt hooks (hooks off, another editor): the agent records
+                    # the user's words, and the thread links to the one it continues, as a hook would.
+                    _set_intent(root, t, redact(args.intent), "note")
+                apply_note(t, tried=args.tried and redact(args.tried), result=args.result,
+                           decided=[redact(x) for x in args.decided], next_=[redact(x) for x in args.next],
+                           open_=[redact(x) for x in args.open], done=[redact(x) for x in args.done],
+                           load=args.load, status=args.status and redact(args.status),
+                           intent=args.intent and redact(args.intent))
+                save(root, t)
+        print("thread: %s updated" % os.path.join(SESSIONS, _safe_id(t["conversation_id"]), "thread.md"))
+        return 0
+    if args.cmd == "close":
+        conv = resolve(root, args.id)
+        t = load(root, conv) if conv else None
+        if not t:
+            print("no thread to close (pass --id)", file=sys.stderr)
+            return 1
+        t["status"] = args.status
+        t["updated"] = _now()
+        save(root, t)
+        print("thread %s: %s" % (_safe_id(t["conversation_id"])[:8], args.status))
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

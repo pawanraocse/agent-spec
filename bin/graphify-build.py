@@ -9,6 +9,7 @@ noise that hides the real structure.
 """
 import os
 import sys
+import hashlib
 import re
 import ast
 import json
@@ -979,12 +980,26 @@ def wire_edges(file_signals, service_by_file, service_roots, aliases=None):
 # re-parsed only when mtime or size moved; anything else is served from the cache.
 # The cache is keyed by the parser version, so changing a pattern above
 # invalidates every entry rather than silently serving stale extractions.
+#
+# A moved stamp is not proof of new content: a branch switch rewrites every file that
+# differs, and switching back rewrites them again with the content they had before. Each
+# entry carries a key over its path and content, and the versions a build replaced or
+# dropped are kept in a bounded `blobs` store, so a round trip between branches re-reads
+# those files but parses none of them.
 # ---------------------------------------------------------------------------
 PARSER_VERSION = "5.3.3"  # bump on ANY extractor change: the cache is keyed by it
 CACHE_PATH = os.path.join(OUTPUT_DIR, ".cache.json")
+BLOBS_MIN = 200  # the displaced-version store holds max(this, files in the tree) entries
+_BLOBS = {}      # content key -> entry without its stamp, loaded with the cache
+
+
+def content_key(rel, content):
+    return hashlib.sha1(rel.encode("utf-8") + b"\0" + content.encode("utf-8", "ignore")).hexdigest()
 
 
 def load_cache(rebuild):
+    global _BLOBS
+    _BLOBS = {}
     if rebuild:
         return {}
     try:
@@ -994,6 +1009,8 @@ def load_cache(rebuild):
         return {}
     if cache.get("parser") != PARSER_VERSION:
         return {}
+    blobs = cache.get("blobs")
+    _BLOBS = blobs if isinstance(blobs, dict) else {}
     return cache.get("files", {})
 
 
@@ -1012,10 +1029,24 @@ def _atomic_write_text(path, content):
         raise
 
 
-def save_cache(entries):
+def displaced_blobs(old, entries):
+    """Versions the last build had and this one does not, newest first, then older ones."""
+    live = {e.get("key") for e in entries.values()}
+    blobs = {}
+    for e in list(old.values()) + [dict(v, key=k) for k, v in _BLOBS.items()]:
+        key = e.get("key") if isinstance(e, dict) else None
+        if key and key not in live and key not in blobs:
+            blobs[key] = {k: v for k, v in e.items() if k not in ("stamp", "key")}
+    cap = max(BLOBS_MIN, len(entries))
+    return dict(list(blobs.items())[:cap])
+
+
+def save_cache(entries, old=None):
     try:
+        payload = {"parser": PARSER_VERSION, "files": entries,
+                   "blobs": displaced_blobs(old or {}, entries)}
         # dumps() takes the C encoder in one shot; dump() streams through Python (H-043).
-        _atomic_write_text(CACHE_PATH, json.dumps({"parser": PARSER_VERSION, "files": entries}, separators=(",", ":")))
+        _atomic_write_text(CACHE_PATH, json.dumps(payload, separators=(",", ":")))
     except OSError:
         pass
 
@@ -1178,7 +1209,13 @@ def parse_file(rel, cache):
     except OSError:
         content = ""
 
-    entry = {"stamp": stamp, "imports": extract_imports(rel, content),
+    key = content_key(rel, content)
+    if hit and hit.get("key") == key:
+        return dict(hit, stamp=stamp), False  # touched, not changed
+    if key in _BLOBS:
+        return dict(_BLOBS[key], stamp=stamp, key=key), False  # a version seen on another branch
+
+    entry = {"stamp": stamp, "key": key, "imports": extract_imports(rel, content),
              "signals": extract_signals(content, rel), "symbols": extract_symbols(rel, content),
              "invokes": extract_invocations(content) if rel.endswith(".py") else []}
     return entry, True
@@ -1740,7 +1777,7 @@ def main():
                 seen_targets.add(target)
                 invoke_edges.append({"source": rel, "target": target, "type": "invokes", "detail": token})
 
-    save_cache(fresh_cache)
+    save_cache(fresh_cache, cache)
 
     descriptor_routes = web_xml_routes(by_dotted)
     if descriptor_routes:
