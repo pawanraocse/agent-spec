@@ -28,8 +28,9 @@ re-confirming via grep/Read.
 No `.agent-spec/`: run `python3 "$(cat ~/.cursor/skills/.agent-spec-root)/bin/agent-spec-ensure.py"`.
 
 The digest's `last session:` block is the previous chat's thread (hooks update it every turn):
-resume from its `next:` without asking, and quote its intent verbatim, never paraphrased. End a
-reply that changes the plan with a `Next:` line; the hooks record it.
+resume from its `next:` without asking, and quote its intent verbatim, never paraphrased. Never
+ask the user to say "continue" or restate the goal: a short or referring first message continues
+that thread. End a reply that changes the plan with a `Next:` line; the hooks record it.
 
 Handoff to new chat: write only the new `## YYYY-MM-DD — title` bullets to
 `.agent-spec/HANDOFF.md`, then run `./.agent-spec/bin/agent-spec-memory.py handoff --promote all`

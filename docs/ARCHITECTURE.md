@@ -123,10 +123,11 @@ kept per-turn state, and the digest clipped the resume block to 600 B with items
 | Field | Written by | When |
 |---|---|---|
 | `intent` (first prompt, verbatim, redacted, ≤ 8,000 chars) | `cursor-event.py` → `apply_event` | `beforeSubmitPrompt`, once |
-| `root_intent`, `parent` | Same; `note --intent` or a handoff `### Intent` when there are no prompt hooks | A first prompt like `continue` or `where we left off` (or a longer one that opens by naming the last session, chat, work or task) links the newest open thread and inherits its intent, next step, open items, decisions, and its attempts and errors tagged `<chat>#<turn>`; the parent becomes `continued` |
+| `root_intent`, `parent`, `link_reason` | Same; `note --intent` or a handoff `### Intent` when there are no prompt hooks | The user never has to say "continue". A new chat links to an earlier open thread when (a) its first prompt says `continue`, `where we left off` or names the last session, chat, work or task (any age); (b) its first prompt is short (≤ 120 chars) and refers back (`fix gaps`, `do it`, `go ahead with those`), or names a file the earlier chat changed; or (c) it later edits a file the earlier chat changed. (b) and (c) consider only the newest open thread on the same branch updated in the last 12 hours (`candidate`). A linked chat inherits the root intent verbatim and the parent's decisions, files, attempts and errors (tagged `<chat>#<turn>`); the parent's next step and open items fill in only where the chat has none of its own. The parent becomes `continued` |
+| `branch` | Same, read from `.git/HEAD` (no subprocess) | Every `beforeSubmitPrompt` |
 | Later asks (verbatim), per-turn log (last 6 turns) | Same | Every `beforeSubmitPrompt` |
 | `tried` (shell command or edited file → `ok` / `fail (exit N)` / `ran`), `errors` (verbatim), `files` | Same | `postToolUse` (shell, edit, delete, Task only), `postToolUseFailure` (any tool), `afterFileEdit` |
-| `next`, `open`, `decided` | Same, from the reply's `Next:` / `Blocker:` / `Decision:` / `Cause:` lines | `afterAgentResponse` |
+| `next`, `open`, `decided` | Same, from the reply's `Next:` / `Blocker:` / `Decision:` / `Cause:` / `Rejected:` lines, outside code fences; `next` and `open` come only from their last cluster of lines, so a `Next:` mentioned earlier in the reply does not replace the plan | `afterAgentResponse` |
 | Turn result and stop status | Same | `afterAgentResponse`, `stop` |
 | Done, corrections, open, next, load, verbatim intent if missing | `agent-spec-memory.py handoff` (`fold_section`) and `agent-spec-thread.py note` | `/agent-spec-snapshot`, `/agent-spec-compact` |
 
@@ -136,7 +137,14 @@ their detail, and only 40 thread folders are kept (open threads with content out
 questions). Writes are atomic under a per-thread `flock`. The hook loads the module by path,
 isolates it in its own `try`, and `AGENT_SPEC_THREAD=0` turns it off.
 
-The digest calls `digest_block()` first: the newest open thread that is not a one-turn question,
+`note` and `handoff` run as shell commands and cannot see their chat's id. Before such a call the
+preToolUse hook writes the chat's id to `sessions/.caller.json`, and the CLI trusts it for 120 s.
+Without it, the CLI picks the only recently updated thread with a turn in progress (preferring
+the current branch), then the newest one. So two chats open at once never write into each other's
+threads.
+
+The digest calls `digest_block()` first: the newest open thread on the checked-out branch (else on
+any branch, with the head line naming both branches) that is not a one-turn question,
 with its intent verbatim (up to 700 chars, then a pointer to `agent-spec-thread.py show`), state,
 next, open, latest ask, last two errors, recent attempts, decisions and files, laid out by
 priority in whole lines within 1,300 B. It sits before the cut, so `[truncated]` never reaches it.

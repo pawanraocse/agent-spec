@@ -436,3 +436,151 @@ def test_snapshot_only_thread_via_handoff_says_where_it_came_from(project):
                     r"editor without hooks$", out[1]), out[1]
     assert out[2:5] == ["  intent (verbatim, from the snapshot):", "    > Fix the flaky test.", "    > Don't touch CI."]
     assert "  next: pin the clock in test_reinforce" in out
+
+
+# ---------------------------------------------------------------- automatic continuity
+
+PRE_HOOK = os.path.join(REPO, "hooks", "cursor-pre-tool-use.py")
+
+
+def checkout(root, branch):
+    """A fake git checkout: git_branch() reads only .git/HEAD."""
+    os.makedirs(os.path.join(root, ".git"), exist_ok=True)
+    with open(os.path.join(root, ".git", "HEAD"), "w", encoding="utf-8") as fh:
+        fh.write("ref: refs/heads/%s\n" % branch)
+
+
+def age_thread(root, conv, seconds):
+    path = os.path.join(root, ".agent-spec", "sessions", conv, "thread.json")
+    with open(path, encoding="utf-8") as fh:
+        t = json.load(fh)
+    import time as _t
+    t["updated"] = _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime(_t.time() - seconds))
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(t, fh)
+
+
+def test_git_branch_reads_head_worktree_and_detached(project):
+    assert thread_mod.git_branch(project) is None
+    checkout(project, "feature/x")
+    assert thread_mod.git_branch(project) == "feature/x"
+    with open(os.path.join(project, ".git", "HEAD"), "w") as fh:
+        fh.write("0123456789abcdef0123456789abcdef01234567\n")
+    assert thread_mod.git_branch(project) == "detached@01234567"
+    wt = tempfile.mkdtemp()
+    try:
+        with open(os.path.join(wt, ".git"), "w") as fh:
+            fh.write("gitdir: %s\n" % os.path.join(project, ".git"))
+        assert thread_mod.git_branch(wt) == "detached@01234567"
+    finally:
+        shutil.rmtree(wt, ignore_errors=True)
+
+
+def test_short_follow_up_prompt_links_without_the_word_continue(project):
+    session_one(project)
+    hook(project, "chat-two", "beforeSubmitPrompt", prompt="fix gaps")
+    t = thread(project, "chat-two")
+    assert t["parent"] == "chat-one-1111"
+    assert t["root_intent"] == QUERY
+    assert "refers back" in t["link_reason"]
+    assert t["consolidated"]["next"] == ["rerun `pytest -q tests/test_login.py`, then the full suite."]
+    assert thread(project, "chat-one-1111")["status"] == "continued"
+    out = digest(project)
+    assert "original intent (verbatim" in out and "Why does test_login fail" in out
+
+
+def test_first_prompt_naming_a_changed_file_links(project):
+    session_one(project)
+    hook(project, "chat-two", "beforeSubmitPrompt", prompt="Add type hints across auth.py and keep behaviour identical")
+    t = thread(project, "chat-two")
+    assert t["parent"] == "chat-one-1111" and "auth.py" in t["link_reason"]
+
+
+def test_editing_the_previous_chats_file_links_on_evidence(project):
+    session_one(project)
+    hook(project, "chat-two", "beforeSubmitPrompt", prompt="Handle the expired-token refresh path properly")
+    t = thread(project, "chat-two")
+    assert t["parent"] is None and t["candidate"] == "chat-one-1111"
+    hook(project, "chat-two", "afterAgentResponse", text="Plan.\nNext: add the expired-token branch")
+    hook(project, "chat-two", "afterFileEdit", file_path=os.path.join(project, "src", "auth.py"), edits=[])
+    t = thread(project, "chat-two")
+    assert t["parent"] == "chat-one-1111" and t["root_intent"] == QUERY
+    assert "src/auth.py" in t["link_reason"]
+    assert t["consolidated"]["next"] == ["add the expired-token branch"], "the chat's own plan wins"
+    assert any(e["turn"] == "chat-one-1111#1" for e in t["consolidated"]["errors"]), "history carries over, labelled"
+    assert "Continues chat chat-one-1111" in open(os.path.join(
+        project, ".agent-spec", "sessions", "chat-two", "thread.md")).read()
+
+
+def test_editing_an_unrelated_file_does_not_link(project):
+    session_one(project)
+    hook(project, "chat-two", "beforeSubmitPrompt", prompt="Write a README section on installation")
+    hook(project, "chat-two", "afterFileEdit", file_path=os.path.join(project, "README.md"), edits=[])
+    assert thread(project, "chat-two")["parent"] is None
+    assert thread(project, "chat-one-1111")["status"] == "open"
+
+
+def test_stale_thread_is_not_linked_on_evidence(project):
+    session_one(project)
+    age_thread(project, "chat-one-1111", thread_mod.LINK_S + 60)
+    hook(project, "chat-two", "beforeSubmitPrompt", prompt="fix it")
+    t = thread(project, "chat-two")
+    assert t["parent"] is None and t["candidate"] is None
+
+
+def test_resume_prefers_the_current_branch(project):
+    checkout(project, "feat-a")
+    session_one(project, "chat-a")
+    checkout(project, "feat-b")
+    hook(project, "chat-b", "beforeSubmitPrompt", prompt="Port the importer to the new schema")
+    shell(project, "chat-b", "python3 import.py", 1, "ValueError: bad column")
+    hook(project, "chat-b", "stop", status="completed")
+    assert thread(project, "chat-b")["branch"] == "feat-b"
+    checkout(project, "feat-a")
+    assert thread_mod.primary(project, branch="feat-a")["conversation_id"] == "chat-a"
+    out = digest(project)
+    assert "(chat chat-a" in out and "Why does test_login fail" in out
+    # A short follow-up on feat-a links to feat-a's thread, though feat-b's is newer.
+    hook(project, "chat-a2", "beforeSubmitPrompt", prompt="do it")
+    assert thread(project, "chat-a2")["parent"] == "chat-a"
+
+
+def test_new_branch_without_a_thread_resumes_and_says_so(project):
+    checkout(project, "main")
+    session_one(project)
+    checkout(project, "feature/new")
+    block = thread_mod.digest_block(project)
+    assert "on branch main; checked out now: feature/new" in block[0]
+
+
+def test_note_goes_to_the_chat_the_pre_tool_hook_named(project):
+    for conv in ("chat-p", "chat-q"):  # two chats, both mid-turn
+        hook(project, conv, "beforeSubmitPrompt", prompt="task for %s" % conv)
+    command = "./.agent-spec/bin/agent-spec-thread.py note --next 'ship it'"
+    payload = {"hook_event_name": "preToolUse", "conversation_id": "chat-p", "tool_name": "Shell",
+               "tool_input": {"command": command}, "workspace_roots": [project]}
+    res = subprocess.run([sys.executable, PRE_HOOK], input=json.dumps(payload), text=True,
+                         capture_output=True, cwd=project, timeout=20)
+    assert res.returncode == 0, res.stderr
+    note = subprocess.run([sys.executable, os.path.join(project, ".agent-spec", "bin", "agent-spec-thread.py"),
+                           "note", "--next", "ship it"], cwd=project, capture_output=True, text=True, timeout=20)
+    assert note.returncode == 0, note.stderr
+    assert thread(project, "chat-p")["consolidated"]["next"] == ["ship it"]
+    assert thread(project, "chat-q")["consolidated"]["next"] == []
+
+
+def test_note_without_marker_picks_the_only_chat_mid_turn(project):
+    hook(project, "chat-p", "beforeSubmitPrompt", prompt="task p")
+    hook(project, "chat-q", "beforeSubmitPrompt", prompt="task q")
+    hook(project, "chat-q", "stop", status="completed")  # chat-q finished; it is the newest
+    assert thread_mod.resolve(project) == "chat-p"
+
+
+def test_plan_comes_from_the_last_cluster_and_never_from_code_fences(project):
+    labels = thread_mod.extract_labels(
+        "Next: an old idea mentioned in passing\n\nSome explanation.\nMore.\nEven more.\nAnd more.\n"
+        "```\nNext: quoted from a log\n```\n"
+        "Rejected: vector search (adds a heavy dependency)\n"
+        "Next: write the migration\n- Next: run the suite\n")
+    assert labels["next"] == ["write the migration", "run the suite"]
+    assert labels["decided"] == ["rejected: vector search (adds a heavy dependency)"]

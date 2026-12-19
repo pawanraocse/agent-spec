@@ -594,6 +594,31 @@ def risk_gate(tool, args, session_id):
     return True
 
 
+THREAD_CLI = re.compile(r"agent-spec-thread\.py|agent-spec-memory\.py\s+handoff")
+
+
+def mark_thread_caller(tool, args, session_id):
+    """Before a shell call that writes a thread record (agent-spec-thread.py, or the handoff
+    that folds into one), name the calling chat in .agent-spec/sessions/.caller.json. The CLI
+    cannot see its chat id; without this, two chats open at once could write into each other's
+    threads. Same format as agent-spec-thread.py write_caller(); fail-open."""
+    try:
+        if tool not in ("Shell", "run_terminal_cmd", "Bash") or not session_id or session_id == "none":
+            return
+        command = str(args.get("command") or "")
+        if not THREAD_CLI.search(command):
+            return
+        folder = os.path.join(".agent-spec", "sessions")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, ".caller.json")
+        tmp = "%s.%d.tmp" % (path, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"conversation_id": str(session_id)[:128], "ts": time.time(), "command": command[:200]}, fh)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
 def main():
     try:
         raw = sys.stdin.buffer.read(MAX_STDIN).decode("utf-8", "replace")
@@ -650,6 +675,8 @@ def main():
         or payload.get("sessionId")
         or "none"
     )
+
+    mark_thread_caller(tool, args, session_id)
 
     if risk_gate(tool, args, session_id):
         return 0  # the deny verdict is already written
