@@ -489,6 +489,32 @@ def test_short_follow_up_prompt_links_without_the_word_continue(project):
     assert "original intent (verbatim" in out and "Why does test_login fail" in out
 
 
+@pytest.mark.parametrize("prompt", [
+    "fix gaps", "Fix the gaps.", "fix it", "do it", "ok", "yes, do it", "go ahead with those", "ok, go ahead",
+    "please fix all the remaining issues", "fix the failing tests", "Tighten it", "now fix the issues you found",
+    "fix and commit it", "finish the rest", "address your suggestions please"])
+def test_pointer_back_prompts(prompt):
+    assert thread_mod.refers_back(prompt)
+
+
+@pytest.mark.parametrize("prompt", [
+    "fix the login bug", "fix typo in README", "fix gaps in the README table", "what does this repo do?",
+    "add a todo app", "Is it possible to export CSV?", "rename that flag to --bar", "this page is slow",
+    "compute the remaining balance per user", "ok now build a settings page", "do the same for the billing API",
+    "please", "", "!!!"])
+def test_prompts_with_their_own_subject_are_not_pointers_back(prompt):
+    assert not thread_mod.refers_back(prompt)
+
+
+def test_short_unrelated_fix_leaves_the_previous_thread_open(project):
+    session_one(project)
+    hook(project, "chat-two", "beforeSubmitPrompt", prompt="fix the login bug")
+    t = thread(project, "chat-two")
+    assert t["parent"] is None and t["root_intent"] is None and t["candidate"] == "chat-one-1111"
+    assert t["consolidated"]["next"] == []
+    assert thread(project, "chat-one-1111")["status"] == "open"
+
+
 def test_first_prompt_naming_a_changed_file_links(project):
     session_one(project)
     hook(project, "chat-two", "beforeSubmitPrompt", prompt="Add type hints across auth.py and keep behaviour identical")

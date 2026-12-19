@@ -96,15 +96,31 @@ CONTINUE = re.compile(
 CONTINUE_LONG = re.compile(
     r"\b(?:last|previous|prior|earlier|yesterday'?s?) (?:session|chat|conversation|work|task)\b"
     r"|\bwhere (?:we|i|you) left off\b|\b(?:continue|resume) (?:the |from the |where )", re.I)
-# A short first prompt that points back at something it does not name ("fix gaps", "do it",
-# "go ahead with those") only makes sense as a follow-up. Users do not say "continue"; this
-# links them anyway, but only to a recent open thread (LINK_S) on the same branch.
+# A short first prompt that is nothing but a pointer back ("fix gaps", "do it", "ok, go ahead with
+# those") only makes sense as a follow-up. Users do not say "continue"; this links them anyway, but
+# only to a recent open thread (LINK_S) on the same branch. The whole prompt must match: "fix the
+# login bug" or "what does this repo do?" names its own subject, so it stays a candidate until an
+# edit of a shared file confirms the link. A wrong link costs more than a late one: it hands over
+# the old goal and marks the old chat `continued`.
 ANAPHOR_MAX = 120
+_ACK = r"(?:yes|yep|yeah|ok(?:ay)?|sure|go ahead|ship it|lgtm|approved?|sounds good|looks good|great|thanks)"
+_VERB = (r"(?:do|fix|finish|complete|implement|apply|address|resolve|handle|close|tighten|commit|push|ship|"
+         r"merge|test|verify|check|review|run|start|try|retry|go(?: ahead)? with|work on|proceed with)")
+_OBJECT = (r"(?:(?:all|both|each)(?: of)? )?(?:it|that|this|those|these|them|both|all|"
+           r"(?:(?:the|all|any|those|these|your|other|open|remaining|above|same|last) ){0,4}"
+           r"(?:rest|remaining|same|gaps?|findings?|suggestions?|recommendations?|fix(?:es)?|issues|problems|"
+           r"failures|failing tests?|todos?|follow-?ups?)(?: (?:above|you (?:found|listed|suggested|mentioned)))?)")
 ANAPHOR = re.compile(
-    r"^\W*(?:yes|yep|ok(?:ay)?|sure|go ahead|do it|ship it|lgtm|approved?|sounds good)\b"
-    r"|\b(?:it|that|this|those|these|them|same)\b"
-    r"|\b(?:the )?(?:rest|remaining|gaps?|findings?|suggestions?|recommendations?|fix(?:es)?|"
-    r"issues? (?:above|you found)|failing tests?|todo|follow-?ups?)\b", re.I)
+    r"\W*(?:%(ack)s\b\W*){0,3}(?:(?:please|now|also|then|just|and|so|can you|let'?s) ){0,3}"
+    r"(?:%(verb)s(?:(?:,| and| then|, then) %(verb)s){0,2} %(obj)s)?(?: (?:please|now|too|first|all|again)){0,2}\W*"
+    % {"ack": _ACK, "verb": _VERB, "obj": _OBJECT}, re.I)
+
+
+def refers_back(prompt: str) -> bool:
+    """True when the whole prompt is a short pointer back, with no subject of its own."""
+    text = " ".join(str(prompt or "").split())
+    return len(text) <= ANAPHOR_MAX and bool(re.search(r"\w", text)) and bool(ANAPHOR.fullmatch(text))
+
 
 # Labelled lines in a reply: `Next: ...`, `**Decision.** ...`, `- Blocker — ...`.
 LABEL = re.compile(
@@ -473,7 +489,7 @@ def _set_intent(root: str, thread: dict, prompt: str, source: str) -> None:
     words = prompt.lower()
     named = [f for f in (cand.get("consolidated") or {}).get("files") or []
              if len(os.path.basename(f)) >= 5 and os.path.basename(f).lower() in words]
-    if len(prompt) <= ANAPHOR_MAX and ANAPHOR.search(prompt):
+    if refers_back(prompt):
         _link_parent(root, thread, cand, "a short first prompt that refers back")
     elif named:
         _link_parent(root, thread, cand, "the first prompt names %s, which it changed" % named[-1])
