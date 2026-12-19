@@ -138,6 +138,18 @@ def memory_hygiene(project, session=None):
     """LL-001/LL-004: archive retired facts and roll old snapshot files into months. Detached,
     like the graph refresh, so the 5 s sessionEnd budget never waits on it; the script logs its
     own row in automation.jsonl, and only when it changed something."""
+    upkeep = os.path.join(project, ".agent-spec", "bin", "agent-spec-upkeep.py")
+    if os.path.isfile(upkeep) and os.environ.get("AGENT_SPEC_UPKEEP") != "0":
+        # A newer harness if the clone has one, hygiene, then the database load, so the dashboard and /agent-spec-ask see what it left.
+        # The script checks each step's own switch.
+        try:
+            subprocess.Popen([sys.executable, upkeep, "--steps", "update,hygiene,ingest"]
+                             + (["--session", str(session)] if session else []),
+                             cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+            return
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass  # fall through to hygiene alone
     script = os.path.join(project, ".agent-spec", "bin", "agent-spec-memory.py")
     if not os.path.isfile(script) or not automation_enabled(project, "memory-hygiene"):
         return

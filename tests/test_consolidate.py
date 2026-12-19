@@ -256,6 +256,54 @@ def test_sessionend_hygiene_counts_the_session_and_runs_when_due():
         assert state(t)["sessions_since"] == 10  # switched off on the dashboard: not counted
 
 
+def test_an_over_long_merge_is_put_into_the_crux_format_not_rejected():
+    """74 merges in this repo's own runs were refused only because the rule line was too long."""
+    with tempfile.TemporaryDirectory() as t:
+        seed(t)
+        text = ("Never block the stop hook on the graph build. The hook has a 5 s budget and the build takes "
+                "longer than that on a large repository, so the chat would wait for it at the end of every turn.")
+        assert len(text) > 160
+        actions = {"actions": [{"op": "merge", "ids": ["a1", "a2"], "type": "gotcha", "subject": "hook budget", "text": text}]}
+        with open(spec(t, "memory", "a.json"), "w") as fh:
+            json.dump(actions, fh)
+        res = run(t, "consolidate", "--apply", spec(t, "memory", "a.json"))
+        assert "applied 1" in res.stdout, res.stdout + res.stderr
+        facts = [read(os.path.join(spec(t, "memory", "facts"), n)) for n in os.listdir(spec(t, "memory", "facts"))]
+        body = next(f for f in facts if "supersedes:" in f)
+        assert "\nNever block the stop hook on the graph build.\n**Why:** The hook has a 5 s budget" in body, body
+
+
+def test_facts_over_the_cap_are_archived_findable_and_restorable():
+    """No model is reachable here, the case in which the fact count used to grow without limit."""
+    with tempfile.TemporaryDirectory() as t:
+        for n in range(6):
+            write_fact(t, "c%02d" % n, "constraint", "rule %02d" % n, "Never skip rule number %d of the module." % n)
+        for n in range(40):
+            write_fact(t, "g%02d" % n, "gotcha", "gotcha %02d" % n, "Gotcha number %d is about module%02d only." % (n, n))
+        write_fact(t, "young", "gotcha", "fresh trap", "A trap found today about the exporter.",
+                   created=datetime.now().strftime("%Y-%m-%d"))
+        write_fact(t, "proven", "gotcha", "used trap", "A trap that matched a chat's files.", created="2026-01-01")
+        with open(spec(t, "memory", "fact-stats.json"), "w") as fh:
+            json.dump({"facts": {"proven": {"hits": ["s1"], "injected": ["s1"]}}}, fh)
+        set_state(t, last_attempt_at=datetime.now().isoformat(timespec="seconds"))
+        res = run(t, "hygiene", "--log", "--session", "s1")
+        assert "archived 8 unused fact(s) over the cap" in res.stdout, res.stdout + res.stderr
+        live, gone = set(os.listdir(spec(t, "memory", "facts"))), os.listdir(spec(t, "memory", "archived"))
+        assert len(live) == 40 and len(gone) == 8
+        assert {"young.md", "proven.md"} | {"c%02d.md" % n for n in range(6)} <= live
+        fid = sorted(gone)[0][:-3]
+        assert fid in run(t, "search", "module" + fid[1:]).stdout
+        assert "active again" in run(t, "consolidate", "--undo", fid).stdout
+        res = run(t, "hygiene", "--log", "--session", "s2")  # one over again; the restored one stays
+        assert fid + ".md" in os.listdir(spec(t, "memory", "facts")), res.stdout
+        with open(spec(t, "automation.json"), "w") as fh:
+            json.dump({"disabled": ["learn-consolidate"]}, fh)
+        write_fact(t, "extra", "gotcha", "extra", "One more old trap about something else.")
+        before = len(os.listdir(spec(t, "memory", "facts")))
+        run(t, "hygiene", "--log", "--session", "s3")
+        assert len(os.listdir(spec(t, "memory", "facts"))) == before
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in tests:

@@ -1,0 +1,162 @@
+"""Standing instructions the user gives in chat, saved as facts in the user's own words.
+
+The hooks keep every prompt in the session threads (`history.jsonl`). This reads the new ones
+and saves a sentence as a fact in one of two cases:
+
+  1. it says itself that it outlives the task: "from now on ...", "in this repo ...",
+     "we always ...", "our convention is ...", "I prefer ...";
+  2. it is a plain "always / never / don't / make sure ..." that came up in two different chats.
+     Once may be about the task at hand ("never touch auth/legacy.py"); twice is a habit the
+     user should not have to repeat.
+
+No model is involved, so nothing is paraphrased. A new instruction replaces an earlier learned
+one it contradicts. One that a person retired is never saved again.
+"""
+import argparse
+import contextlib
+import io
+import json
+import os
+import re
+
+from .common import (
+    CONFLICT_SIMILARITY,
+    SPEC,
+    _NO_AUTOSTART,
+    _is_negative,
+    _jaccard,
+    _now,
+    _topic,
+    _write_atomic,
+    is_active,
+    load_facts,
+    parse_fact,
+)
+from .links import FORGOTTEN
+from .store import RULE_CHARS, cmd_add
+
+STATE = os.path.join(SPEC, "memory", ".directives-state.json")
+SOURCE = "user instruction"
+PER_RUN = 5
+SAME = 0.6          # two sentences this alike are the same instruction
+LEAD = r"(?i)^(?:and |also |but |so |please |note:? )*"
+DURABLE = re.compile(LEAD + r"(?:from now on|going forward|in (?:the )?future|from here on|as a rule"
+                     r"|(?:in|for|across) (?:this|our|the whole|all(?: of)? our) (?:repo|repository|project|projects|codebase|code base|team)"
+                     r"|(?:i|we) (?:always|never|prefer|do not use|don'?t use|only use|usually use)"
+                     r"|our (?:convention|standard|rule|policy|style)\b|remember that|keep in mind that)\b")
+REPEATABLE = re.compile(LEAD + r"(?:always|never|don'?t|do not|make sure|ensure|stop \w+ing)\b")
+# About this task or this moment, not a standing rule.
+MOMENT = re.compile(r"(?i)\b(?:this (?:time|task|pr|change|commit|file|chat|one|issue|bug)|for now|right now|today|yet|"
+                    r"just now|already|still|above|below|again|anymore)\b")
+
+
+def sentences(prompt):
+    """Candidate sentences of a prompt, outside code fences, quotes, pasted tags and tables."""
+    text = re.sub(r"```.*?(?:```|\Z)", "\n", prompt, flags=re.S)
+    text = re.sub(r"<([a-zA-Z_][\w-]*)[^>]*>.*?</\1>", "\n", text, flags=re.S)
+    out = []
+    for ln in text.split("\n"):
+        if re.match(r"\s*[>|#]", ln):
+            continue
+        for s in re.split(r"(?<=[.!?])\s+", re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", ln)):
+            s = " ".join(s.split())
+            if 15 <= len(s) <= RULE_CHARS and not s.endswith(("?", ":")) and "[REDACTED]" not in s:
+                out.append(s)
+    return out
+
+
+def _same(a, b):
+    return _is_negative(a) == _is_negative(b) and _jaccard(_topic(a), _topic(b)) >= SAME
+
+
+def find(asks):
+    """[(ts, sentence, chat)] worth saving, oldest first, from [(ts, chat, prompt)] oldest first."""
+    out, plain = [], []
+    for ts, chat, prompt in asks:
+        for s in sentences(prompt):
+            if MOMENT.search(s):
+                continue
+            if DURABLE.match(s):
+                out.append((ts, s, chat))
+            elif REPEATABLE.match(s):
+                if any(c != chat and _same(s, p) for p, c in plain):
+                    out.append((ts, s, chat))
+                plain.append((s, chat))
+    return out
+
+
+def _asks(mod, root):
+    """Every recorded prompt as (ts, chat, text), from live and pruned threads."""
+    rows = []
+    for t in mod.all_threads(root):
+        rows += [(t["conversation_id"], h) for h in mod.history(root, t["conversation_id"])]
+    for t in mod.archived(root):
+        rows += [(t["conversation_id"], h) for h in t.get("history") or []]
+    out = [(str(h.get("ts")), chat, str((h.get("item") or {}).get("prompt") or ""))
+           for chat, h in rows if h.get("kind") == "ask" and isinstance(h.get("item"), dict)]
+    return sorted(out, key=lambda r: r[0])
+
+
+def _settled(facts):
+    """Facts an instruction must not repeat: the active ones, those a person or the model retired,
+    and those merged into another fact. One that a newer instruction replaced is not settled: the
+    user may change their mind back."""
+    changed = {i for f in facts if f.get("provenance") == "learn-directives"
+               for i in re.split(r"[,\s]+", "%s %s" % (f.get("supersedes") or "", f.get("merges") or "")) if i}
+    out = [f for f in facts if is_active(f) or f["id"] not in changed]
+    for name in os.listdir(FORGOTTEN) if os.path.isdir(FORGOTTEN) else []:
+        f = parse_fact(os.path.join(FORGOTTEN, name)) if name.endswith(".md") else None
+        if f:
+            out.append(f)
+    return out
+
+
+def learn(mod, root):
+    """Save the new standing instructions; returns their subjects."""
+    asks = _asks(mod, root)
+    try:
+        with open(STATE, encoding="utf-8") as fh:
+            since = str(json.load(fh).get("upto") or "")
+    except (OSError, ValueError, AttributeError):
+        since = ""
+    if not asks or asks[-1][0] <= since:
+        return []
+    saved = []
+    for ts, text, chat in find(asks):
+        if ts <= since or len(saved) >= PER_RUN:
+            continue
+        facts = load_facts()
+        if any(_same(text, f.get("body", "").split("\n")[0]) for f in _settled(facts)):
+            continue
+        against = [f["id"] for f in facts if is_active(f) and str(f.get("source") or "").startswith(SOURCE)
+                   and _is_negative(f["body"]) != _is_negative(text)
+                   and _jaccard(_topic(f["body"]), _topic(text)) >= CONFLICT_SIMILARITY]
+        lead = DURABLE.match(text) or REPEATABLE.match(text)
+        rest = text[lead.end():].strip(" ,.;:") if len(text) - lead.end() > 12 else text
+        subject = " ".join(rest.split()[:7])[:80].strip(" ,.;:`")
+        one = argparse.Namespace(
+            type="constraint" if _is_negative(text) or re.search(r"(?i)\b(always|must|make sure|ensure)\b", text) else "decision",
+            subject=subject, text=[text[0].upper() + text[1:]], source="%s, chat %s" % (SOURCE, str(chat)[:40]),
+            confidence="HIGH", expires=None, provenance="learn-directives", addresses=None,
+            supersedes=",".join(against) or None)
+        _NO_AUTOSTART.append(1)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                code = cmd_add(one)
+        finally:
+            _NO_AUTOSTART.clear()
+        if code == 0:
+            saved.append(subject)
+    if len(saved) < PER_RUN:  # at the limit the rest waits for the next pass
+        os.makedirs(os.path.dirname(STATE), exist_ok=True)
+        _write_atomic(STATE, json.dumps({"upto": asks[-1][0], "ran": _now()}))
+    return saved
+
+
+def cmd_learn_directives(args):
+    from .common import ROOT
+    from .snapshots import _thread_module
+    mod = _thread_module()
+    saved = learn(mod, ROOT) if mod is not None and hasattr(mod, "history") else []
+    print("learned %d standing instruction(s)%s" % (len(saved), ": " + "; ".join(saved) if saved else ""))
+    return 0

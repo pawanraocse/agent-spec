@@ -35,6 +35,7 @@ from .common import (
     lint_facts,
     load_facts,
     load_team_facts,
+    parse_fact,
     valid_date,
 )
 
@@ -409,13 +410,34 @@ def search_facts(query, facts):
 
 
 def cmd_search(args):
-    hits = search_facts(args.keyword, load_facts())
+    from .links import ARCHIVED  # deferred: links imports this module
+    from .snapshots import _thread_module, search_sections
+    facts = load_facts()
+    have = {f.get("id") for f in facts}
+    if os.path.isdir(ARCHIVED):  # out of the digest, still findable: `restore <id>` brings one back
+        for name in sorted(os.listdir(ARCHIVED)):
+            f = parse_fact(os.path.join(ARCHIVED, name)) if name.endswith(".md") else None
+            if f and f.get("id") not in have:
+                facts.append(dict(f, status="archived"))
+    hits = search_facts(args.keyword, facts)
     print("=== '%s' — %d facts ===" % (args.keyword, len(hits)))
     for f in hits[: args.limit]:
         print("  %s  [%s]  %s%s" % (f.get("id"), f.get("type"), f.get("subject"), _status_tag(f)))
         print("      %s" % f["body"].replace("\n", " ")[:200])
     if not hits:
         print("  (none)")
+    mod = _thread_module()
+    chats = mod.search(ROOT, args.keyword, 3) if mod and hasattr(mod, "search") else []
+    if chats:
+        print("=== earlier chats (agent-spec-thread.py show --id <chat> --all) ===")
+        for t, label, line in chats:
+            print("  %s  %s  %s\n      %s: %s" % (str(t.get("updated"))[:10], mod._label(t), t.get("status"),
+                                                 label, line[:200]))
+    sections = search_sections(args.keyword)
+    if sections:
+        print("=== snapshot sections ===")
+        for head, path, summary in sections:
+            print("  %s  (%s)%s" % (head, path, "\n      " + summary[:200] if summary else ""))
     return 0
 
 

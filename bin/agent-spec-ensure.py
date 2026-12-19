@@ -11,8 +11,13 @@ This does the deterministic part in one command and leaves only the AI step to t
   2. skills — every package skill installed in `~/.cursor/skills` and identical to the
      clone's copy (lean-excluded skills may be absent). If not, `install.sh --skills-only`.
   3. graph — `.agent-spec/graph/knowledge-graph.json` present. If not, build it.
-  4. onboarding — `.agent-spec/.onboarding-needed` (the installer's flag). Reported, never
+  4. database — a project whose upkeep never ran gets its first pass, detached: memory, graph
+     and search index are loaded into platform.db while the chat goes on.
+  5. onboarding — `.agent-spec/.onboarding-needed` (the installer's flag). Reported, never
      run: onboarding is a skill, so `next` names it for the model.
+
+`digest` carries the session digest, because the chat that registers a project started before
+its sessionStart hook existed.
 
 Run it with the clone's path, since an unregistered project has no copy of its own:
 
@@ -197,6 +202,32 @@ except ImportError:  # old copy without the helper: fail open
     ensure_ignored = None
 
 
+def first_load(root, check_only):
+    """Start the project's first upkeep pass; "ok" when one has run before."""
+    if os.path.isfile(os.path.join(root, ".agent-spec", ".upkeep.json")):
+        return "ok"
+    script = os.path.join(root, ".agent-spec", "bin", "agent-spec-upkeep.py")
+    if check_only or os.environ.get("AGENT_SPEC_UPKEEP") == "0" or not os.path.isfile(script):
+        return "needed"
+    try:
+        res = subprocess.run([sys.executable, script, "--detach"], cwd=root, capture_output=True, text=True,
+                             timeout=10, stdin=subprocess.DEVNULL)
+        return "loading" if "started" in res.stdout else "failed"
+    except (OSError, subprocess.SubprocessError):
+        return "failed"
+
+
+def session_digest(root):
+    """The digest text a chat in this project gets at sessionStart, "" when it cannot be built."""
+    script = os.path.join(root, ".agent-spec", "bin", "agent-spec-digest.py")
+    try:
+        res = subprocess.run([sys.executable, script], cwd=root, capture_output=True, text=True, timeout=30,
+                             stdin=subprocess.DEVNULL, env=dict(os.environ, AGENT_SPEC_UPKEEP="0"))  # first_load did it
+        return res.stdout.strip() if res.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def ensure(root, check_only):
     out = {"root": root, "registered": "ok", "skills": "ok", "graph": "ok", "onboard": "done", "next": None}
     home = os.path.realpath(os.path.expanduser("~"))
@@ -277,9 +308,12 @@ def ensure(root, check_only):
             log_event(root, {"name": "graph-refresh", "status": out["graph"], "reason": "no graph",
                              "duration_ms": int((time.time() - started) * 1000)})
 
+    out["database"] = first_load(root, check_only)
     if os.path.exists(os.path.join(root, ".agent-spec", ".onboarding-needed")):
         out["onboard"] = "needed"
         out["next"] = "/agent-spec-onboard"
+    if not check_only:
+        out["digest"] = session_digest(root)
     failed = "failed" in (out["registered"], out["graph"], out["skills"])
     return out, 1 if failed else 0
 

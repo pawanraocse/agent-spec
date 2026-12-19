@@ -1,284 +1,249 @@
 # agent-spec
 
-**Cursor-only** agent framework — disciplined engineering on real codebases,
-with measured context discipline instead of vibe-coding.
+Makes the Cursor agent work like an engineer who knows your project: it remembers the last
+chat, follows your code style, finds files from a code graph instead of reading everything,
+and keeps its own notes tidy.
 
-Version **2.1.0** (see [`VERSION`](VERSION)). Forked from
-[agent-spec](https://github.com/pawanraocse/agent-spec); Claude Code, Gemini, and
-Antigravity surfaces are not shipped here. Commands stay `/agent-spec-*`.
+Version **2.2.0** ([`VERSION`](VERSION), [changes](CHANGELOG.md)) · Cursor only · Python 3
+standard library, nothing to `pip install`.
 
-**Requires:** `python3` (digest, graph, gate, hooks) and Cursor with **Skills** and
-**Hooks** enabled.
-
-How it works: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
-**Planning:** [docs/MASTER-PLAN.md](docs/MASTER-PLAN.md) (strategy) · [todo-plan.md](todo-plan.md) (sequenced tasks).
-
----
-
-## At a glance
-
-| | |
+| I want to | Go to |
 |---|---|
-| **Router** | `/agent-spec` reads pipeline state and hands off to one skill |
-| **Graph** | Services, layers, HTTP/broker edges — query via `graphify-cli.py`, not tree walks |
-| **Pipeline** | Nine gates on disk; **asymmetric tracks** (fast-track / algorithm / design / full) via `/agent-spec-sdlc` |
-| **Memory** | Bounded facts, `.agent-spec/ARCHITECT-CONTEXT.md` + `arch/*.md` briefs (`<= 3 KB`), rotating `SESSION-SNAPSHOT.md`, and `/agent-spec-curate-learning` |
-| **Hooks** | `sessionStart` digest (~1.7 KB); `preToolUse` input/command discipline (fail-open); `sessionEnd` context & metrics sync |
-| **Measurement** | `agent-spec-tokens.py` on Cursor agent JSONL ([usage](#measuring-usage)) + Skill Savings & telemetry |
-| **Skills** | 35 user commands → `~/.cursor/skills/` via `./install.sh` (all `SKILL.md` descriptions `<= 80 B`, bodies `<= 2 KB` with lazy `reference.md`) |
-| **Local mode** | `bin/agent-spec-live.py`: dashboard Console, Ask and an A/B benchmark on a free Ollama model, no Cursor plan ([details](docs/ARCHITECTURE.md#8-the-dashboard)) |
-| **Live tests** | `bin/agent-spec-livetest.py`: 18 end-to-end cases on local Ollama models (install, hooks, guards, Console, Ask), shown on Project › Live tests ([details](docs/archive/LIVE-TESTING.md)) |
-| **Self-test** | `./bin/agent-spec-selftest.sh` — package shape, install idempotency, no Claude paths |
+| Set it up | [Set up once](#set-up-once) |
+| Use it every day | [Every day](#every-day) |
+| Start the dashboard server | [The dashboard server](#the-dashboard-server) |
+| Find something from an old chat | [Nothing gets lost](#nothing-gets-lost) |
+| Fix a problem | [When something is wrong](#when-something-is-wrong) |
 
 ---
 
-## Install
+## Set up once
 
-Install **once per machine** — new repos auto-harness the first time you run `/agent-spec-raw-code`.
+You need `python3`, `git` and Cursor. Node.js is optional: with it the installer builds the
+dashboard, without it the installer downloads a built one.
 
-### 1. Global skills (once per machine)
+**1. Install the skills** (once per computer):
 
 ```bash
-cd /path/to/agent-spec
-chmod +x install.sh check-install.sh uninstall.sh
-./install.sh
+git clone https://github.com/pawanraocse/agent-spec.git && cd agent-spec && ./install.sh
+```
+
+**2. In Cursor settings**, turn on **Hooks**, and check that **Customize → Rules → agent-spec**
+says **Always Apply**. Restart Cursor.
+
+**3. Check it:**
+
+```bash
 ./check-install.sh
 ```
 
-Installs 35 `agent-spec-*` skills → `~/.cursor/skills/` (excludes `agent-spec-wf-example`
-unless `--with-internal`), writes `~/.cursor/skills/.agent-spec-root`, builds or ensures the
-dashboard bundle, harnesses this package repo, and refreshes previously registered
-workspaces. **Restart Cursor or open a new chat**, enable **Hooks** in Cursor Settings,
-and confirm **Customize → Rules → agent-spec** is **Always Apply**.
+Windows: open the repo through **Remote-WSL**, or use Git Bash. Cursor does not run the hooks
+when a WSL folder is opened as `\\wsl.localhost\...`. More: [QUICKSTART › Windows](docs/QUICKSTART.md#windows).
 
-Windows (skills): `.\install.ps1` (`-WithInternal` optional) · full harness: Git Bash / WSL
-`./install.sh …`
+---
 
-### 2. Project harness (automatic on first `/agent-spec-raw-code`, or pre-register)
+## Every day
 
-- **Automatic (zero manual setup per repo):** Open any repo in Cursor and run
-  `/agent-spec-raw-code`. On its first Small or Code work task without `<agent-spec-digest>`,
-  `bin/agent-spec-ensure.py` automatically registers the project (`--project-only`), installs
-  `.cursor/` rules, hooks, and subagents plus `.agent-spec/`, updates `.gitignore`, builds the
-  Graphify knowledge graph, syncs stale global skills, and tells you if `/agent-spec-onboard`
-  is needed.
-- **Optional pre-register (CLI):** If you want `sessionStart` hooks and `doctor` wired before
-  opening Cursor, register the folder Cursor actually opened (title-bar root):
+Open any project in Cursor and type:
 
-```bash
-./install.sh --register "/absolute/path/of/the/folder/you/opened/in/Cursor"
-./check-install.sh "/absolute/path/of/the/folder/you/opened/in/Cursor"
+```
+/agent-spec-raw-code
 ```
 
-### 3. Dashboard (optional)
+Then ask for what you need. That is the only command you have to remember.
 
-From a harnessed project:
+**The first time in a project** it sets everything up: rules and hooks, the code graph, the
+database, and a short onboarding in which the agent reads the main files and writes down how the
+project works. Expect the first chat to take a few minutes longer.
 
-```bash
-python3 .agent-spec/bin/agent-spec-platform.py serve     # prints http://127.0.0.1:8765/?token=...
-```
+**After that, all of this runs by itself:**
 
-Open the printed link. Requests appear live as you chat in Cursor. Nothing traced yet? The
-page says how to get data; `bash examples/mesh-demo/demo-setup.sh` (in this clone) builds a
-demo with a recorded chat. No Cursor plan: `bin/agent-spec-live.py --project <folder>` runs
-the harness on a free local Ollama model. Detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#8-the-dashboard).
-
-| | Global (`./install.sh`) | Per project (auto via `/agent-spec-raw-code` or `--register`) |
+| What | When | Switch it off |
 |---|---|---|
-| Lands in | `~/.cursor/skills/agent-spec-*` | `.agent-spec/`, `.cursor/rules/`, hooks, agents, `.gitignore` entries |
-| How often | Once per machine; re-run to upgrade | Once per app repo (automatic on first run, or pre-registered) |
-| Needed for | Commands & auto-harness locator | Project graph, rules, hooks, gate, memory, local telemetry |
+| Start each chat with a short digest: last chat, open items, key facts, code style | Chat starts | Hooks in Cursor settings |
+| Keep the code graph current | Chat starts, after edits, on `git pull` and branch switch | `graph-refresh` |
+| Record your request, what was tried, errors and next steps | Every turn | `AGENT_SPEC_THREAD=0` |
+| Learn your standing instructions and corrections | Chat ends | `learn-directives` |
+| Merge, shorten and archive old notes | Chat ends | `memory-hygiene`, `learn-consolidate` |
+| Load everything into the database | Chat ends | `db-ingest` |
+| Update the project after you update agent-spec | Chat ends | `register` |
 
-Flags: `--skills-only` · `--project-only` · `--lean` · `--force-reindex` · `--project-skills` ·
-`--with-internal` · `--force` · `--register-here` (git root of the current folder, else the folder itself).
-Registering runs `agent-spec-doctor.py` (including memory, hooks, graph, and `arch-check`), which
-prints a fix command for anything broken.
-Day-1 path, Windows (Git Bash/WSL), team defaults, adoption checklist and QA checklist:
-[docs/QUICKSTART.md](docs/QUICKSTART.md). Verification series: [docs/archive/PHASE1-VERIFICATION.md](docs/archive/PHASE1-VERIFICATION.md).
-
-**Adoption checklist:** `./install.sh` on machine → Hooks on + Always Apply in Cursor →
-`/agent-spec-raw-code` (auto-installs project) or `--register` → digest ends `doctor: OK` →
-`/agent-spec-onboard` once → snapshot + compact (new chat) at task boundaries.
-Full checkbox list: [QUICKSTART › Adoption checklist](docs/QUICKSTART.md#adoption-checklist-paste-into-confluence).
-
-**What lands in a project:** `agent-spec.mdc` (always-on core, from `CURSOR.md`),
-`agent-spec-workflow.mdc` (code-work protocol, on demand, from `CURSOR-WORKFLOW.md`), hooks,
-`agent-spec-search` / `agent-spec-verify` subagents, `.gitignore` rules, graph, arch briefs,
-gate, memory, and `bin/`.
-
----
-
-## Skills
-
-Every command is prefixed `agent-spec-` so transcripts show which workflow ran.
-
-### Daily use
-
-| Skill | When |
-|---|---|
-| `/agent-spec-sdlc` | Route a feature through the right gate track |
-| `/agent-spec-implement` | Declare, test-first, surgical diff, self-review |
-| `/agent-spec-query-graph` | Structure without opening large files |
-| `/agent-spec-raw-code` | Primary orchestrator (`tight` / `lite` / `normal` + tiered tool discipline) |
-| `/agent-spec-investigate` | Diagnose before editing — evidence first |
-| `/agent-spec-snapshot` | Append session state (end of block, ~70% context) |
-| `/agent-spec-compact` | Snapshot, then **new Cursor chat** at task boundaries |
-
-### Session boundaries
-
-| Skill | When |
-|---|---|
-| `/agent-spec-onboard` | First session — writes `PROJECT-INDEX` + `CONSTITUTION` once |
-| `/agent-spec-index-project` | After big moves / renames |
-| `/agent-spec-remember` | Durable constraint, decision, or gotcha |
-| `/agent-spec-curate-learning` | Curate memory health, handoffs, `LEARNINGS.md`, arch briefs (`<= 3 KB`), and Graphify indexes |
-| `/agent-spec-verbose` | Switch `/agent-spec-raw-code` prose to `normal` (tool orchestration stays on) |
-
-### SDLC pipeline (one gate per approval)
-
-`/agent-spec-intent` (optional, pre-gate) → `/agent-spec-requirements` →
-`/agent-spec-tech-spec` → `/agent-spec-prd` → `/agent-spec-hld` → `/agent-spec-lld` →
-`/agent-spec-implement` → `/agent-spec-review` → `/agent-spec-testing` →
-`/agent-spec-validation`
-
-Gate 1's `## Complexity` block (scope × algorithm) selects **fast-track**, **algorithm**,
-**design**, or **full** — see `/agent-spec-sdlc`.
-
-### Specialists
-
-| Skill | What |
-|---|---|
-| `/agent-spec` | Router when unsure |
-| `/agent-spec-persona <role>` | architect, security, qa, … — Absolute Rules bind |
-| `/agent-spec-review` · `-self-review` · `-debt` | Review, repair loop, debt register |
-| `/agent-spec-ask <question>` | Cited answers from the local index: code, docs, memory, past requests and reviews |
-
-Maintainer index: [skills/README.md](skills/README.md).
-
----
-
-## Token discipline (measured)
-
-~**92%** of a long session is tool traffic; **~8%** is assistant prose. Optimizing what
-enters context matters more than shortening replies.
-
-| Lever | Before → After | Saving |
-|---|---:|---:|
-| `/agent-spec-compact` → new chat | 480,083 → 53,191 tok | **−88.9%** |
-| Session digest (`sessionStart`) | ~30,560 B → ~1.7 KB | **−94.8%** |
-| Graph query vs whole-file read | 35,966 B → 152 B | **−99.6%** |
-| Batch independent tools in one turn | extra turn tax | **−100% of that turn** |
-
-`/agent-spec-raw-code` scales context and tool orchestration across tiers (**Direct** / **Small** / **Code work** / **Specialist**) with `tight` / `lite` / `normal` reply modes (`/agent-spec-raw-code-full` remains as a thin compatibility alias). Every shipped skill keeps descriptions `<= 80 B` and bodies `<= 2 KB` (enforced by `bin/agent-spec-lint-refs.py --strict`), pushing detail into lazy `reference.md` files.
-Method: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#10-token-efficiency); the full measurements are in
-[docs/archive/token-efficiency.md](docs/archive/token-efficiency.md) and [docs/archive/token-experiments.md](docs/archive/token-experiments.md).
-
-### Measuring usage
-
-Run from the **folder you opened in Cursor**. Transcripts:
-`~/.cursor/projects/<slug>/agent-transcripts/`.
-
-| Command | Purpose |
-|---|---|
-| `list` | Sessions for this workspace |
-| `overhead --all` | Harness blocks re-sent in user turns |
-| `session` | Latest session: turns, char estimates, tool share |
-| `audit` | Hooks, rules, skills config (`--scan` from package clone) |
-
-`./bin/agent-spec-tokens.py` in this clone, or `./.agent-spec/bin/agent-spec-tokens.py`
-in a registered app. Account spend: Cursor **Settings → usage**. Optional legacy Claude
-JSONL: `--claude` on the same commands.
-
----
-
-## How a session works
-
-Enable **Hooks** or run `./.agent-spec/bin/agent-spec-digest.py` manually.
-
-| Piece | Role |
-|---|---|
-| **Digest** (`sessionStart`) | Stack, graph size, gate, last session, memory facts — do not re-read INDEX/graph for those |
-| **preToolUse** | One nudge on expensive reads, unfiltered `git diff`, or full rewrites (command-position filter aware), then allow retry. Tracks cached `sessionEnd` context thresholds |
-| **Snapshot** | Append narrative to `SESSION-SNAPSHOT.md`; keep working in this chat |
-| **Compact** | Snapshot first, then open a **new chat** (no in-thread compression) |
-| **Remember / Curate** | Facts promoted into digest; `/agent-spec-curate-learning` keeps snapshots, `LEARNINGS.md`, and `<= 3 KB` arch briefs healthy |
-
-| Prefer | Avoid |
-|---|---|
-| `graphify-cli.py context --task "…"` | Walking the tree to orient |
-| `grep -n` + ranged Read | Whole large files |
-| `git diff --stat` first | Unfiltered diffs in chat |
-| Task → `agent-spec-search` / `agent-spec-verify` | Noisy output in main thread |
-
-### Working cases
-
-**A — New repo:** Machine `./install.sh` once → open the repo in Cursor →
-`/agent-spec-raw-code` (auto-harnesses + indexes the repo, or `--register` first) →
-`/agent-spec-onboard` if needed → spot-check `graphify-cli.py services`.
-
-**B — Daily coding:** `/agent-spec-raw-code` · trust digest · query graph + arch briefs
-before explore · `/agent-spec-investigate` before implement · snapshot + compact at task
-boundaries.
-
-**C — Feature (SDLC):**
+If a chat never ends cleanly, the same upkeep runs at the next chat start once a day has passed.
+Names in the last column are switches on the dashboard's **Automations** page;
+`AGENT_SPEC_UPKEEP=0` turns off all the chat-end work. To see what ran last:
 
 ```bash
-./.agent-spec/bin/agent-spec-gate.py reset --feature "short-name"
+python3 .agent-spec/bin/agent-spec-upkeep.py --status
 ```
 
-`/agent-spec-sdlc` once per gate. Pick a track (fast-track / algorithm / design / full) or
-read `## Complexity` from gate 1. `./.agent-spec/bin/agent-spec-gate.py status` for resume.
+### Other commands worth knowing
 
-**D — Memory & learning:** `/agent-spec-remember` for still-true constraints ·
-`/agent-spec-snapshot` for narrative · `/agent-spec-curate-learning` for memory health,
-triage, and `<= 3 KB` arch briefs · `/agent-spec-index-project` when architecture moved.
+| Command | Use it to |
+|---|---|
+| `/agent-spec-investigate` | Find the cause of a bug before changing code |
+| `/agent-spec-ask <question>` | Ask why something is the way it is, with sources |
+| `/agent-spec-remember` | Save one fact about the project right now |
+| `/agent-spec-snapshot` | Write a fuller summary of this chat before you stop |
+| `/agent-spec-compact` | Save state and move to a fresh chat when this one gets long |
+| `/agent-spec-review` | Review a change |
+| `/agent-spec-sdlc` | Take a larger feature through requirements, design, build and test, one gate at a time |
+| `/agent-spec-verbose` | Get longer explanations |
 
-**E — End of session:** index if needed → snapshot → remember → compact → new chat.
-
-More flow: [docs/QUICKSTART.md](docs/QUICKSTART.md).
+There are 35 in total, listed in [skills/README.md](skills/README.md). Not sure which one? `/agent-spec` picks.
 
 ---
 
-## Upgrade
+## The dashboard server
+
+Shows your chats, what each one cost, the code graph, the project's memory, and the switches above.
+It runs on your computer only and needs no account.
+
+**Start it** from a project you have already used agent-spec in:
 
 ```bash
-cd /path/to/agent-spec
-git pull
-./install.sh
+python3 .agent-spec/bin/agent-spec-platform.py serve
 ```
 
-Refreshes skills, rules, hooks, `bin/`. Preserves constitution, SDLC artifacts, memory,
-graph (unless `--force-reindex`). [docs/QUICKSTART.md](docs/QUICKSTART.md).
+It prints a link such as `http://127.0.0.1:8765/?token=...`. **Open that whole link**: without the
+token the page refuses to load. The token changes on every start. Stop the server with `Ctrl-C`.
 
-## Coexistence
+| You want | Add |
+|---|---|
+| Another port, because 8765 is taken | `--port 8770` |
+| A link you can bookmark, with no token | `--no-token` |
+| Another project | `--project /path/to/project` |
 
-Re-install overwrites global `agent-spec-*` (**last install wins**). Avoid stacking
-A lean style rule Always Apply with `agent-spec.mdc`. Install never touches `.env`.
+You do not need the server running to work. Data is collected either way, and the page catches up
+when you start it.
 
-## Uninstall
+- **The page says the UI is missing:** run `./install.sh` in the agent-spec folder, then start again.
+- **The page is empty:** chat once in Cursor with Hooks on. For sample data, run
+  `bash examples/mesh-demo/demo-setup.sh` in the agent-spec folder.
+- **No Cursor plan:** `python3 bin/agent-spec-live.py --project <folder>` runs the same harness on a
+  free local Ollama model.
+
+---
+
+## Nothing gets lost
+
+Every chat keeps a record in `.agent-spec/sessions/`, written by the hooks on every turn, so it
+survives a crash. It holds your exact words, what was tried and the result, errors, decisions, and
+what is open or next. The next chat starts from it; you do not have to say "continue".
+
+The digest shows only the newest part, to keep chats cheap. The rest is kept, not deleted: long
+lists spill into a history file, old chats move to an archive, old summaries are compressed.
+
+**Search everything** (saved facts, all earlier chats, all summaries):
 
 ```bash
-./uninstall.sh                             # global skills only
-./uninstall.sh --unregister <workspace>    # one project harness
-./uninstall.sh --full                      # skills + all registered workspaces
+python3 .agent-spec/bin/agent-spec-memory.py search "login timeout"
+```
+
+**See one chat in full**, including every prompt you typed:
+
+```bash
+python3 .agent-spec/bin/agent-spec-thread.py show --all
+```
+
+`agent-spec-thread.py list` shows all chats; add `--id <chat>` to `show` to pick one.
+
+Two limits. The record needs Cursor's Hooks to be on. And all of it is on your computer:
+`.agent-spec/` is not committed to git, so a new laptop starts empty.
+
+---
+
+## What it learns
+
+| It learns | From | Where you see it |
+|---|---|---|
+| **Code style**: indent, quotes, naming, type hints, test layout | Counting your actual code on every graph build. It reports a pattern only when at least 75% of the code follows it, and corrects itself when the code changes | The "match this project's style" line in the digest; `.agent-spec/graph/CONVENTIONS.md` |
+| **Architecture**: modules, layers, what depends on what | The code graph | `/agent-spec-query-graph`; `.agent-spec/ARCHITECT-CONTEXT.md` |
+| **Your instructions** | "From now on…", "in this repo…", "we always…", or the same "always/never…" in two chats. Saved in your own words | Memory page |
+| **Your corrections** | "No, use X", "you removed the export", "still fails" | Proposals page, after a model has turned them into a fact |
+| **Repeated trouble** | The same failing command or missing file in two or more chats | Proposals page |
+
+**It stays small.** The target is 40 active facts. Over that, duplicates are merged, and facts older
+than two weeks that never matched any work are archived, at most 10 at a time. Archived facts still
+turn up in search, and `agent-spec-memory.py restore <id>` brings one back for good. Hard rules
+(constraints) and facts that have proved useful are never archived for space, so a project with many
+of those can stay above 40.
+
+Merging needs a model: Cursor's command-line agent or a local Ollama. Without one, archiving still
+keeps the count down. A small local model may merge facts but can only *suggest* removing one.
+
+Wrong fact? Remove it on the Memory page, or with `agent-spec-memory.py forget <id>`.
+
+---
+
+## When something is wrong
+
+Run the doctor in your project. It checks everything and prints the command that fixes each problem:
+
+```bash
+python3 .agent-spec/bin/agent-spec-doctor.py
+```
+
+| You see | Do |
+|---|---|
+| The agent does not know about the last chat | Turn Hooks on in Cursor settings and open a new chat |
+| `ONBOARDING NEEDED` in the first lines of a chat | Nothing. The agent does it. If it does not, type `/agent-spec-onboard` |
+| `graph: stale` | Nothing; the next chat is current. If it stays, run `./.agent-spec/bin/agent-spec-index` |
+| Commands like `/agent-spec-raw-code` are missing | Run `./install.sh` in the agent-spec folder and restart Cursor |
+
+---
+
+## Update and uninstall
+
+```bash
+git pull && ./install.sh
+```
+
+Run it in the agent-spec folder. It updates the skills and every project you have used; a project it
+misses updates itself at the end of its next chat. Your memory, chat history and onboarding documents
+are kept.
+
+| Command | Removes |
+|---|---|
+| `./uninstall.sh` | The skills |
+| `./uninstall.sh --unregister <project>` | One project's rules and hooks |
+| `./uninstall.sh --full` | Both, everywhere |
+
+None of them deletes a project's `.agent-spec/` folder. To set a project up from the command line,
+before opening it in Cursor: `./install.sh --register <project>`. All options:
+[QUICKSTART](docs/QUICKSTART.md).
+
+---
+
+## What it saves
+
+About 92% of a long chat is tool output and 8% is the agent's text, so the savings come from
+reading less. These are single measurements, not averages:
+
+| Instead of | Use | Measured |
+|---|---|---|
+| Continuing a very long chat | `/agent-spec-compact`, then a new chat | 480,083 → 53,191 tokens of context |
+| Reading a whole file to find its callers | A graph query | 35,966 → 152 bytes |
+| Re-reading notes at the start of each chat | The digest | about 3 KB, once per chat |
+
+Not yet measured: the graph against Cursor's own search on full tasks, and cost across a whole
+team. Method and raw numbers: [docs/archive/token-efficiency.md](docs/archive/token-efficiency.md).
+To measure your own chats:
+
+```bash
+python3 .agent-spec/bin/agent-spec-tokens.py list
 ```
 
 ---
 
-## Docs
+## More
 
-| Doc | Topic |
+| Document | Read it for |
 |---|---|
-| [docs/QUICKSTART.md](docs/QUICKSTART.md) | Install, first session, upgrade, uninstall |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How it works: hooks, graph, memory and the learning loop, platform, dashboard, workflows, security, configuration |
-| [docs/MASTER-PLAN.md](docs/MASTER-PLAN.md) | Strategy and decisions |
-| [docs/archive/](docs/archive/) | Superseded design documents and measurement write-ups, kept as history |
+| [docs/QUICKSTART.md](docs/QUICKSTART.md) | Install options, Windows, team defaults, adoption checklist |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How each part works, security, every setting |
+| [docs/MASTER-PLAN.md](docs/MASTER-PLAN.md) · [todo-plan.md](todo-plan.md) | Strategy and open tasks |
 
-## Develop this package
-
-Edit `skills/`, `CURSOR.md`, re-run `./install.sh` (and `--register` for app workspaces).
-Cursor-only — no Claude harness in this tree.
-
----
-
+**Working on agent-spec itself:** edit `skills/`, `bin/`, `hooks/` or `CURSOR.md`, run
+`./bin/agent-spec-check-all.sh`, then `./install.sh`. Raise `VERSION` when a change must reach
+projects that are already set up. `bin/agent-spec-livetest.py` runs 18 end-to-end cases on local
+Ollama models.

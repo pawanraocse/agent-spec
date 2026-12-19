@@ -64,7 +64,7 @@ def parse_fact(path):
 # Fact schema v2 (L-005): every field below is OPTIONAL, so a v1 fact (no such keys) loads
 # and behaves exactly as before: status defaults to active, nothing expires.
 CONFIDENCES = ("HIGH", "MEDIUM", "LOW")
-STATUSES = ("active", "superseded", "expired", "deprecated")
+STATUSES = ("active", "superseded", "expired", "deprecated", "archived")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}$")
 
 

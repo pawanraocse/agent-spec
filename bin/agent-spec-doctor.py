@@ -93,7 +93,8 @@ def run(cmd, cwd, timeout=20):
         # Never hand a child our stdin: digest --cursor-hook reads it to EOF, and under
         # `curl | bash` or any non-tty pipe that EOF never comes.
         return subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
-                              text=True, timeout=timeout)
+                              text=True, timeout=timeout,
+                              env=dict(os.environ, AGENT_SPEC_UPKEEP="0"))  # a check starts nothing
     except Exception:
         return None
 

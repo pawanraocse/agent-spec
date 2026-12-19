@@ -1,7 +1,27 @@
 # Changelog — agent-spec
 
-## Unreleased
+## 2.2.0 (unreleased)
 
+- **`/agent-spec-raw-code` is the only command a project needs.** The first run registers the
+  project, builds the graph, loads the database and onboards in the same chat; the preflight
+  returns the session digest, which that first chat otherwise never saw.
+- **Upkeep runs by itself.** New `agent-spec-upkeep.py`: snapshot rotation, memory hygiene, log
+  retention and the database load, at chat end, at setup, and at chat start when the last pass is
+  a day old. The database used to load only while the dashboard was open. A project also updates its
+  own harness at chat end when the clone's `VERSION` has changed.
+- **Handoff loses nothing.** Every prompt, and every item a capped list drops or a newer plan
+  replaces, goes to `history.jsonl`; a pruned chat goes to `archive.jsonl` (it used to be deleted); a
+  retired month of snapshots is compressed, not removed. `Open:` lines add up instead of
+  overwriting. `agent-spec-memory.py search` covers facts, archived facts, chats and snapshots.
+- **Memory stays near its cap without a model.** Unused facts past 40 are archived, at most 10 a
+  pass, never a constraint or a fact that proved useful; `restore` brings one back for good. Merges
+  are no longer rejected for a long first line.
+- **It learns your style and instructions.** Each graph build measures how the code is written and
+  the digest says so in one line. "From now on …" and an "always/never …" repeated in two chats
+  become facts in the user's words. Corrections are recognised beyond the first word, and a
+  missing-file note names the file's real location.
+- **Removed, unused:** the memory docs (`RAG-SPEC.md`, `CONTEXT-BUDGET.md`, `README.md`), the
+  coding-standards examples, the verification checklist and `measure_imports.py`.
 - **The dashboard bundle left git.** `install.sh` builds it with npm, or downloads the release's
   sha256-checked `dashboard-dist.tar.gz` on a machine without Node; each `v*` tag attaches it.
   A UI change no longer adds about 0.14 MiB of built assets to the repository.

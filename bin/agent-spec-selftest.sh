@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # agent-spec Cursor selftest — no Claude Code paths
 set -euo pipefail
+export AGENT_SPEC_UPKEEP=0  # no background pass may race the removal of a temporary project
 
 HOME_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d)"

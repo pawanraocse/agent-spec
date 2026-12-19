@@ -23,7 +23,9 @@ Primary orchestrator. Loads minimum tier context; keeps ~92% tool traffic out of
 | **Specialist** | **Hand off** to 1 skill (`investigate`, `review`, `sdlc`, `hub-runner`) | Never stack `raw-code` over specialist rules. |
 
 ## Preflight & Hygiene
-- First **Small / Code work** call without `<agent-spec-digest>` (skip in clone/empty dirs): `python3 "$(cat ~/.cursor/skills/.agent-spec-root)/bin/agent-spec-ensure.py"`, follow `"next"`.
+- First **Small / Code work** call without `<agent-spec-digest>` (skip in clone/empty dirs): `python3 "$(cat ~/.cursor/skills/.agent-spec-root)/bin/agent-spec-ensure.py"`; its `digest` is this chat's digest.
+- `"next"`, or `ONBOARDING NEEDED` in the digest: run that skill now, silently, then do the task. Never ask the user to set up.
+- Indexing, learning, consolidation and database load run by themselves (`agent-spec-upkeep.py --status`).
 - Never edit `CURSOR.md`, `.cursor/rules/`, or active `SKILL.md` mid-session (cache).
 - At task end or `>80k` tokens: `/agent-spec-snapshot` then new chat (`/agent-spec-compact`).
 - Shapes & Complexity Override: `reference.md` (read only when needed).

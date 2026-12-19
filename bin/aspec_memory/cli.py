@@ -28,6 +28,7 @@ from .snapshots import (
 )
 from .reinforce import cmd_reinforce, cmd_rule_apply, cmd_rule_remove
 from .consolidate import cmd_consolidate
+from .directives import cmd_learn_directives
 from .curate import cmd_arch_check, cmd_arch_init, cmd_health, cmd_onboard_done
 
 
@@ -179,6 +180,9 @@ def main():
     p.add_argument("--log", action="store_true", help="append one row to metrics/automation.jsonl")
     p.add_argument("--session", default=None)
     p.set_defaults(func=cmd_hygiene)
+
+    sub.add_parser("learn-directives", help="save the standing instructions given in chat (\"from now on ...\", or the "
+                   "same always/never in two chats) as facts").set_defaults(func=cmd_learn_directives)
 
     p = sub.add_parser("rotate")
     p.add_argument("--force", action="store_true")

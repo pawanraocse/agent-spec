@@ -4,16 +4,16 @@
 
 ```bash
 cd /path/to/agent-spec
-./install.sh                                  # 1. global skills + harness on this repo
-cd /path/to/your/app && /path/to/agent-spec/install.sh --register-here   # 2. your app repo
-./.agent-spec/bin/agent-spec-doctor.py        # 3. doctor: every line OK, or it prints the fix
+./install.sh                                  # global skills + harness on this repo
 ```
 
-Then in Cursor (new chat in the app folder):
+Then in Cursor (new chat in your app folder):
 
-1. **Doctor** — digest ends with `doctor: OK`. Otherwise run the printed `fix:` command.
-2. **Onboard** — if the digest says `ONBOARDING NEEDED`, run `/agent-spec-onboard` once.
-3. **Work** — for coding sessions, `/agent-spec-raw-code`. Skip the SDLC gates for small
+1. **Work** — type `/agent-spec-raw-code`. The first time, it registers the project, builds the graph,
+   loads the database and onboards itself. To do that ahead of time from a shell:
+   `cd /path/to/your/app && /path/to/agent-spec/install.sh --register-here`.
+2. **Doctor** — the digest has a `doctor:` line. If it is not OK, run the printed `fix:` command.
+3. Skip the SDLC gates for small
    fixes; use `/agent-spec-sdlc` only for features (anything with a "should" or a stakeholder).
    Unsure which skill? `/agent-spec` routes.
 4. **Close** — `/agent-spec-snapshot`, then `/agent-spec-compact` → **new Cursor chat**.

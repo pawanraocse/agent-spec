@@ -657,7 +657,7 @@ def test_hygiene_runs_both_steps_and_logs_one_row():
         assert len(open(os.path.join(t, ".agent-spec", "metrics", "automation.jsonl")).readlines()) == 1
 
 
-def test_retain_snapshots_distils_old_months_and_removes_them():
+def test_retain_snapshots_distils_old_months_and_compresses_them():
     """LL-019: a month file 30 days past its month keeps only its decisions, corrections and
     gotchas (questions, open items, narrative and bullets a fact already says drop out), stages
     the strongest for P2, points index references at LEARNINGS.md and is removed. The current
@@ -689,7 +689,8 @@ def test_retain_snapshots_distils_old_months_and_removes_them():
         assert os.path.exists(os.path.join(d, "snapshots-2026-08.md"))
         res = run(t, "retain-snapshots")
         assert res.returncode == 0 and "2 bullet(s) kept, 2 staged" in res.stdout, res.stdout + res.stderr
-        assert sorted(os.listdir(d)) == sorted(["ARCHIVE-INDEX.md", "LEARNINGS.md", current]), os.listdir(d)
+        assert sorted(os.listdir(d)) == sorted(
+                ["ARCHIVE-INDEX.md", "LEARNINGS.md", "snapshots-2026-08.md.gz", current]), os.listdir(d)
         learned = open(os.path.join(d, "LEARNINGS.md"), encoding="utf-8").read()
         assert "Gates never skip" in learned and "counted cached reads at full price" in learned, learned
         for gone in ("Built the gate runner", "Cut a release", "PowerShell", "--max-columns", "todo-plan.md"):

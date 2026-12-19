@@ -112,6 +112,7 @@ def test_intent_secrets_are_redacted_and_long_intent_is_capped(project):
     hook(project, "chat-secret", "beforeSubmitPrompt", prompt="deploy with api_key=sk-test-0123456789abcdef please")
     t = thread(project, "chat-secret")
     assert "sk-test-0123456789abcdef" not in t["intent"] and "[REDACTED]" in t["intent"]
+    assert "sk-test-0123456789abcdef" not in json.dumps(thread_mod.history(project, "chat-secret"))
     long_prompt = "word " * 3000
     hook(project, "chat-long", "beforeSubmitPrompt", prompt=long_prompt)
     t = thread(project, "chat-long")
@@ -610,3 +611,100 @@ def test_plan_comes_from_the_last_cluster_and_never_from_code_fences(project):
         "Next: write the migration\n- Next: run the suite\n")
     assert labels["next"] == ["write the migration", "run the suite"]
     assert labels["decided"] == ["rejected: vector search (adds a heavy dependency)"]
+
+
+# ---------------------------------------------------------------- nothing is lost
+
+def test_every_prompt_and_every_dropped_item_stays_in_the_history(project):
+    conv = "chat-history"
+    prompts = ["ask number %d about the billing module" % i for i in range(20)]
+    for i, p in enumerate(prompts):
+        hook(project, conv, "beforeSubmitPrompt", prompt=p)
+        shell(project, conv, "make step-%d" % i, 0, "ok")
+    t = thread(project, conv)
+    assert len(t["consolidated"]["asks"]) <= thread_mod.CAPS["asks"]
+    rows = thread_mod.history(project, conv)
+    assert [r["item"]["prompt"] for r in rows if r["kind"] == "ask"] == prompts
+    tried = {x["what"] for x in t["consolidated"]["tried"]} | {r["item"]["what"] for r in rows if r["kind"] == "tried"}
+    assert {"$ make step-%d" % i for i in range(20)} <= tried
+    assert "_spill" not in t
+
+
+def test_a_replys_open_line_keeps_the_earlier_open_items(project):
+    conv = "chat-open"
+    hook(project, conv, "beforeSubmitPrompt", prompt="harden the export job")
+    hook(project, conv, "afterAgentResponse", text="Open: retry policy for the export job is undecided")
+    hook(project, conv, "afterAgentResponse", text="Open: staging credentials are missing")
+    assert thread(project, conv)["consolidated"]["open"] == [
+        "staging credentials are missing", "retry policy for the export job is undecided"]
+    hook(project, conv, "afterAgentResponse", text="Done: retry policy for the export job is now exponential")
+    assert thread(project, conv)["consolidated"]["open"] == ["staging credentials are missing"]
+    # A partial result, or one that only shares a word, closes nothing.
+    hook(project, conv, "afterAgentResponse", text="Done: staging credentials are still missing")
+    hook(project, conv, "afterAgentResponse", text="Done: staging")
+    assert thread(project, conv)["consolidated"]["open"] == ["staging credentials are missing"]
+    hook(project, conv, "afterAgentResponse", text="Open: none\nNext: none")
+    c = thread(project, conv)["consolidated"]
+    assert c["open"] == [] and c["next"] == []
+    kinds = [(r["kind"], r["item"]) for r in thread_mod.history(project, conv)]
+    assert ("open", "staging credentials are missing") in kinds
+
+
+def test_a_pruned_thread_is_archived_and_still_found(project, monkeypatch):
+    monkeypatch.setattr(thread_mod, "KEEP_THREADS", 2)
+    hook(project, "chat-old", "beforeSubmitPrompt", prompt="why does the zebra importer skip blank rows")
+    hook(project, "chat-old", "beforeSubmitPrompt", prompt="also cover the quoted header")
+    old = thread_mod.load(project, "chat-old")
+    old["status"] = "done"
+    thread_mod.save(project, old)
+    for i in range(4):
+        t = thread_mod.new_thread("chat-new-%d" % i)
+        t["intent"], t["turn_count"] = "unrelated work %d" % i, 2
+        t["consolidated"]["next"] = ["go on"]
+        thread_mod.save(project, t)
+    assert thread_mod.prune(project) >= 1
+    assert not os.path.isdir(os.path.join(project, ".agent-spec", "sessions", "chat-old"))
+    hit = thread_mod.search(project, "zebra importer blank rows")[0]
+    assert hit[0]["conversation_id"] == "chat-old" and "zebra" in hit[2]
+    assert any(r["item"].get("prompt") == "also cover the quoted header" for r in hit[0]["history"] if r["kind"] == "ask")
+
+
+def test_memory_search_finds_chats_snapshots_and_archived_facts(project):
+    hook(project, "chat-find", "beforeSubmitPrompt", prompt="the walrus cache returns stale prices")
+    spec = os.path.join(project, ".agent-spec")
+    os.makedirs(os.path.join(spec, "memory", "archived"))
+    with open(os.path.join(spec, "memory", "archived", "w1.md"), "w") as fh:
+        fh.write("---\nid: w1\ntype: gotcha\nsubject: walrus cache\ncreated: 2026-01-01\n---\nThe walrus cache never expires.\n")
+    with open(os.path.join(spec, "SESSION-SNAPSHOT.md"), "w") as fh:
+        fh.write("## 2026-12-01 — walrus cache review\n\nMeasured the hit rate.\n")
+    out = subprocess.run([sys.executable, os.path.join(spec, "bin", "agent-spec-memory.py"), "search", "walrus cache"],
+                         cwd=project, capture_output=True, text=True).stdout
+    assert "w1" in out and "(archived)" in out, out
+    assert "chat-find" in out and "walrus cache review" in out, out
+
+
+def test_digest_names_a_newer_finished_chat_before_an_older_open_one(project):
+    old = thread_mod.new_thread("chat-open-old")
+    old.update(intent="finish the exporter", turn_count=3, updated="2026-12-01T10:00:00Z")
+    old["consolidated"]["next"] = ["write the footer"]
+    new = thread_mod.new_thread("chat-done-new")
+    new.update(intent="rename the logo", turn_count=3, status="done", updated="2026-12-02T10:00:00Z")
+    new["consolidated"]["done"] = ["logo renamed"]
+    for t in (old, new):
+        thread_mod.save(project, t)
+    block = "\n".join(thread_mod.digest_block(project))
+    assert "next: write the footer" in block
+    assert "newer chat, finished 2026-12-02" in block and "rename the logo" in block
+
+
+def test_long_chat_intent_leaves_room_for_errors_and_decisions(project):
+    t = thread_mod.new_thread("chat-crowded")
+    t.update(intent="Review every page. " * 60, root_intent="Build the handoff. " * 60,
+             root_started="2026-12-01T00:00:00Z", turn_count=4)
+    t["consolidated"].update(next=["run the suite"], decided=["keep SQLite; one writer"],
+                             errors=[{"turn": 3, "error": "KeyError: 'session'"}])
+    thread_mod.save(project, t)
+    block = thread_mod.digest_block(project)
+    text = "\n".join(block)
+    assert "KeyError: 'session'" in text and "keep SQLite; one writer" in text, text
+    assert sum(len(ln.encode()) + 1 for ln in block) <= thread_mod.DIGEST_CAP

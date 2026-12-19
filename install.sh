@@ -412,12 +412,6 @@ EOF
     ln -sfn "$src" "$dst"
     linked=$((linked + 1))
   done
-  # The package's memory/ docs are about the harness, not this project: no longer copied.
-  for f in README.md CONTEXT-BUDGET.md RAG-SPEC.md; do
-    if [ -f "${project_root}/.agent-spec/memory/$f" ] && cmp -s "${REPO_DIR}/memory/$f" "${project_root}/.agent-spec/memory/$f"; then
-      rm -f "${project_root}/.agent-spec/memory/$f"
-    fi
-  done
   if [ "${COPY_FRAMEWORK:-false}" = "true" ]; then
     echo -e "  ${GREEN}✓${NC} .agent-spec/ framework docs copied (--copy-framework-docs)"
   else
@@ -446,6 +440,7 @@ EOF
   mkdir -p "${project_root}/.agent-spec/bin"
   cp "${REPO_DIR}/bin/agent-spec-index.sh" "${project_root}/.agent-spec/bin/agent-spec-index"
   cp "${REPO_DIR}/bin/graphify-build.py"   "${project_root}/.agent-spec/bin/graphify-build.py"
+  cp "${REPO_DIR}/bin/aspec_style.py"      "${project_root}/.agent-spec/bin/aspec_style.py"
   cp "${REPO_DIR}/bin/graphify-cli.py"     "${project_root}/.agent-spec/bin/graphify-cli.py"
   cp "${REPO_DIR}/bin/graphify-mesh.py"    "${project_root}/.agent-spec/bin/graphify-mesh.py"
   cp "${REPO_DIR}/bin/agent-spec-digest.py" "${project_root}/.agent-spec/bin/agent-spec-digest.py"
@@ -458,6 +453,7 @@ EOF
   rm -rf "${project_root}/.agent-spec/bin/aspec_memory"
   cp -R "${REPO_DIR}/bin/aspec_memory" "${project_root}/.agent-spec/bin/aspec_memory"
   rm -rf "${project_root}/.agent-spec/bin/aspec_memory/__pycache__"
+  cp "${REPO_DIR}/bin/agent-spec-upkeep.py" "${project_root}/.agent-spec/bin/agent-spec-upkeep.py"
   cp "${REPO_DIR}/bin/agent-spec-tokens.py" "${project_root}/.agent-spec/bin/agent-spec-tokens.py"
   cp "${REPO_DIR}/bin/agent-spec-doctor.py" "${project_root}/.agent-spec/bin/agent-spec-doctor.py"
   cp "${REPO_DIR}/bin/agent-spec-receipt.py" "${project_root}/.agent-spec/bin/agent-spec-receipt.py"

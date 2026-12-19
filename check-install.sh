@@ -152,7 +152,9 @@ if [ $# -ge 1 ]; then
     .agent-spec/bin/agent-spec-digest.py \
     .agent-spec/bin/agent-spec-tokens.py \
     .agent-spec/bin/agent-spec-doctor.py \
-    .agent-spec/bin/agent-spec-receipt.py
+    .agent-spec/bin/agent-spec-receipt.py \
+    .agent-spec/bin/agent-spec-thread.py \
+    .agent-spec/bin/agent-spec-upkeep.py
   do
     if [ -e "$check_root/$f" ]; then
       echo "  OK: $f"

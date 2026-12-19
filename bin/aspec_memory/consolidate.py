@@ -37,7 +37,7 @@ from .store import (
     set_status,
     write_index,
 )
-from .links import ARCHIVED, FORGOTTEN, _PATH_RE, _move
+from .links import ARCHIVED, FORGOTTEN, _PATH_RE, _move, load_links
 from .reinforce import _load_stats, _rule_check, observed_sessions, write_rule_proposal
 
 
@@ -400,6 +400,85 @@ def _check_text(new_text, olds):
     return None
 
 
+def _reshape(text):
+    """Put an over-long rule line into the crux format instead of rejecting a sound merge for its
+    layout: the first clause that fits is the rule, the rest moves under **Why:**. Words are only
+    moved, so every check on content still applies; text that cannot be split is returned as is."""
+    lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
+    if not lines or len(lines[0]) <= RULE_CHARS:
+        return text
+    for pattern in (r"(?<=[.!?])\s+", r";\s+", r"\s+(?:—|--)\s+", r",?\s+(?=because |since |so that )"):
+        cuts = [m for m in re.finditer(pattern, lines[0]) if 20 <= m.start() <= RULE_CHARS - 1]
+        if not cuts:
+            continue
+        rule, rest = lines[0][:cuts[-1].start()].rstrip(), lines[0][cuts[-1].end():].strip()
+        if rule.count("`") % 2 or not rest:
+            continue
+        tail = lines[1:]
+        if tail and tail[0].startswith("**Why:**"):
+            tail[0] = "**Why:** %s %s" % (rest, tail[0][len("**Why:**"):].strip())
+        else:
+            tail.insert(0, "**Why:** " + rest[0].upper() + rest[1:])
+        return "\n".join([rule if rule[-1] in ".!?" else rule + "."] + tail)
+    return text
+
+
+# Facts past the cap that nothing has ever used leave for memory/archived/. It needs no model: a
+# local model may only propose retirements, so without this step a project with no cursor-agent
+# grew without limit (this repo: 53 active facts, then 70, 72 and 73 over four runs, cap 40).
+OVERFLOW_MIN_AGE_DAYS = 14
+OVERFLOW_PER_RUN = 10
+
+
+def archive_overflow(dry_run=False):
+    """Over FACT_CAP, move the facts with the least evidence behind them to memory/archived/, where
+    `search` still finds them and `restore` brings them back. Returns the facts moved.
+
+    Never a constraint, a fact with a measured hit, one younger than OVERFLOW_MIN_AGE_DAYS, one a
+    person restored or gave an expiry date, or one already waiting for a decision. So the count can
+    stay over the cap when every fact has earned its place."""
+    facts = [f for f in load_facts() if is_active(f)]
+    waiting = _pending_retires()
+    over = len([f for f in facts if f["id"] not in waiting]) - FACT_CAP
+    if over <= 0:
+        return []
+    stats = _load_stats()["facts"]
+    kept = set(_read_state().get("restored") or [])
+
+    linked = {i["id"] for i in load_links().get("items", []) if i.get("kind") == "fact"
+              and any(e[0] in ("mentions", "source") for e in i["edges"])}
+
+    def evidence(f):
+        # A hit needs a file link, so only a linked fact that was shown and never matched has
+        # evidence against it; a fact about no file says nothing either way and goes by age.
+        shown = len((stats.get(f["id"]) or {}).get("injected") or []) if f["id"] in linked else 0
+        return (f.get("confidence") == "HIGH", -shown, bool(f.get("addresses")), f.get("created") or "")
+
+    pool = [f for f in facts
+            if f.get("type") != "constraint" and f["id"] not in waiting and f["id"] not in kept
+            and not f.get("expires") and not (stats.get(f["id"]) or {}).get("hits")
+            and (_age_days(f.get("created")) or 0) >= OVERFLOW_MIN_AGE_DAYS]
+    doomed = sorted(pool, key=evidence)[:min(over, OVERFLOW_PER_RUN)]
+    if doomed and not dry_run:
+        run = {"ts": _now(), "model": "cap", "applied": [], "proposed": [], "rejected": []}
+        for f in doomed:
+            _move(f["path"], ARCHIVED)
+            run["applied"].append({"op": "archive", "new_id": f["id"], "replaced": [f["id"]], "subject": f.get("subject"),
+                                   "reason": "over the cap of %d active facts and never matched a chat's files; "
+                                             "still in search, `restore %s` brings it back" % (FACT_CAP, f["id"])})
+        write_index()
+        with open(CONSOLIDATION_RUNS, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(run, ensure_ascii=False) + "\n")
+    return doomed
+
+
+def keep_restored(fid):
+    """Remember that a person brought `fid` back, so the cap never archives it again."""
+    state = _read_state()
+    state["restored"] = sorted(set(state.get("restored") or []) | {fid})
+    _write_state(state)
+
+
 def _trusted_to_retire(model):
     return str(model or "").startswith(TRUSTED_RETIRE) or os.environ.get("AGENT_SPEC_TRUST_LOCAL_MODEL") == "1"
 
@@ -516,6 +595,8 @@ def apply_actions(actions, model="in-chat", mark_staged=True, retire_budget=None
         if not 3 <= len(subject) <= 80:
             reject(a, "subject must be 3-80 characters")
             continue
+        if op == "merge":  # a rewrite exists to fix the format, so one that does not is refused
+            text = _reshape(text)
         why = _check_text(text, olds)
         if why is None and op == "rewrite" and text.strip() == olds[0].get("body", "").strip() \
                 and subject == olds[0].get("subject"):
@@ -720,9 +801,12 @@ def consolidation_digest_line():
 def undo_consolidation(new_id):
     fact = next((f for f in load_facts() if f.get("id") == new_id), None)
     retired = os.path.join(FORGOTTEN, new_id + ".md")
+    if fact is None and not os.path.isfile(retired):  # moved out by archive_overflow
+        retired = os.path.join(ARCHIVED, new_id + ".md")
     if fact is None and os.path.isfile(retired):  # LL-021: a retirement is undone by bringing the fact back
         os.makedirs(FACTS, exist_ok=True)
         os.replace(retired, os.path.join(FACTS, new_id + ".md"))
+        keep_restored(new_id)
         write_index()
         return "undid the retirement of %s: it is active again" % new_id, 0
     if fact is None:

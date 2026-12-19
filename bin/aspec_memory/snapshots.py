@@ -3,6 +3,7 @@
 Split from bin/agent-spec-memory.py (H-083); the command line is unchanged."""
 import argparse
 import glob
+import gzip
 import json
 import os
 import re
@@ -295,8 +296,7 @@ def cmd_handoff(args):
     else:
         text = (text.rstrip("\n") + "\n\n" if text.strip() else "") + section + "\n"
     os.makedirs(SPEC, exist_ok=True)
-    with open(SNAPSHOT, "w", encoding="utf-8") as fh:
-        fh.write(text)
+    _write_atomic(SNAPSHOT, text)  # a crash mid-write would lose every earlier section
     if os.path.abspath(src) == os.path.abspath(HANDOFF):
         os.remove(src)  # a one-shot input; its content now lives in the snapshot
     print("snapshot: section added to %s" % os.path.relpath(SNAPSHOT, ROOT))
@@ -312,6 +312,32 @@ def cmd_handoff(args):
                                   args.expires_days)
     cmd_rotate(argparse.Namespace(force=False))
     return code
+
+
+def search_sections(query, limit=3):
+    """[(heading, file, summary)] of the snapshot sections, live, archived and compressed, that
+    carry at least half of the query's words; best first, then newest."""
+    words = list(dict.fromkeys(w.lower() for w in re.findall(r"[A-Za-z0-9_]{3,}", query)))
+    names = [SNAPSHOT] if os.path.exists(SNAPSHOT) else []
+    if os.path.isdir(ARCHIVE):
+        names += [os.path.join(ARCHIVE, n) for n in sorted(os.listdir(ARCHIVE))
+                  if n.startswith("snapshots-") and n.endswith((".md", ".md.gz"))]
+    hits = []
+    for path in names if words else []:
+        try:
+            with (gzip.open(path, "rt", encoding="utf-8") if path.endswith(".gz")
+                  else open(path, encoding="utf-8")) as fh:
+                text = fh.read()
+        except (OSError, EOFError, UnicodeDecodeError):
+            continue
+        for sec in _split_snapshot(text)[1]:
+            low = sec.lower()
+            n = sum(1 for w in words if w in low)
+            if n and n * 2 >= len(words):
+                head, _, body = sec.partition("\n")
+                hits.append((n, _heading_name(head), os.path.relpath(path, ROOT), _summary_line(body) or ""))
+    hits.sort(key=lambda h: (h[0], h[1]), reverse=True)
+    return [h[1:] for h in hits[:limit]]
 
 
 def cmd_snapshots(args):
@@ -626,7 +652,16 @@ def retain_snapshots(older_than_days=RETAIN_DAYS, dry_run=False, stage=True):
             if new != body:
                 _write_atomic(path, new)
     for n in res["files"]:
-        os.remove(os.path.join(ARCHIVE, n))
+        # The distillation is a regex's choice, so the original stays, compressed and out of the
+        # index: `search` still reads it.
+        src = os.path.join(ARCHIVE, n)
+        with open(src, "rb") as fh:
+            raw = fh.read()
+        tmp = src + ".gz.tmp"
+        with gzip.open(tmp, "wb") as fh:
+            fh.write(raw)
+        os.replace(tmp, src + ".gz")
+        os.remove(src)
     if stage and fresh:
         res["staged"] = _stage_learnings(fresh)
     return res
@@ -713,13 +748,19 @@ def cmd_hygiene(args):
     when due (LL-006). The P1 steps are deterministic; P2 calls a model only when due. With --log,
     one row in metrics/automation.jsonl when something changed or failed, none when nothing did."""
     from .reinforce import reinforce  # deferred: reinforce imports this module
-    from .consolidate import _log_automation, consolidate_run, consolidation_tick  # deferred: consolidate imports this module
+    from .consolidate import _log_automation, archive_overflow, consolidate_run, consolidation_tick  # deferred: consolidate imports this module
     started = datetime.now()
     parts, status = [], "ok"
     try:
         salvaged = salvage_handoff(args.session)
         if salvaged:
             parts.append("%s an orphan HANDOFF.md" % salvaged)
+        if args.log and _automation_enabled("learn-directives"):
+            from .directives import learn  # deferred: directives imports this package's store
+            mod = _thread_module()
+            learned = learn(mod, ROOT) if mod is not None and hasattr(mod, "history") else []
+            if learned:
+                parts.append("learned %d standing instruction(s)" % len(learned))
         doomed = archive_retired()
         if doomed:
             parts.append("archived %d retired fact(s)" % len(doomed))
@@ -749,6 +790,9 @@ def cmd_hygiene(args):
         try:
             consolidation_tick()
             consolidate_run(log=True, session=args.session)
+            moved = archive_overflow()  # after the model: a merge keeps more than an archive does
+            if moved:
+                parts.append("archived %d unused fact(s) over the cap" % len(moved))
         except (OSError, ValueError) as exc:
             _log_automation("learn-consolidate", "failed", "%s: %s" % (type(exc).__name__, exc), started, args.session)
     try:

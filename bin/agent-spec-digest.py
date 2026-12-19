@@ -443,6 +443,15 @@ def doctor_line():
     return out.stdout.strip()[:200]
 
 
+def style_line():
+    """How this project's code is written, measured by the last graph build (bin/aspec_style.py)."""
+    try:
+        with open(os.path.join(SPEC, "graph", "style.json"), encoding="utf-8") as fh:
+            return " ".join(str(json.load(fh).get("line") or "").split())[:240]
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
 def staged_learning_line():
     """Surfaces the first pending correction from zero-touch distillation. Friction rows (LL-008,
     they carry a `key`) are left to background consolidation: they never cost a chat bytes."""
@@ -461,12 +470,31 @@ def staged_learning_line():
     return ""
 
 
+def start_upkeep():
+    """Start the background upkeep when its last pass is over a day old: a chat that crashed, or a
+    client with no sessionEnd hook, otherwise never consolidates memory or loads the database.
+    Detached and fail-open; costs one small file read when it is not due."""
+    script = os.path.join(SPEC, "bin", "agent-spec-upkeep.py")
+    if os.environ.get("AGENT_SPEC_UPKEEP") == "0" or not os.path.isfile(script):
+        return
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("agent_spec_upkeep", script)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        if mod.stale(ROOT):
+            mod.start(ROOT)
+    except Exception:  # noqa: BLE001 — upkeep must never cost a chat its digest
+        pass
+
+
 def build_digest():
     """Assemble the digest text, or "" when this is not an agent-spec project."""
     if not os.path.isdir(SPEC):
         return ""
 
     graph_status = ensure_fresh_graph()
+    start_upkeep()
 
     out = ["<agent-spec-digest>"]
 
@@ -484,6 +512,10 @@ def build_digest():
     cap = MAX_BYTES + max(0, thread_bytes - RESUME_CAP)
 
     out.append(graph_line())
+    style = style_line()
+    if style:  # its bytes are added to the cap, so it never pushes a fact out
+        out.append(style)
+        cap += len(style) + 1
     if graph_status:
         out.append("graph: " + graph_status)
     mesh = mesh_line()

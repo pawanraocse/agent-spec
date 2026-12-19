@@ -100,8 +100,9 @@ separate git decision.
 |---|---|---|---|
 | Chat opens | `sessionStart` → `cursor-session-start.py` | `agent-spec-digest.py`: the last chat's thread first ([§4.1](#41-session-thread-handoff)), incremental graph refresh (fail-open after 3 s), doctor status, ranked facts, staged-learning line | A digest of about 2.5 KB (cap 2,600 B, plus up to 700 B when a thread is resumed) injected into context |
 | Every tool call | `preToolUse` → `cursor-pre-tool-use.py` | Guards: whole-file reads of big files, secret paths (quarantine), risky edits (risk gate); one-shot nudges toward the graph or ranged reads | `allow`, a nudge, or a block; guard rows in `metrics/events.jsonl` |
+| Chat opens, last upkeep over 24 h old | Digest → `agent-spec-upkeep.py` (detached) | Rotate, hygiene, retention, database load: the same work as a clean chat end ([§4.2](#42-background-upkeep)) | `.agent-spec/.upkeep.json`, `metrics/automation.jsonl` |
 | Every traced hook | `cursor-event.py` | Appends the documented hook fields; prompt, shell, edit, failure, reply and stop events also update the chat's thread | `metrics/events.jsonl` (request traces, [§7.3](#73-request-traces)), `sessions/<chat>/thread.json` |
-| Chat ends | `stop` / `sessionEnd` → `cursor-session-end.py` | Session receipt; experience row unless trivial (≤1 prompt and 0 tools); friction staging; detached `agent-spec-memory.py hygiene --log` | `metrics/receipts`, `.agent-spec/memory/staged-candidates.jsonl`, consolidation when due |
+| Chat ends | `stop` / `sessionEnd` → `cursor-session-end.py` | Session receipt; experience row unless trivial (≤1 prompt and 0 tools); friction staging; detached `agent-spec-upkeep.py` (harness update when the clone is newer, hygiene, database load) | `metrics/receipts`, `.agent-spec/memory/staged-candidates.jsonl`, consolidation when due |
 | Branch switch, pull, rebase | git hooks | Incremental graph rebuild in the background | Fresh graph |
 | Context grows past about 80k tokens | Digest follow-up on a human prompt | Suggests `/agent-spec-compact` or `/agent-spec-snapshot` | One line, once |
 
@@ -150,6 +151,32 @@ next, open, latest ask, last two errors, recent attempts, decisions and files, l
 priority in whole lines within 1,300 B. It sits before the cut, so `[truncated]` never reaches it.
 With no thread (hooks off, older install) the digest falls back to the newest snapshot section.
 `SESSION-SNAPSHOT.md` remains the human history; resume state lives only in the thread.
+
+**Bounded, not lossy.** The caps above bound what the digest reads, never what is kept:
+
+| What leaves the record | Where it goes |
+|---|---|
+| Every prompt, in full; list items past a cap; a replaced error or result; a replaced plan; turns older than six | `.agent-spec/sessions/<chat>/history.jsonl` |
+| A thread past the 40 kept | One line in `.agent-spec/sessions/archive.jsonl`, with its history |
+| A month of snapshots past retention | `.agent-spec/memory/snapshots/snapshots-YYYY-MM.md.gz`, beside the distilled `LEARNINGS.md` |
+
+`agent-spec-memory.py search` reads all of them, plus archived facts; `agent-spec-thread.py show --all`
+prints one chat with its history. A reply's `Open:` line adds to the open list instead of replacing it;
+a `Done:` or `Verified:` line closes an open item when it carries at least 70% of its words (and three
+or more) and has no "not", "still" or "partly" in it. "Open: none" empties the list. Closed and
+replaced items go to the history too.
+
+When the resumed chat is older than one that has finished since, the digest names the newer chat, so
+"last session" never hides later work.
+
+### 4.2 Background upkeep
+
+`agent-spec-upkeep.py` runs, in order: `update` (chat end only: re-registers when the clone's `VERSION`
+differs from the project's stamp), `rotate`, `hygiene`, `retain`, `ingest`. Each step is its own process
+with a time limit, so one failure does not stop the next. Three things start it, always detached: the
+sessionEnd hook, the digest when the last pass is over 24 h old, and `agent-spec-ensure.py` on setup.
+A lock prevents overlap and expires after 30 minutes. `AGENT_SPEC_UPKEEP=0` turns it off; every step
+also obeys its switch on the Automations page. `--status` prints the last pass.
 
 ## 5. Graphify: the code graph
 
@@ -267,6 +294,13 @@ A fact earns standing from measured use, not from age.
   when that passes. **Extend** on the dashboard, or `agent-spec-memory.py extend <id> --days N`,
   keeps it.
 
+**Over the cap.** After consolidation, `archive_overflow()` moves facts past the 40-fact cap to
+`.agent-spec/memory/archived/`, at most 10 per pass, those with evidence against them first (linked to files, shown
+often, never matched), then the oldest. It never takes a constraint, a fact with a hit, one younger than
+14 days, one with an expiry date, or one a person restored. It needs no model, so a project without
+cursor-agent stays bounded. A merge whose rule line is over 160 characters is split into rule and
+**Why:** before the validator sees it; that limit alone had rejected 74 merges in this repository.
+
 ### 6.5 Friction capture
 
 At session end, `agent-spec-receipt.py` stages three kinds of repeated friction:
@@ -277,6 +311,22 @@ At session end, `agent-spec-receipt.py` stages three kinds of repeated friction:
 
 Each row is keyed by a signature. It is shown to consolidation only once it repeats in 2 or more
 sessions, so one-off noise never becomes a fact.
+
+A missing path names the file that has the same name today, when there is one.
+
+**Corrections.** A prompt counts as a correction when it opens with one ("no, …", "undo") or says so in
+its first two sentences ("you removed the export", "still fails"). "No problem" and "stop the server" do not.
+
+**Standing instructions** (`aspec_memory/directives.py`, every hygiene pass). A sentence from the thread
+history becomes a fact, in the user's words, when it says it outlives the task ("from now on", "in this
+repo", "we always", "I prefer"), or when the same plain "always / never / don't" appears in two chats.
+Questions, quotes, code and pasted blocks are skipped. A contradicting instruction replaces the earlier
+one; one that a person removed is not learned again.
+
+**Code style** (`bin/aspec_style.py`, every full graph build). Indent, quotes, semicolons, function names,
+type hints, string formatting, docstrings, exports and test layout are counted per language from up to
+200 git-tracked files, so a downloaded folder never sets the style. A pattern is reported only when at least 75% agree. The result is `graph/style.json`, a table in
+`CONVENTIONS.md`, and one digest line of at most 240 B whose bytes are added to the cap.
 
 ### 6.6 Learned rules
 

@@ -8,6 +8,9 @@ chat resumes from.
 
     .agent-spec/sessions/<conversation>/thread.json   the source of truth
     .agent-spec/sessions/<conversation>/thread.md     a rendered view for humans and `show`
+    .agent-spec/sessions/<conversation>/history.jsonl every prompt in full, and whatever a capped
+                                                      list dropped or a newer plan replaced
+    .agent-spec/sessions/archive.jsonl                one line per pruned thread; `search` reads it
 
 Writers:
   * hooks/cursor-event.py calls apply_event() on beforeSubmitPrompt (the prompt, verbatim),
@@ -22,13 +25,15 @@ its own byte budget, so the global cut never reaches it.
 
 Bounded by design: the intent and each prompt are capped, only the last MAX_TURNS turns keep
 their detail (older ones are already folded into the consolidated lists), every list has a
-cap, and only KEEP_THREADS thread folders are kept.
+cap, and only KEEP_THREADS thread folders are kept. Bounded is not lossy: what leaves the record
+goes to history.jsonl, and a pruned thread to archive.jsonl, both outside the digest.
 
 Stdlib only. Every public entry point is fail-open for its callers: hooks wrap it, and a bad
 record is treated as absent, never as an error.
 
-    CLI: agent-spec-thread.py show [--id ID] [--json]
+    CLI: agent-spec-thread.py show [--id ID] [--json] [--all]   --all adds history.jsonl
          agent-spec-thread.py list
+         agent-spec-thread.py search <words>    every chat, pruned ones included
          agent-spec-thread.py note [--id ID] [--tried T --result R] [--decided D] [--next N]
                                    [--open O] [--load L] [--status S] [--intent I] [--file F]
          agent-spec-thread.py close [--id ID] [--status done|abandoned]
@@ -53,11 +58,14 @@ PROMPT_MAX = 2000          # chars of each later prompt kept, verbatim
 ERROR_MAX = 400            # chars of one error string, verbatim
 WHAT_MAX = 200             # chars of one "tried" description
 ITEM_MAX = 300             # chars of one decided / next / open item
-CAPS = {"tried": 12, "errors": 5, "files": 15, "decided": 8, "next": 4, "open": 6, "done": 8, "asks": 3}
+CAPS = {"tried": 12, "errors": 5, "files": 15, "decided": 8, "next": 4, "open": 6, "done": 8, "asks": 6}
 TURN_TRIED_MAX = 10
 RECENT_S = 900             # a CLI call with no --id picks the thread updated this recently
 CALLER_S = 120             # the preToolUse hook's caller marker is trusted this long
 CALLER_FILE = ".caller.json"
+HISTORY_FILE = "history.jsonl"
+ARCHIVE_FILE = "archive.jsonl"
+RESOLVED_OVERLAP = 0.7     # share of an open item's words a "done" line must carry to close it
 OTHER_DAYS = 14            # other open threads listed in the digest, by age
 LINK_S = 12 * 3600         # a new chat links to an open thread this recent on evidence alone
 CLUSTER_GAP = 3            # `Next:` / `Open:` lines further apart start a new cluster; the last wins
@@ -204,6 +212,10 @@ def save(root: str, thread: dict, render_md: bool = True) -> None:
     """Atomic write of thread.json (and thread.md): a reader never sees half a record."""
     folder = os.path.join(sessions_dir(root), _safe_id(thread["conversation_id"]))
     os.makedirs(folder, exist_ok=True)
+    spilled = thread.pop("_spill", None)
+    if spilled:  # before thread.json: a crash between the two repeats a line, never loses one
+        with open(os.path.join(folder, HISTORY_FILE), "a", encoding="utf-8") as fh:
+            fh.write("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in spilled))
     out = [("thread.json", json.dumps(thread, indent=1, ensure_ascii=False) + "\n")]
     if render_md:
         out.append(("thread.md", render(thread)))
@@ -212,6 +224,48 @@ def save(root: str, thread: dict, render_md: bool = True) -> None:
         with open(tmp, "w", encoding="utf-8") as fh:
             fh.write(text)
         os.replace(tmp, os.path.join(folder, name))
+
+
+def _spill(thread: dict, kind: str, item) -> None:
+    """Queue one item for history.jsonl; save() writes it."""
+    thread.setdefault("_spill", []).append({"ts": _now(), "kind": kind, "item": item})
+
+
+def _read_jsonl(path: str) -> list:
+    out = []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    out.append(row)
+    except OSError:
+        pass
+    return out
+
+
+def history(root: str, conv: str) -> list:
+    """Everything a thread's capped record let go of, oldest first."""
+    return _read_jsonl(os.path.join(sessions_dir(root), _safe_id(conv), HISTORY_FILE))
+
+
+def archived(root: str) -> list:
+    """Pruned threads, oldest first; each has the fields render() needs."""
+    return [t for t in _read_jsonl(os.path.join(sessions_dir(root), ARCHIVE_FILE)) if t.get("conversation_id")]
+
+
+def _archive(root: str, t: dict) -> None:
+    """Append a thread to archive.jsonl before its folder goes: all of it except the per-turn log,
+    plus every prompt and dropped item from its history. Raises OSError, so a thread that could
+    not be archived is not deleted."""
+    row = {k: v for k, v in t.items() if k != "turns"}
+    row["turns"] = []
+    row["history"] = history(root, t["conversation_id"])
+    with open(os.path.join(sessions_dir(root), ARCHIVE_FILE), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
 class _Lock:
@@ -280,7 +334,7 @@ def prune(root: str, keep: int | None = None, protect: str | None = None) -> int
     trivial ones. `protect` (the thread just created) is always kept: a new chat is trivial
     until its first attempt, and threads stay open unless a skill closes them, so without it
     a full store would delete each new chat's thread, and its verbatim intent, on creation.
-    Returns how many were removed."""
+    A pruned thread moves to archive.jsonl first. Returns how many were removed."""
     keep = KEEP_THREADS if keep is None else keep
     threads = all_threads(root)
     if len(threads) <= keep:
@@ -292,6 +346,7 @@ def prune(root: str, keep: int | None = None, protect: str | None = None) -> int
     for t in ranked[keep:]:
         folder = os.path.join(sessions_dir(root), _safe_id(t["conversation_id"]))
         try:
+            _archive(root, t)
             for name in os.listdir(folder):
                 os.remove(os.path.join(folder, name))
             os.rmdir(folder)
@@ -308,12 +363,65 @@ def _clip(text, cap: int) -> str:
     return s if len(s) <= cap else s[:cap - 1].rstrip() + "…"
 
 
-def _push(lst: list, item, cap: int, key=None) -> None:
-    """Append `item`, dropping an earlier equal one (by `key`), keep the newest `cap`."""
+def _push(lst: list, item, cap: int, key=None) -> list:
+    """Append `item`, dropping an earlier equal one (by `key`), keep the newest `cap`. Returns what
+    was lost: entries past the cap, and an earlier equal one whose content differed."""
     k = key(item) if key else item
+    lost = [x for x in lst if key and key(x) == k and x != item]
     lst[:] = [x for x in lst if (key(x) if key else x) != k]
     lst.append(item)
+    lost += lst[:-cap]
     del lst[:-cap]
+    return lost
+
+
+def _keep(thread: dict, kind: str, item, key=None) -> None:
+    """_push onto a consolidated list; whatever it drops goes to the history."""
+    for lost in _push(thread["consolidated"][kind], item, CAPS[kind], key=key):
+        if kind not in ("asks", "files"):  # every ask is logged on arrival; files are in git
+            _spill(thread, kind, lost)
+
+
+NONE_RE = re.compile(r"(?i)^\W*(?:none|nothing(?: (?:open|left|pending|else))?|n/?a|no (?:open items|blockers))\W*$")
+_WORD = re.compile(r"[A-Za-z0-9_./-]{3,}")
+# A "done" line that also says something is not done closes nothing.
+_PARTIAL = re.compile(r"(?i)\b(?:not|no|never|still|except|but|partly|partial|fail\w*|todo|pending|without)\b|n't\b")
+
+
+def _real(items) -> list:
+    """`items` without "none" / "nothing left", which say the list is empty, not what is on it."""
+    return [i for i in items or () if not NONE_RE.match(str(i))]
+
+
+def _set_plan(thread: dict, kind: str, items, merge: bool) -> None:
+    """Put `items` first in `next` or `open`. A handoff states the whole list (merge=False); a
+    reply's `Open:` line usually names only what that turn met, so the earlier open items stay
+    behind it (merge=True) until a `Done:` line or a handoff closes them. "none" empties the
+    list. Whatever leaves goes to the history."""
+    c = thread["consolidated"]
+    new = list(dict.fromkeys(_clip(i, ITEM_MAX) for i in _real(items)))
+    old = list(c.get(kind) or [])
+    kept = new + [x for x in old if x not in new] if merge and new else new
+    c[kind] = kept[:CAPS[kind]]
+    for x in list(dict.fromkeys(old + new)):
+        if x not in c[kind]:
+            _spill(thread, kind, x)
+
+
+def _close_open(thread: dict, done) -> None:
+    """Drop the open items a "done" line covers: RESOLVED_OVERLAP of the item's words, and at least
+    three of them, so "Done: tests" never closes "tests for the retry path are missing"."""
+    c = thread["consolidated"]
+    words = [set(w.lower().strip("./-") for w in _WORD.findall(str(d))) for d in done or ()
+             if not _PARTIAL.search(str(d))]
+    left = []
+    for item in c.get("open") or []:
+        mine = set(w.lower().strip("./-") for w in _WORD.findall(item))
+        if any(len(mine & w) >= max(3, RESOLVED_OVERLAP * len(mine)) for w in words):
+            _spill(thread, "open-closed", item)
+        else:
+            left.append(item)
+    c["open"] = left
 
 
 def _as_dict(val):
@@ -377,7 +485,8 @@ def shell_outcome(tool_output) -> tuple:
 
 
 def extract_labels(text: str) -> dict:
-    """{"next": [...], "decided": [...], "open": [...], "result": [...]} from labelled reply lines.
+    """{"next": [...], "decided": [...], "open": [...], "result": [...]} from labelled reply lines;
+    "closed" repeats the result lines labelled Done or Verified, the ones that may close open items.
 
     Lines inside ``` fences are skipped: a quoted log, doc or example is not this reply's plan.
     `next` and `open` replace the plan, so only their last cluster counts (labelled lines with at
@@ -404,6 +513,8 @@ def extract_labels(text: str) -> dict:
             body = "%s: %s" % (m.group(1).lower(), body)
         if kind and len(body) >= 3:
             hits.append((i, kind, body))
+            if m.group(1).lower() in ("done", "verified"):
+                hits.append((i, "closed", body))
     out = {}
     for kind in ("next", "open"):
         idx = [i for i, k, _ in hits if k == kind]
@@ -448,20 +559,21 @@ def _turn_result(turn: dict) -> str:
 
 def _record_try(thread: dict, what: str, result: str, error: str = "") -> None:
     turn = _turn(thread)
-    c = thread["consolidated"]
     entry = {"what": _clip(what, WHAT_MAX), "result": result, "turn": turn["n"]}
     _push(turn["tried"], entry, TURN_TRIED_MAX, key=lambda x: x["what"])
-    _push(c["tried"], dict(entry), CAPS["tried"], key=lambda x: x["what"])
+    _keep(thread, "tried", dict(entry), key=lambda x: x["what"])
     if error:
         err = {"what": entry["what"], "error": _clip(error, ERROR_MAX), "turn": turn["n"]}
         _push(turn["errors"], err, 5, key=lambda x: x["error"])
-        _push(c["errors"], dict(err), CAPS["errors"], key=lambda x: x["error"])
+        _keep(thread, "errors", dict(err), key=lambda x: x["error"])
 
 
 def _compact_turns(thread: dict) -> None:
     """Only the last MAX_TURNS turns keep their detail; their attempts and errors are already in
     the consolidated lists, so older turns are dropped whole."""
     if len(thread["turns"]) > MAX_TURNS:
+        for t in thread["turns"][:-MAX_TURNS]:
+            _spill(thread, "turn", {k: t.get(k) for k in ("n", "ts", "result", "reply", "stop", "said") if t.get(k)})
         del thread["turns"][:-MAX_TURNS]
 
 
@@ -597,13 +709,15 @@ def apply_event(root: str, row: dict, data: dict, redact_fn=None) -> dict | None
                                     "prompt": _clip(prompt, PROMPT_MAX), "tried": [], "errors": [],
                                     "reply": None, "stop": None, "result": None})
             _compact_turns(thread)
+            if prompt.strip():  # in full, whatever the record's caps keep of it
+                _spill(thread, "ask", {"turn": thread["turn_count"], "prompt": _clip(prompt, INTENT_MAX)})
             # Every prompt: the user may switch branch mid-chat, and resume matches on the latest.
             thread["branch"] = git_branch(root) or thread.get("branch")
             if thread.get("intent") is None and prompt.strip():
                 _set_intent(root, thread, prompt, "prompt")
             elif prompt.strip():
-                _push(thread["consolidated"]["asks"], {"turn": thread["turn_count"], "prompt": _clip(prompt, 1000)},
-                      CAPS["asks"], key=lambda x: x["turn"])
+                _keep(thread, "asks", {"turn": thread["turn_count"], "prompt": _clip(prompt, 1000)},
+                      key=lambda x: x["turn"])
         elif event in ("postToolUse", "postToolUseFailure"):
             obj = _as_dict(data.get("tool_input")) or {}
             failed = event == "postToolUseFailure"
@@ -617,7 +731,7 @@ def apply_event(root: str, row: dict, data: dict, redact_fn=None) -> dict | None
                 verb = "delete" if tool in DELETE_TOOLS else "edit"
                 _record_try(thread, "%s %s" % (verb, path or "?"), "fail" if failed else "ok", error)
                 if path and not failed:
-                    _push(thread["consolidated"]["files"], path, CAPS["files"])
+                    _keep(thread, "files", path)
                     _link_by_file(root, thread, path)
             elif tool in TASK_TOOLS:
                 what = "subagent %s: %s" % (obj.get("subagent_type") or "?", rd(str(obj.get("description") or "")))
@@ -632,22 +746,22 @@ def apply_event(root: str, row: dict, data: dict, redact_fn=None) -> dict | None
                 turn = _turn(thread)
                 if not any(t["what"] == "edit " + path for t in turn["tried"]):
                     _record_try(thread, "edit " + path, "ok")
-                _push(thread["consolidated"]["files"], path, CAPS["files"])
+                _keep(thread, "files", path)
                 _link_by_file(root, thread, path)
         elif event == "afterAgentResponse":
             text = rd(str(data.get("text") or ""))
             turn = _turn(thread)
             turn["reply"] = _first_line(text)
             labels = extract_labels(text)
-            c = thread["consolidated"]
             if labels.get("next"):
-                c["next"] = labels["next"][:CAPS["next"]]  # the latest plan replaces the old one
+                _set_plan(thread, "next", labels["next"], merge=False)  # the latest plan replaces the old one
             for item in labels.get("decided", []):
-                _push(c["decided"], item, CAPS["decided"])
-            if labels.get("open"):
-                c["open"] = labels["open"][:CAPS["open"]]
+                _keep(thread, "decided", item)
             if labels.get("result"):
                 turn["said"] = labels["result"][:2]
+                _close_open(thread, labels.get("closed"))
+            if labels.get("open"):
+                _set_plan(thread, "open", labels["open"], merge=True)
             turn["result"] = _turn_result(turn)
         elif event == "stop":
             turn = _turn(thread)
@@ -717,14 +831,16 @@ def apply_note(thread: dict, *, tried=None, result=None, decided=(), next_=(), o
         res = (result or "noted").strip()
         _record_try(thread, tried, "fail" if res.lower().startswith(("fail", "error")) else res,
                     res if res.lower().startswith(("fail", "error")) else "")
-    for item in decided or ():
-        _push(c["decided"], _clip(item, ITEM_MAX), CAPS["decided"])
-    for item in done or ():
-        _push(c["done"], _clip(item, ITEM_MAX), CAPS["done"])
+    for item in _real(decided):
+        _keep(thread, "decided", _clip(item, ITEM_MAX))
+    for item in _real(done):
+        _keep(thread, "done", _clip(item, ITEM_MAX))
+    if done and not open_:  # with an Open list the section itself says what is left
+        _close_open(thread, done)
     if next_:
-        c["next"] = [_clip(i, ITEM_MAX) for i in next_][:CAPS["next"]]
+        _set_plan(thread, "next", next_, merge=False)
     if open_:
-        c["open"] = [_clip(i, ITEM_MAX) for i in open_][:CAPS["open"]]
+        _set_plan(thread, "open", open_, merge=False)
     if load:
         thread["load"] = _clip(load, ITEM_MAX)
     if status:
@@ -926,6 +1042,9 @@ INTENT_CAP = 700      # chars of the intent shown in the digest; the rest is one
 LINE_CAP = 260
 
 
+ROOT_INTENT_CAP = 300 # the first chat's intent, when the resumed chat has a long one of its own
+INTENT_STATE = 400    # the intent's shown part gives way to errors and decisions down to this
+STATE_BYTES = 360     # room kept for them
 INTENT_MIN = 200      # the intent shrinks to this before the top next / open item is dropped
 
 
@@ -999,10 +1118,14 @@ def digest_block(root: str, cap: int = DIGEST_CAP) -> list:
     tail = "  full record: .agent-spec/sessions/%s/thread.md" % short
     reserve = len(tail.encode("utf-8")) + 30  # the tail and its "(+N lines not shown)"
 
+    # A linked chat with a long ask of its own: the ask is what is being worked on, so the first
+    # chat's words take less room and the tried, error and decided lines still fit.
+    own_long = len(str(t.get("intent") or "")) > ROOT_INTENT_CAP
+
     def intent_block(limit):
         if t.get("root_intent") and t.get("root_intent") != t.get("intent"):
             return (_intent_lines(t["root_intent"], "original intent (verbatim, from %s)" % str(t.get("root_started"))[:10],
-                                  limit)
+                                  min(limit, ROOT_INTENT_CAP) if own_long else limit)
                     # "continue" is short; a long linked prompt is a real ask and gets the same room.
                     + _intent_lines(t.get("intent"), "this chat asked (verbatim)", limit))
         return _intent_lines(t.get("intent") or "(not captured)", intent_label(t), limit)
@@ -1011,7 +1134,20 @@ def digest_block(root: str, cap: int = DIGEST_CAP) -> list:
     opens = ["  open: " + _clip(i, LINE_CAP) for i in c.get("open") or []]
     top = nexts[:1] + opens[:1]
     limit = INTENT_CAP
+    # "last session" must not pass off an older open thread as the latest work.
+    later = next((x for x in all_threads(root) if x.get("status") == "done" and not trivial(x)
+                  and str(x.get("updated") or "") > str(t.get("updated") or "")), None)
+    if later:
+        head += "\n  newer chat, finished %s (chat %s): %s" % (
+            str(later["updated"])[:10], _label(later), _clip(" ".join(str(later.get("intent") or "?").split()), 100))
     must = [head] + intent_block(limit)
+    # What failed and what was decided stop the next chat from repeating work, so a long intent
+    # gives up some of its shown part for them, down to INTENT_STATE chars. The rest is in `show`.
+    state = min(STATE_BYTES, 120 * len((c.get("errors") or [])[-1:] + (c.get("tried") or [])[-1:]
+                                       + (c.get("decided") or [])[-2:]))
+    while limit > INTENT_STATE and _bytes(must + top) + reserve + state > cap:
+        limit = max(INTENT_STATE, limit - 100)
+        must = [head] + intent_block(limit)
     while _bytes(must + top) + reserve > cap and limit > INTENT_MIN:
         limit = max(INTENT_MIN, limit - 100)
         must = [head] + intent_block(limit)
@@ -1020,7 +1156,8 @@ def digest_block(root: str, cap: int = DIGEST_CAP) -> list:
     rest = [("next", ln) for ln in nexts[1:]] + [("open", ln) for ln in opens[1:]]
     if c.get("asks"):
         a = c["asks"][-1]
-        rest.append(("ask", "  latest ask (turn %s): %s" % (a.get("turn"), _clip(" ".join(str(a.get("prompt")).split()),
+        more = ", %d earlier in `show`" % (len(c["asks"]) - 1) if len(c["asks"]) > 1 else ""
+        rest.append(("ask", "  latest ask (turn %s%s): %s" % (a.get("turn"), more, _clip(" ".join(str(a.get("prompt")).split()),
                                                                                 LINE_CAP))))
     for e in (c.get("errors") or [])[-2:][::-1]:  # newest first
         rest.append(("error", "  error (turn %s, `%s`): %s" % (
@@ -1047,7 +1184,47 @@ def digest_block(root: str, cap: int = DIGEST_CAP) -> list:
     skipped += len(top) - len(top_fit)
     if skipped:
         tail += " (+%d lines not shown)" % skipped
-    return must + top_fit + rest_fit + [tail]
+    return "\n".join(must).split("\n") + top_fit + rest_fit + [tail]
+
+
+# ---------------------------------------------------------------- search
+
+def _texts(t: dict, hist: list):
+    """(label, text) for everything a thread says, the intent first."""
+    yield "intent", str(t.get("intent") or "")
+    if t.get("root_intent"):
+        yield "original intent", str(t["root_intent"])
+    c = t.get("consolidated") or {}
+    for kind in ("next", "open", "decided", "done", "errors", "tried", "files"):
+        for x in c.get(kind) or []:
+            yield kind, " ".join(str(v) for v in x.values()) if isinstance(x, dict) else str(x)
+    for h in hist:
+        item = h.get("item")
+        yield str(h.get("kind")), " ".join(str(v) for v in item.values()) if isinstance(item, dict) else str(item)
+
+
+def search(root: str, query: str, limit: int = 5) -> list:
+    """Chats matching `query`, best first: [(thread, label, line)], where line is the best matching
+    text. Reads live threads, their history, and pruned threads, so nothing recorded is unfindable.
+    A chat needs at least half of the query's words."""
+    words = list(dict.fromkeys(w.lower() for w in re.findall(r"[A-Za-z0-9_]{3,}", query)))
+    if not words:
+        return []
+    pool = [(t, history(root, t["conversation_id"])) for t in all_threads(root)]
+    pool += [(t, t.get("history") or []) for t in archived(root)[::-1]]
+    hits = []
+    for n, (t, hist) in enumerate(pool):
+        seen, best = set(), (0, "", "")
+        for label, text in _texts(t, hist):
+            low = text.lower()
+            found = {w for w in words if w in low}
+            seen |= found
+            if len(found) > best[0]:
+                best = (len(found), label, " ".join(text.split()))
+        if seen and len(seen) * 2 >= len(words):
+            hits.append((-len(seen), -best[0], n, t, best[1], best[2]))
+    hits.sort(key=lambda h: h[:3])
+    return [(h[3], h[4], h[5]) for h in hits[:limit]]
 
 
 # ---------------------------------------------------------------- CLI
@@ -1061,7 +1238,8 @@ def _pick(root: str, ident: str | None) -> dict | None:
         t = load(root, ident)
         if t:
             return t
-        return next((x for x in all_threads(root) if _safe_id(x["conversation_id"]).startswith(_safe_id(ident))), None)
+        return next((x for x in all_threads(root) + archived(root)[::-1]
+                     if _safe_id(x["conversation_id"]).startswith(_safe_id(ident))), None)
     return primary(root, branch=git_branch(root)) or (all_threads(root) or [None])[0]
 
 
@@ -1071,7 +1249,10 @@ def main(argv=None) -> int:
     s = sub.add_parser("show")
     s.add_argument("--id")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--all", action="store_true", help="also print history.jsonl: every prompt, every dropped item")
     sub.add_parser("list")
+    f = sub.add_parser("search", help="find an earlier chat by words from it, pruned ones included")
+    f.add_argument("words", nargs="+")
     sub.add_parser("digest")
     n = sub.add_parser("note")
     n.add_argument("--id")
@@ -1097,10 +1278,23 @@ def main(argv=None) -> int:
             print("no thread recorded in %s" % SESSIONS, file=sys.stderr)
             return 1
         sys.stdout.write(json.dumps(t, indent=1, ensure_ascii=False) + "\n" if args.json else render(t))
+        if args.all and not args.json:
+            print("\n## History (all prompts, and items that left the record)\n")
+            for h in t.get("history") or history(root, t["conversation_id"]):
+                item = h.get("item")
+                text = json.dumps(item, ensure_ascii=False) if isinstance(item, dict) else str(item)
+                print("- %s %s: %s" % (h.get("ts"), h.get("kind"), text))
+        return 0
+    if args.cmd == "search":
+        hits = search(root, " ".join(args.words))
+        for t, label, line in hits:
+            print("%s  %s  %s\n    %s: %s" % (str(t.get("updated"))[:10], _label(t), t.get("status"), label, _clip(line, 200)))
+        if not hits:
+            print("(no chat matches)")
         return 0
     if args.cmd == "list":
         for t in all_threads(root):
-            print("%s  %-8s %-9s %2s turns  %s" % (str(t.get("updated"))[:16], _safe_id(t["conversation_id"])[:8],
+            print("%s  %-8s %-9s %2s turns  %s" % (str(t.get("updated"))[:16], _label(t),
                                                   t.get("status"), t.get("turn_count") or 0,
                                                   _clip(" ".join(str(t.get("intent") or "").split()), 70)))
         return 0
@@ -1137,13 +1331,14 @@ def main(argv=None) -> int:
         return 0
     if args.cmd == "close":
         conv = resolve(root, args.id)
-        t = load(root, conv) if conv else None
-        if not t:
+        if not conv or not load(root, conv):
             print("no thread to close (pass --id)", file=sys.stderr)
             return 1
-        t["status"] = args.status
-        t["updated"] = _now()
-        save(root, t)
+        with _Lock(root, conv):  # the hooks write this record too
+            t = load(root, conv)
+            t["status"] = args.status
+            t["updated"] = _now()
+            save(root, t)
         print("thread %s: %s" % (_safe_id(t["conversation_id"])[:8], args.status))
         return 0
     return 2

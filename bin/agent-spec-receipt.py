@@ -272,6 +272,25 @@ def upsert_daily(project, receipt):
 
 QUERY_RE = re.compile(r"<user_query>\s*(.*?)\s*</user_query>", re.S)
 CORRECTION_RE = re.compile(r"^(no|nope|wrong|not|don'?t|stop|actually|instead|undo|revert)\b", re.I)
+# The same thing said in a full sentence, looked for in the first two sentences of the message.
+PUSHBACK_RE = re.compile(
+    r"\b(that(?:'s| is|s)? (?:not|wrong|incorrect)|this is (?:wrong|incorrect|not (?:right|correct|what))"
+    r"|not what i (?:asked|meant|want\w*|said)|i (?:already )?(?:said|told you|asked you|meant|did ?n[o']?t ask)"
+    r"|you (?:did ?n[o']?t|missed|forgot|broke|removed|deleted|ignored|skipped|misunderstood|should ?n[o']?t have|should have)"
+    r"|why (?:did|are|have) you|still (?:fail\w*|broken|wrong|not working|the same|does ?n[o']?t)|put (?:it|that) back)\b", re.I)
+# Openers that start with a correction word and correct nothing.
+NOT_CORRECTION_RE = re.compile(
+    r"^(?:no (?:problem|worries|rush|issues?|thanks)|not (?:sure|bad|urgent|yet)|don'?t worry|actually,? (?:that|this|it)(?:'s| is)? "
+    r"(?:good|fine|great|right|ok)|stop (?:the |all )?(?:server|process|container|service)|instead of\b.*\?$)", re.I)
+
+
+def is_correction(body):
+    """Whether a user message corrects the previous answer. Short openers ("no, use X") or a
+    sentence that says so ("you removed the export", "still fails")."""
+    body = " ".join(body.replace("\u2019", "'").split())
+    if not body or body.startswith("/") or NOT_CORRECTION_RE.match(body):
+        return False
+    return bool(CORRECTION_RE.match(body) or PUSHBACK_RE.search(" ".join(re.split(r"(?<=[.!?])\s+", body)[:2])[:240]))
 
 
 def scan_prompts(path, return_snippets=False):
@@ -296,7 +315,7 @@ def scan_prompts(path, return_snippets=False):
                         task = m.group(1)
                     continue
                 body = (m.group(1) if m else text).strip()
-                if CORRECTION_RE.match(body):
+                if is_correction(body):
                     corrections += 1
                     clean = " ".join(body.split())[:140]
                     if clean and len(snippets) < 3:
@@ -357,6 +376,20 @@ def _signature(text, project):
     return re.sub(r"\d+", "#", first)[:100]
 
 
+def _where_now(project, rel):
+    """The tracked files with the same name as a missing path, nearest folder match first."""
+    try:
+        res = subprocess.run(["git", "-C", project, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                              "--", ":(glob)**/" + os.path.basename(rel)], capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    if res.returncode != 0:
+        return []
+    want = set(rel.split("/")[:-1])
+    found = [p for p in res.stdout.split("\0") if p and os.path.exists(os.path.join(project, p))]
+    return sorted(found, key=lambda p: (-len(want & set(p.split("/")[:-1])), p))
+
+
 def friction(project, receipt):
     """[(key, kind, addresses, candidate)] for one session, measured from metrics/events.jsonl and
     the receipt: the same tool failing the same way twice or more, a file a tool asked for that
@@ -376,8 +409,12 @@ def friction(project, receipt):
                 rel = os.path.relpath(real, root)
                 if "missing:" + rel not in seen:
                     seen.add("missing:" + rel)
+                    # A fact must say where to look instead: "config.py does not exist" helps nobody.
+                    now = _where_now(root, rel)
                     out.append(("missing:" + rel, "missing_path", None,
-                                "`%s` does not exist; a chat asked for it (moved, renamed, or never there)" % rel))
+                                "`%s` does not exist; %s" % (rel, "the file is `%s`" % now[0] if len(now) == 1 else
+                                "files with that name: " + ", ".join("`%s`" % p for p in now[:3]) if now else
+                                "a chat asked for it (moved, renamed, or never there)")))
                 continue
         tool = str(row.get("tool_name") or "tool")
         key = "retry:%s:%s" % (tool, _signature(err, project))

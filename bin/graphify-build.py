@@ -1284,6 +1284,22 @@ def detect_conventions(files, sample=60):
     return out
 
 
+def measured_style(files):
+    """bin/aspec_style.py's profile of how the code is written, saved as style.json for the digest.
+    {} when the module is not beside this script or fails: style never breaks a build."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import aspec_style
+        profile = aspec_style.measure(PROJECT_ROOT, aspec_style.own_files(PROJECT_ROOT, files))
+        profile["line"] = aspec_style.line(profile)
+        _atomic_write_text(os.path.join(OUTPUT_DIR, "style.json"), json.dumps(profile, indent=1))
+        return profile
+    except Exception:  # noqa: BLE001
+        return {}
+    finally:
+        sys.path.pop(0)
+
+
 # The graph files are committed, so a rebuild that changes nothing but the build time or
 # the git block would dirty the tree after every commit. Those fields go to the ignored
 # `.status.json` too, which is where the digest and the health panel read them first.
@@ -1317,7 +1333,11 @@ def graph_unchanged(path, graph):
     return strip(old) == json.loads(json.dumps(strip(graph)))
 
 
-def write_conventions(conventions, services, endpoints, violations, path):
+def write_conventions(conventions, services, endpoints, violations, path, style=None):
+    style = style or {}
+    style_rows = ["| %s | %s |" % (lang, ", ".join(found)) for lang, found in (style.get("languages") or {}).items()]
+    if style.get("tests"):
+        style_rows.append("| Tests | %s |" % style["tests"])
     def rows(items):
         return "\n".join("| %s | %s | %d occurrences |" % (topic, name, count)
                          for topic, scored in items.items() for name, count in scored) \
@@ -1334,6 +1354,11 @@ def write_conventions(conventions, services, endpoints, violations, path):
 |-------|-----------|----------|
 %s
 
+## Code style (what at least 75%% of the code does)
+| Where | Pattern |
+|-------|---------|
+%s
+
 ## Services
 %s
 
@@ -1345,6 +1370,7 @@ def write_conventions(conventions, services, endpoints, violations, path):
 """ % (
         datetime.now().strftime("%Y-%m-%d"),
         rows(conventions),
+        "\n".join(style_rows) or "| | [no dominant style] |",
         "\n".join("- `%s/` → **%s**" % (root or ".", name) for root, name in sorted(services.items()))
             or "- single service",
         "\n".join("- `%s` — %s" % (rel, ", ".join(eps[:6])) for rel, eps in endpoints[:20])
@@ -1695,7 +1721,9 @@ def main():
     # H-043 fast path: nothing changed since the last good build — same files, same stamps,
     # same git state — so the graph on disk is already right. Re-encoding it costs ~2 s on a
     # 20,000-file repo, which is most of the sessionStart budget.
-    if not args.rebuild and unchanged_since_last_build(files, cache):
+    # A graph from before the style profile existed is rebuilt once, so an upgrade gets one too.
+    if not args.rebuild and os.path.isfile(os.path.join(OUTPUT_DIR, "style.json")) \
+            and unchanged_since_last_build(files, cache):
         status = read_status()
         write_status(dict(status, finished=datetime.now().isoformat(), reparsed=0,
                           duration_ms=int((time.monotonic() - started) * 1000), noop=True))
@@ -1872,7 +1900,7 @@ def main():
     write_graph_md(stack, stats, hot, cycles,
                    os.path.join(OUTPUT_DIR, "KNOWLEDGE-GRAPH.md"))
     write_conventions(conventions, service_roots, endpoint_index, violations,
-                      os.path.join(OUTPUT_DIR, "CONVENTIONS.md"))
+                      os.path.join(OUTPUT_DIR, "CONVENTIONS.md"), measured_style(files))
 
     # Freshness signal for the digest and the doctor: what this run did and how long it took.
     write_status({"state": "ok", "finished": datetime.now().isoformat(),

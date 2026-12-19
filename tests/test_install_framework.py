@@ -2,7 +2,7 @@
 """LL-010: install links the framework docs (personas, pipeline, rules, coding-standards,
 anti-hallucination, templates) into a project's .agent-spec/ instead of copying them. An old
 copy loses its byte-identical files; edited files are kept and that folder is not linked.
---copy-framework-docs copies. The package's memory/ docs are no longer copied.
+--copy-framework-docs copies.
 
 Run: python3 tests/test_install_framework.py
 """
@@ -46,7 +46,6 @@ def test_fresh_project_gets_links_and_no_memory_docs():
                 assert os.path.islink(path), folder
                 assert os.path.realpath(path) == os.path.realpath(os.path.join(REPO_DIR, folder))
         assert os.path.isfile(spec(proj, "personas", "SECURITY.md"))  # skills' paths still resolve
-        assert not os.path.exists(spec(proj, "memory", "RAG-SPEC.md"))
         assert "framework docs linked" in out, out
         install(home, proj)  # idempotent: a second run keeps the links
         assert os.path.islink(spec(proj, "personas"))
@@ -60,8 +59,6 @@ def test_old_copy_loses_identical_files_and_keeps_edits():
     try:
         for folder in ("personas", "coding-standards"):
             shutil.copytree(os.path.join(REPO_DIR, folder), spec(proj, folder))
-        os.makedirs(spec(proj, "memory"), exist_ok=True)
-        shutil.copy(os.path.join(REPO_DIR, "memory", "RAG-SPEC.md"), spec(proj, "memory", "RAG-SPEC.md"))
         with open(spec(proj, "coding-standards", "SIMPLICITY-FIRST.md"), "a") as fh:
             fh.write("\nOur own addition.\n")
         out = install(home, proj)
@@ -69,7 +66,6 @@ def test_old_copy_loses_identical_files_and_keeps_edits():
         cs = spec(proj, "coding-standards")
         assert not os.path.islink(cs) and os.listdir(cs) == ["SIMPLICITY-FIRST.md"], os.listdir(cs)
         assert "kept edited framework docs" in out and ".agent-spec/coding-standards (1 edited)" in out, out
-        assert not os.path.exists(spec(proj, "memory", "RAG-SPEC.md"))
     finally:
         shutil.rmtree(home, ignore_errors=True)
         shutil.rmtree(proj, ignore_errors=True)

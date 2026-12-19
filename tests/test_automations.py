@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _api_support import ApiCase  # noqa: E402
@@ -37,10 +38,11 @@ class AutomationsApiTest(ApiCase):
                 fh.write(json.dumps(row) + "\n")
             fh.write("not json\n")
 
+    @mock.patch.dict(os.environ, {"AGENT_SPEC_UPKEEP": "1"})  # the suite runs with it off
     def test_empty_project_lists_every_automation_enabled(self):
         data = self.get_json("/api/automations")
         ids = [a["id"] for a in data["automations"]]
-        self.assertEqual(ids, ["register", "skills-sync", "graph-refresh", "mesh-refresh", "index-rebuild", "mesh-add", "mesh-remove", "snapshot-rotate", "memory-hygiene", "snapshot-retention", "learn-consolidate", "log-retention", "parallel-steps", "snapshot-followup", "context-nudge"])
+        self.assertEqual(ids, ["register", "skills-sync", "graph-refresh", "mesh-refresh", "index-rebuild", "mesh-add", "mesh-remove", "snapshot-rotate", "memory-hygiene", "snapshot-retention", "learn-consolidate", "learn-directives", "db-ingest", "log-retention", "parallel-steps", "snapshot-followup", "context-nudge"])
         self.assertTrue(all(a["enabled"] and a["runs"] == 0 and a["last"] is None for a in data["automations"]))
         self.assertEqual(data["totals"]["runs"], 0)
 

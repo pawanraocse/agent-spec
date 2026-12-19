@@ -419,6 +419,8 @@ def cmd_restore(args):
         _move(path, FACTS)
         path = os.path.join(FACTS, os.path.basename(path))
     set_status(path, "active")
+    from .consolidate import keep_restored  # deferred: consolidate imports this module
+    keep_restored(args.id)
     newer = [f for f in load_facts() if is_active(f) and f["id"] != args.id
              and args.id in [f.get("supersedes")] + re.split(r"[,\s]+", f.get("merges") or "")]
     for f in newer:
