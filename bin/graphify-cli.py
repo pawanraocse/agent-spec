@@ -502,12 +502,13 @@ def _score_files(graph, words):
                     for fid, hits in per_file.items() if hits})
 
 
-def pick_context(graph, task, budget):
+def pick_context(graph, task, budget, scores_out=None):
     """The file selection `context` prints, as data: (words, picked, fan_in).
 
     `picked` is [(file, "match" | "neighbour")] before the budget cut (the caller slices it),
     or None when the task has no searchable terms or nothing matches. The dashboard's Ask calls
-    this same function, so Ask and `context` always name the same files.
+    this same function, so Ask and `context` always name the same files. When `scores_out` is
+    a dict, it receives the file scores so callers do not score the graph a second time.
     """
     words = []
     for w in _id_words(task):
@@ -521,6 +522,8 @@ def pick_context(graph, task, budget):
     scores = _score_files(graph, words)
     if not scores:
         return words, None, fan_in
+    if scores_out is not None:
+        scores_out.update(scores)
 
     ranked = _rank(scores, fan_in, task)
     seeds = ranked[: max(3, budget // 3)]

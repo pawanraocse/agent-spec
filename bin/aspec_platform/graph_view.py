@@ -40,10 +40,12 @@ def graphify_cli():
     that the `context` command prints."""
     global _CLI_MOD
     if _CLI_MOD is None:
-        spec = importlib.util.spec_from_file_location("graphify_cli", GRAPHIFY_CLI)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        _CLI_MOD = mod
+        with _CACHE_LOCK:
+            if _CLI_MOD is None:
+                spec = importlib.util.spec_from_file_location("graphify_cli", GRAPHIFY_CLI)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                _CLI_MOD = mod
     return _CLI_MOD
 
 
@@ -513,13 +515,13 @@ def _context_pack(project: str, idx: dict, query: str, limit: int) -> dict:
     cli = graphify_cli()
     graph = idx["raw"]
     budget = max(4, min(limit, 18))
-    words, picked, _ = cli.pick_context(graph, query, budget)
+    scores: dict[str, float] = {}
+    words, picked, _ = cli.pick_context(graph, query, budget, scores_out=scores)
     if not picked:
         return {"query": query, "mode": "context", "terms": words, "hits": [],
                 "context_files": [], "edges": [], "token_proof": None}
 
     picked = picked[:budget]
-    scores = cli._score_files(graph, words)
     nodes_by_id = idx["nodes_by_id"]
     import_in = idx["import_in"]
     import_out = idx["import_out"]

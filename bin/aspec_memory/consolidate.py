@@ -200,40 +200,46 @@ def settle_waiting():
     """Decide the retirements that older versions left waiting for a person: apply the ones today's
     rules would apply, drop the rest so the fact is an ordinary one again. A constraint keeps
     waiting, and so does what is past AUTO_RETIRE_MAX, for the next run. Returns (retired, dropped)."""
-    if _running():
+    if not _pending_retires() or not _take_lock():
         return 0, 0
-    active = {f["id"]: f for f in load_facts() if is_active(f)}
-    kept, retired, dropped = _kept_by_person(), [], 0
-    for fid in sorted(_pending_retires()):
-        path = os.path.join(RETIRE_PROPOSED, fid + ".json")
-        fact = active.get(fid)
-        if fact is not None and fact.get("type") == "constraint" and fid not in kept:
-            continue
-        try:
-            with open(path, encoding="utf-8") as fh:
-                row = json.load(fh)
-            row = row if isinstance(row, dict) else {}
-        except (OSError, ValueError):
-            row = {}
-        reason = str(row.get("reason") or "")
-        if fact is not None and fid not in kept and (
-                (_trusted_to_retire(row.get("model")) and len(reason) >= RETIRE_REASON_MIN)
-                or _covered_by(fact, reason, active)):
-            if len(retired) >= AUTO_RETIRE_MAX:
+    try:
+        active = {f["id"]: f for f in load_facts() if is_active(f)}
+        kept, retired, dropped = _kept_by_person(), [], 0
+        for fid in sorted(_pending_retires()):
+            path = os.path.join(RETIRE_PROPOSED, fid + ".json")
+            fact = active.get(fid)
+            if fact is not None and fact.get("type") == "constraint" and fid not in kept:
                 continue
-            _move(fact["path"], FORGOTTEN)
-            del active[fid]
-            retired.append({"op": "retire", "new_id": fid, "replaced": [fid], "subject": fact.get("subject"),
-                            "reason": reason})
-        else:
-            dropped += 1
-        os.remove(path)
-    if retired:
-        write_index()
-        with open(CONSOLIDATION_RUNS, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"ts": _now(), "model": "waiting proposals", "applied": retired, "proposed": [],
-                                 "rejected": []}, ensure_ascii=False) + "\n")
-    return len(retired), dropped
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    row = json.load(fh)
+                row = row if isinstance(row, dict) else {}
+            except (OSError, ValueError):
+                row = {}
+            reason = str(row.get("reason") or "")
+            if fact is not None and fid not in kept and (
+                    (_trusted_to_retire(row.get("model")) and len(reason) >= RETIRE_REASON_MIN)
+                    or _covered_by(fact, reason, active)):
+                if len(retired) >= AUTO_RETIRE_MAX:
+                    continue
+                _move(fact["path"], FORGOTTEN)
+                del active[fid]
+                retired.append({"op": "retire", "new_id": fid, "replaced": [fid], "subject": fact.get("subject"),
+                                "reason": reason})
+            else:
+                dropped += 1
+            os.remove(path)
+        if retired:
+            write_index()
+            with open(CONSOLIDATION_RUNS, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"ts": _now(), "model": "waiting proposals", "applied": retired, "proposed": [],
+                                     "rejected": []}, ensure_ascii=False) + "\n")
+        return len(retired), dropped
+    finally:
+        try:
+            os.remove(CONSOLIDATION_LOCK)
+        except OSError:
+            pass
 
 
 def _propose_retire(fact, reason, model):

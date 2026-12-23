@@ -95,9 +95,15 @@ class PlatformDataTest(unittest.TestCase):
         res_topic = platform_data.api_graph_search(proj, "graph.rebuilt", kind="topic")
         self.assertEqual(res_topic["hits"][0]["label"], "graph.rebuilt")
 
-        # Task context pack mode with measured token proof
-        ctx = platform_data.api_graph_search(proj, "compute plan controller", mode="context")
+        # Task context pack mode with measured token proof (scores the graph once, not twice)
+        from unittest import mock
+        from aspec_platform import graph_view
+        cli_mod = graph_view.graphify_cli()
+        with mock.patch.object(cli_mod, "_score_files", wraps=cli_mod._score_files) as score_spy:
+            ctx = platform_data.api_graph_search(proj, "compute plan controller", mode="context")
+        self.assertEqual(score_spy.call_count, 1)
         self.assertGreaterEqual(len(ctx["context_files"]), 1)
+        self.assertGreater(ctx["context_files"][0]["score"], 0)
         self.assertGreater(ctx["token_proof"]["raw_bytes"], ctx["token_proof"]["graphify_bytes"])
 
         # The copied command runs as pasted, quotes and all, and names the files the page shows.

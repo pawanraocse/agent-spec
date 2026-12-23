@@ -256,6 +256,18 @@ def test_the_same_rules_above_two_tasks_are_a_habit(project):
     assert "learned 3" in memory(project, "learn-directives").stdout, facts(project)
 
 
+def test_two_short_tasks_sharing_generic_words_still_learn_a_rule(project):
+    say(project, "c1", "Fix bug in login.py. Never use mocks.")
+    say(project, "c2", "Fix bug in signup.py. Never use mocks.")
+    assert "learned 1" in memory(project, "learn-directives").stdout, facts(project)
+
+
+def test_pasted_code_blocks_do_not_make_one_task_look_like_two(project):
+    say(project, "c1", "Fix the settings page. The page should not reload when I click Save.\n```\nalpha beta gamma\n```")
+    say(project, "c2", "Fix the settings page. The page should not reload when I click Save.\n```\ndelta epsilon zeta\n```")
+    assert "learned 0" in memory(project, "learn-directives").stdout, facts(project)
+
+
 def test_a_rule_sent_alone_twice_is_learned_and_a_wish_is_not(project):
     for chat in ("c1", "c2"):
         say(project, chat, "Never commit generated files to the repo.")

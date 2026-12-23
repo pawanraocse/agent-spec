@@ -530,6 +530,23 @@ def test_a_refused_retirement_stays_refused():
         assert "applied 0, proposed 0, rejected 1" in res.stdout and "a person chose to keep p1" in res.stdout, res.stdout
 
 
+def test_settle_waiting_takes_and_releases_the_consolidation_lock():
+    with tempfile.TemporaryDirectory() as t:
+        seed(t)
+        _waiting(t, "p1", "in-chat", "The port moved to the config file; the fact is only history.")
+        lock = spec(t, "memory", ".consolidate.lock")
+        open(lock, "w").close()
+        try:
+            run(t, "hygiene", "--log", "--session", "s1")
+            assert os.path.exists(spec(t, "memory", "facts", "p1.md"))  # skipped while another run holds the lock
+            assert os.path.exists(spec(t, "memory", "proposed-retire", "p1.json"))
+        finally:
+            os.remove(lock)
+        run(t, "hygiene", "--log", "--session", "s2")
+        assert not os.path.exists(spec(t, "memory", "facts", "p1.md"))
+        assert not os.path.exists(lock)  # released cleanly
+
+
 def test_a_local_model_retires_only_what_a_named_fact_still_says():
     with tempfile.TemporaryDirectory() as t:
         seed(t)

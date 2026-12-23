@@ -43,7 +43,8 @@ from .store import RULE_CHARS, cmd_add
 STATE = os.path.join(SPEC, "memory", ".directives-state.json")
 PER_RUN = 5
 SAME = 0.6          # two sentences this alike are the same instruction
-RESENT = 0.5        # two prompts this alike, apart from their instructions, are one task sent twice
+RESENT = 0.6        # two prompts this alike, apart from their instructions, are one task sent twice
+FILLER = frozenset(("please", "thanks", "thank", "kindly", "hi", "hello", "hey"))
 TYPED_MAX = 8000    # chars of a prompt read for instructions; history.jsonl keeps far more
 LEAD = r"(?i)^(?:and |also |but |so |please |note:? )*"
 DURABLE = re.compile(LEAD + r"(?:from now on|going forward|in (?:the )?future|from here on|as a rule"
@@ -59,18 +60,21 @@ MOMENT = re.compile(r"(?i)\b(?:this (?:time|task|pr|change|commit|file|chat|one|
 CLAUSE = re.compile(r"(?i)(?:[,;]| -+| —)\s*(?:but |and |also |please )*(?=(?:always|never|don'?t|do not|make sure)\b)")
 
 
-def sentences(prompt):
-    """Candidate sentences of a prompt, outside code fences, quotes, pasted tags and tables."""
+def _strip_pasted(prompt):
+    """Lines of a prompt outside code fences, quotes, pasted tags, headings and tables, cut at TYPED_MAX."""
     cut = len(prompt) > TYPED_MAX
     if cut:  # up to the last whole sentence: half of one can say the opposite
         prompt = re.sub(r"[^\n.!?]*\Z", "", prompt[:TYPED_MAX])
     text = re.sub(r"```.*?(?:```|\Z)", "\n", prompt, flags=re.S)
     # In a cut prompt a pasted tag may have lost its end; what follows it is still pasted.
     text = re.sub(r"<([a-zA-Z_][\w-]*)[^>]*>.*?(?:</\1>%s)" % (r"|\Z" if cut else ""), "\n", text, flags=re.S)
+    return [ln for ln in text.split("\n") if not re.match(r"\s*[>|#]", ln)]
+
+
+def sentences(prompt, lines=None):
+    """Candidate sentences of a prompt, outside code fences, quotes, pasted tags and tables."""
     out = []
-    for ln in text.split("\n"):
-        if re.match(r"\s*[>|#]", ln):
-            continue
+    for ln in (_strip_pasted(prompt) if lines is None else lines):
         whole = re.split(r"(?<=[.!?])\s+", re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", ln))
         for s in [p for w in whole for p in ([w] if DURABLE.match(w) or REPEATABLE.match(w) else CLAUSE.split(w))]:
             s = " ".join(s.split())
@@ -97,16 +101,17 @@ def find(asks, since=""):
     [(ts, chat, prompt)] oldest first. Older prompts only count as the first time something was said."""
     out, plain = [], []
     for ts, chat, prompt in asks:
-        said = [s for s in sentences(prompt) if not MOMENT.search(s)]
+        lines = _strip_pasted(prompt)
+        said = [s for s in sentences(prompt, lines) if not MOMENT.search(s)]
         durable = [s for s in said if DURABLE.match(s)]
         rules = [(s, _topic(s), _is_negative(s)) for s in said if s not in durable and REPEATABLE.search(s)]
         if ts > since:
             out += [(ts, s, chat) for s in durable]
         if not rules:
             continue
-        typed = prompt[:TYPED_MAX]
+        typed = "\n".join(lines)
         task = (re.findall(r"\w+", typed.lower()),
-                _topic(typed).difference(*[t for _, t, _ in rules], *[_topic(s) for s in durable]))
+                _topic(typed).difference(FILLER, *[t for _, t, _ in rules], *[_topic(s) for s in durable]))
         if ts > since:
             out += [(ts, s, chat) for s, topic, negative in rules
                     if any(c != chat and n == negative and _jaccard(topic, t) >= SAME and not _resent(task, k, s)

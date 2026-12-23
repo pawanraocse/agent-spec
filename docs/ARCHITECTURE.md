@@ -712,7 +712,6 @@ dashboard launches must be in it):
 | `agent-spec-thread.py` | Per-chat thread record: intent verbatim, per-turn state, digest resume block |
 | `agent-spec-risk.py` | Risk gate for edits |
 | `agent-spec-tokens.py`, `agent-spec-roi.py` | Token measurement and receipts ROI |
-| `agent-spec-backlog.py` | `todo-plan.md` parsing with evidence-gated status changes |
 | `agent-spec-platform.py` | Dashboard: `serve`, `ingest`, `compact`, `trace` |
 | `agent-spec-mcp-filter.py` | Trims MCP tool lists |
 | `agent-spec-bench.py`, `agent-spec-live.py`, `agent-spec-livetest.py`, `agent-spec-ollama-agent.py` | Harness on/off benchmarks and live tests on a local model |
@@ -720,5 +719,6 @@ dashboard launches must be in it):
 | `agent-spec-index` (from `agent-spec-index.sh`) | Graph rebuild entry for git hooks |
 
 Package clone only: `install.sh`, `agent-spec-selftest.sh`,
-`agent-spec-lint-refs.py`, `agent-spec-cursor-bench.py`, `agent-spec-ensure.py` (re-registers a
+`agent-spec-lint-refs.py`, `agent-spec-backlog.py` (`todo-plan.md` parsing with evidence-gated
+status changes), `agent-spec-cursor-bench.py`, `agent-spec-ensure.py` (re-registers a
 project a skill runs in when it was never registered or is out of date), `agent-spec-check-all.sh`.
