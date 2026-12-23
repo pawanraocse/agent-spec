@@ -120,6 +120,7 @@ def _urls():
 
 def unpack(data, dest):
     """Extract a bundle into `dest` (replaced). Only plain files and folders under the root."""
+    os.makedirs(os.path.dirname(dest), exist_ok=True)  # a fresh clone has no ui/: nothing in it is tracked
     tmp = tempfile.mkdtemp(prefix=".dist-", dir=os.path.dirname(dest))
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:

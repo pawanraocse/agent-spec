@@ -57,6 +57,8 @@ Fixes from a review of every automatic feature against a live run on this reposi
 - **The selftest takes seconds.** It repeated 81 test files that pytest already runs. It now checks a real
   install and the package rules; the unit tests run once, in pytest.
 - **ARCHITECTURE lists every setting**, about 25 of which were missing.
+- **The dashboard download works in a fresh clone.** Unpacking failed because the `ui/` folder did not exist
+  yet, so a machine without Node got no dashboard even with a release to download.
 
 ## 2.2.0
 

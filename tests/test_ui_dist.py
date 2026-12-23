@@ -82,6 +82,8 @@ class UiDistTest(unittest.TestCase):
 
     def test_no_node_downloads_the_release_bundle_and_checks_its_hash(self):
         self._bundle({"index.html": "<div id=root></div>", "assets/app.js": "x"}, stamp=self._tree())
+        # A fresh clone has no ui/ folder at all: nothing in it is tracked.
+        shutil.rmtree(os.path.dirname(self.m.DIST), ignore_errors=True)
         out = self._ensure()
         self.assertIn("downloaded", out)
         self.assertTrue(os.path.isfile(os.path.join(self.m.DIST, "assets", "app.js")))
