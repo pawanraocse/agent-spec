@@ -6,11 +6,10 @@ description: >-
 
 # agent-spec-raw-code
 
-Primary orchestrator. Loads minimum tier context; keeps ~92% tool traffic out of main chat.
-
 ## Modes
 `/agent-spec-raw-code [tight | lite | normal]` (default: `tight` + orchestration; until `normal` or `/agent-spec-verbose`).
-- `tight` (40–90w) · `lite` (80–140w) · `normal` (uncompressed; orchestration on).
+- `tight` (aim for 40–90w) · `lite` (80–140w) · `normal` (uncompressed; orchestration on).
+- Counts are targets, not caps: never drop what `CURSOR.md` › Every reply requires.
 - Keep verbatim: paths, errors, numbers, IDs, negations. Normal prose for security, destructive confirms, commits, docs, `.agent-spec/` files.
 
 ## Tiered Orchestration (lowest tier first)

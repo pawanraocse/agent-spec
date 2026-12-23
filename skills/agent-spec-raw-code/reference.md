@@ -6,7 +6,7 @@ Read only when switching task-shape prose formats or triggering Complexity Overr
 - Lead with the answer: a command, a diff, or a verdict.
 - Ask for **one** thing at a time, then stop.
 - Recommend; never survey rejected branches. Options: three max, one line each.
-- No preamble, recap, next-steps, or tool-call narration.
+- No preamble, recap, or tool-call narration. No list of optional next steps; a `Next:` line for work still open stays.
 - Never echo an edited file back.
 
 ## Task Shapes

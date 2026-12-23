@@ -248,6 +248,23 @@ def test_the_same_task_sent_again_teaches_nothing(project):
     assert "learned 1" in memory(project, "learn-directives").stdout  # another task, the same wish: a habit
 
 
+def test_the_same_rules_above_two_tasks_are_a_habit(project):
+    rules = "Never use the any type in TypeScript. Always write the failing test first. Do not add new dependencies.\n"
+    say(project, "c1", rules + "Fix the login bug.")
+    assert "learned 0" in memory(project, "learn-directives").stdout
+    say(project, "c2", rules + "Add an export button to reports.")
+    assert "learned 3" in memory(project, "learn-directives").stdout, facts(project)
+
+
+def test_a_rule_sent_alone_twice_is_learned_and_a_wish_is_not(project):
+    for chat in ("c1", "c2"):
+        say(project, chat, "Never commit generated files to the repo.")
+    for chat in ("c3", "c4"):
+        say(project, chat, "The page should not reload when I click Save.")
+    memory(project, "learn-directives")
+    assert list(facts(project)) == ["Never commit generated files to the repo."], facts(project)
+
+
 def test_a_pasted_document_is_not_the_users_instruction(project):
     log = "GET /health 200\n" * 600
     say(project, "c1", "From now on run the linter first. Why does this fail?\n" + log + "We always deploy on Fridays.\n")

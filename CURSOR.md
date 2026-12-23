@@ -16,9 +16,19 @@ Every tool call re-sends context. Pick the smallest tier that solves the prompt:
 
 Start **Direct** when unsure; escalate only if the repo is needed.
 
-**Output is the dearest token** (~50× cached context). Lead with the answer; size it to
-the ask. No tool-output recaps or check narration. Trust exact graph results without
-re-confirming via grep/Read.
+Trust exact graph results without re-confirming via grep/Read.
+
+## Every reply
+
+The user sees only the reply, not your tool calls, and output is the dearest token (~50×
+cached context). Lead with the answer, then answer **every part** of the ask. Always say, in
+a line each, when it applies:
+
+- what failed, was skipped, or is not checked or measured, and where (`file:line`)
+- what you assumed, and any risk or data loss the user must know before acting
+- what is still open, or the one decision you need
+
+Cut filler, tool-by-tool narration and repetition, never these facts.
 
 ## Session Start
 

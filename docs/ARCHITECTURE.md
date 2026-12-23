@@ -335,6 +335,7 @@ its first two sentences ("you removed the export", "still fails"). "No problem" 
 **Standing instructions** (`aspec_memory/directives.py`, every hygiene pass). A sentence from the thread
 history becomes a fact, in the user's words, when it says it outlives the task ("from now on", "in this
 repo", "we always", "I prefer"), or when the same plain "always / never / don't" appears in two chats.
+The same task sent again counts once; the same rules above two different tasks count twice.
 Questions, quotes, code and pasted blocks are skipped. A contradicting instruction replaces the earlier
 one; one that a person removed is not learned again.
 
@@ -593,6 +594,10 @@ conversation:
 5. **Prose compression.** About 2%, last for that reason.
 
 `/agent-spec-raw-code` is the primary tiered orchestrator covering items 1–5 (`tight` / `lite` / `normal`); `/agent-spec-raw-code-full` is its compatibility alias.
+
+Prose is compressed last and never at the cost of content. `CURSOR.md` › Every reply lists what a reply
+always says (every part of the ask, what failed or was not checked, assumptions and risks), and the word
+counts of `tight` and `lite` are targets that give way to it.
 
 Always-on context has three parts:
 

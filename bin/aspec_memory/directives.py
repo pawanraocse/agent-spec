@@ -7,8 +7,8 @@ and saves a sentence as a fact in one of two cases:
      "we always ...", "our convention is ...", "I prefer ...";
   2. it is a plain "always / never / don't / make sure ..." that came up in two different chats.
      Once may be about the task at hand ("never touch auth/legacy.py"); twice is a habit the
-     user should not have to repeat. The same prompt sent again (its chat died, or was started
-     over) is still once.
+     user should not have to repeat. The same task sent again (its chat died, or was started
+     over) is still once; the same rules above another task are twice.
 
 Only the first TYPED_MAX characters of a prompt are read: past that it is a pasted log or
 document, whose "we always ..." is not the user's instruction.
@@ -43,7 +43,7 @@ from .store import RULE_CHARS, cmd_add
 STATE = os.path.join(SPEC, "memory", ".directives-state.json")
 PER_RUN = 5
 SAME = 0.6          # two sentences this alike are the same instruction
-RESENT = 0.5        # two prompts this alike, apart from the instruction, are one task sent twice
+RESENT = 0.5        # two prompts this alike, apart from their instructions, are one task sent twice
 TYPED_MAX = 8000    # chars of a prompt read for instructions; history.jsonl keeps far more
 LEAD = r"(?i)^(?:and |also |but |so |please |note:? )*"
 DURABLE = re.compile(LEAD + r"(?:from now on|going forward|in (?:the )?future|from here on|as a rule"
@@ -83,9 +83,13 @@ def _same(a, b):
     return _is_negative(a) == _is_negative(b) and _jaccard(_topic(a), _topic(b)) >= SAME
 
 
-def _resent(a, b):
-    """Whether two prompts, as (words, topic words without the instruction), are one task sent twice."""
-    return a[0] == b[0] or _jaccard(a[1], b[1]) >= RESENT
+def _resent(a, b, rule):
+    """Whether two prompts, each as (words, topic words left without its instructions), are one task
+    sent twice. The same rules above two different tasks are a habit. So is a prompt of nothing but
+    rules, unless it is a copy and `rule` only describes a result ("the page should not reload")."""
+    if not a[1] and not b[1]:
+        return a[0] == b[0] and not REPEATABLE.match(rule)
+    return _jaccard(a[1], b[1]) >= RESENT
 
 
 def find(asks, since=""):
@@ -93,23 +97,21 @@ def find(asks, since=""):
     [(ts, chat, prompt)] oldest first. Older prompts only count as the first time something was said."""
     out, plain = [], []
     for ts, chat, prompt in asks:
-        words = whole = None
-        for s in sentences(prompt):
-            if MOMENT.search(s):
-                continue
-            if DURABLE.match(s):
-                if ts > since:
-                    out.append((ts, s, chat))
-            elif REPEATABLE.search(s):
-                if words is None:
-                    words = re.findall(r"\w+", prompt[:TYPED_MAX].lower())
-                    whole = _topic(prompt[:TYPED_MAX])
-                topic, negative = _topic(s), _is_negative(s)
-                ask = (words, whole - topic)
-                if ts > since and any(c != chat and n == negative and _jaccard(topic, t) >= SAME and not _resent(ask, a)
-                                      for t, n, c, a in plain):
-                    out.append((ts, s, chat))
-                plain.append((topic, negative, chat, ask))
+        said = [s for s in sentences(prompt) if not MOMENT.search(s)]
+        durable = [s for s in said if DURABLE.match(s)]
+        rules = [(s, _topic(s), _is_negative(s)) for s in said if s not in durable and REPEATABLE.search(s)]
+        if ts > since:
+            out += [(ts, s, chat) for s in durable]
+        if not rules:
+            continue
+        typed = prompt[:TYPED_MAX]
+        task = (re.findall(r"\w+", typed.lower()),
+                _topic(typed).difference(*[t for _, t, _ in rules], *[_topic(s) for s in durable]))
+        if ts > since:
+            out += [(ts, s, chat) for s, topic, negative in rules
+                    if any(c != chat and n == negative and _jaccard(topic, t) >= SAME and not _resent(task, k, s)
+                           for t, n, c, k in plain)]
+        plain += [(topic, negative, chat, task) for _, topic, negative in rules]
     return out
 
 

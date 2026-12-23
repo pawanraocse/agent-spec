@@ -32,8 +32,9 @@ Fixes from a review of every automatic feature against a live run on this reposi
   `### Remember`, and progress, to-dos and repeats stay in the session notes. A note whose chat ended early
   keeps its marked facts. Sentences are no longer cut in half, and the digest no longer says a subject twice.
 - Instructions inside a longer sentence ("fix the test, but do not use lenient") are learned after two chats;
-  "do not change anything else" is not. The same prompt sent again in a new chat counts once, and only the
-  first 8,000 characters of a prompt are read, so a pasted document never becomes your instruction.
+  "do not change anything else" is not. The same task sent again in a new chat counts once, while the same
+  rules above two different tasks are learned. Only the first 8,000 characters of a prompt are read, so a
+  pasted document never becomes your instruction.
 - **Memory is cleaned up at 70 facts without anyone approving it.** The run started at 70 merged and never
   trimmed, did not count facts waiting for approval, and left those waiting for good (19 here). Now it merges,
   retires what another fact covers, and trims to 40. An automatic expiry date no longer protects a
@@ -43,6 +44,11 @@ Fixes from a review of every automatic feature against a live run on this reposi
   and 69 facts only the usual pass every 10 sessions or 7 days runs. When rules and recent facts keep it from
   reaching 40, the next model run waits a day instead of an hour. Extending or restoring a fact during a run
   now holds.
+- **The reply rules say what a short reply must keep.** The 40 to 90 word limit of `/agent-spec-raw-code` named
+  nothing that has to stay, "no check narration" could hide a failed check, and "no next-steps" contradicted the
+  `Next:` line. The always-on rule now names it: every part of the question, what failed or was not checked,
+  assumptions, risks and open decisions. Word counts are targets that give way to it. On two local models the
+  effect was small: facts kept went from 77% to 81% on a 7B, within noise, and did not improve on a 14B.
 - **The graph page picks the same files as the CLI.** It had its own copy of the ranking, without the
   damping for files with many symbols. It now calls the CLI's `pick_context`, and its copied command runs as
   pasted: `--task` was missing, and quotes in the question are now safe.
