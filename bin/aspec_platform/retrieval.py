@@ -807,23 +807,6 @@ def related_files(project: str, paths: list, limit: int = 8) -> list:
     return list(out.values())[:limit]
 
 
-GRAPHIFY_CLI = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "graphify-cli.py"))
-
-
-_GRAPHIFY_MOD = None
-
-
-def _graphify_cli():
-    """bin/graphify-cli.py, loaded once: Ask calls the same `pick_context` that `context` prints."""
-    global _GRAPHIFY_MOD
-    if _GRAPHIFY_MOD is None:
-        spec = importlib.util.spec_from_file_location("graphify_cli", GRAPHIFY_CLI)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        _GRAPHIFY_MOD = mod
-    return _GRAPHIFY_MOD
-
-
 def graph_context(project: str, question: str, budget: int = 6) -> list:
     """Files Graphify's `context --task` selects for the question: [{path, role, dependents}].
 
@@ -834,7 +817,7 @@ def graph_context(project: str, question: str, budget: int = 6) -> list:
     graph = graph_view.load_graph(project)
     if not graph:
         return []
-    _, picked, fan_in = _graphify_cli().pick_context(graph, question, budget)
+    _, picked, fan_in = graph_view.graphify_cli().pick_context(graph, question, budget)
     if not picked:
         return []
     return [{"path": nid, "role": why, "dependents": fan_in.get(nid, 0)} for nid, why in picked[:budget]]

@@ -63,7 +63,7 @@ const PAGES: { to: string; label: string; in?: string; keys?: string }[] = [
   { to: "/project/memory", label: "Memory", in: "Project", keys: "facts remember prune" },
   { to: "/project/repos", label: "Repos", in: "Project", keys: "mesh cross-repo" },
   { to: "/project/index", label: "Search index", in: "Project", keys: "rebuild logs archive" },
-  { to: "/project/health", label: "Health", in: "Project", keys: "doctor gaps guard backlog" },
+  { to: "/project/health", label: "Health", in: "Project", keys: "doctor gaps guard" },
   { to: "/project/live", label: "Live tests", in: "Project", keys: "ollama matrix" },
 ];
 

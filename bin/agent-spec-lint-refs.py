@@ -17,7 +17,8 @@ Runtime paths under .agent-spec/ are deliberately not checked: they belong to wh
 project the framework is installed into, not to this repository. CHANGELOG.md is not
 checked either, because a changelog is supposed to name things that have since gone, and
 neither is docs/archive/, which keeps superseded design documents unchanged as history,
-nor tests/fixtures/, whose old documents are test input.
+nor tests/fixtures/, whose old documents are test input. A path under GENERATED is built by
+install.sh, not committed, so a fresh clone does not have it yet.
 
 Usage: agent-spec-lint-refs.py [repo-root]
 """
@@ -39,6 +40,7 @@ SKILL_RE = re.compile(BOUNDARY + r"/(agent-spec(?:-[a-z0-9]+)*)(?![A-Za-z0-9_./-
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".agent-spec", ".agents"}
 SKIP_PATHS = {os.path.join("docs", "archive"), os.path.join("tests", "fixtures")}
 SKIP_FILES = {"CHANGELOG.md"}
+GENERATED = ("bin/aspec_platform/ui/dist",)
 
 
 def scan_files(root):
@@ -75,6 +77,8 @@ def check(root):
             if raw.endswith(("-", "/", ".")):
                 continue
             target = raw.rstrip(".,;:)")
+            if any(target == g or target.startswith(g + "/") for g in GENERATED):
+                continue
             # A skill that ships its own subagents and scripts names them relative to its
             # own directory, not to the repository root. Both spellings are legitimate, so
             # a path is dangling only when neither resolves.

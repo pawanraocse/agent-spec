@@ -335,18 +335,6 @@ def api_gaps(conn, params):
     return {"gaps": insights.gaps(conn, limit=_limit(params, 200))}
 
 
-def api_tasks(conn, params):
-    sql = "SELECT task_id, slice, title, status, effort, updated FROM tasks"
-    args = []
-    status = _first(params, "status")
-    if status:
-        sql += " WHERE status = ?"
-        args.append(status)
-    sql += " ORDER BY task_id LIMIT ?"
-    args.append(_limit(params, MAX_LIMIT))
-    return {"tasks": [dict(t) for t in conn.execute(sql, args)]}
-
-
 def api_savings(conn, params):
     try:
         return savings.savings(conn, savings.parse_weights(params))
@@ -399,7 +387,7 @@ def api_cursor_session(conn, composer_id, project=None):
     return detail
 
 
-ROUTES = {"/api/health": api_health, "/api/runs": api_runs, "/api/tasks": api_tasks,
+ROUTES = {"/api/health": api_health, "/api/runs": api_runs,
           "/api/savings": api_savings, "/api/sessions": api_sessions,
           "/api/home": api_home, "/api/gaps": api_gaps, "/api/skills": None}
 

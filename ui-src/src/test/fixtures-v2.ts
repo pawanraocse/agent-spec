@@ -530,17 +530,6 @@ export const V2_ROUTES: Record<string, unknown> = {
    }
   ]
  },
- "/api/tasks": {
-  "tasks": [
-   {
-    "task_id": "DV-057",
-    "slice": "6d",
-    "title": "Typed handoff display",
-    "status": "open",
-    "effort": "1d"
-   }
-  ]
- },
  "/api/runs": {
   "runs": [
    {

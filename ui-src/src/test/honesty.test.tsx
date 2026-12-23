@@ -196,7 +196,7 @@ describe("page-level honesty (DV-005)", () => {
     ["Runs", "/runs", <Runs />, undefined, []],
     ["Run detail", "/runs/req-1", <RunDetail />, "/runs/:id", [/^Subagent health$/]],
     ["Memory", "/memory", <Knowledge />, undefined, [/^Facts/, /^Experiences/]],
-    ["Health", "/health", <Governance />, undefined, [/^Caught by the harness/, /^Guard log/, /^Doctor/, /^Backlog/]],
+    ["Health", "/health", <Governance />, undefined, [/^Caught by the harness/, /^Guard log/, /^Doctor/]],
   ];
   for (const [name, path, el, route, tabs] of v2) {
     it(`${name}: every figure carries provenance, on every tab`, async () => {

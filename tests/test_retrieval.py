@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TESTS_DIR)
 from _api_support import ApiCase  # noqa: E402
-from aspec_platform import db, ingest, retrieval, signals, traces  # noqa: E402
+from aspec_platform import db, graph_view, ingest, retrieval, signals, traces  # noqa: E402
 from test_traces import hook_rows  # noqa: E402
 
 
@@ -402,7 +402,7 @@ class HybridTest(Project):
                  "edges": [{"source": "src/app.py", "target": "src/traces.py", "type": "imports"}],
                  "symbols": []}
         write(self.project, ".agent-spec/graph/knowledge-graph.json", json.dumps(graph))
-        _, picked, fan_in = retrieval._graphify_cli().pick_context(graph, "traces", 6)
+        _, picked, fan_in = graph_view.graphify_cli().pick_context(graph, "traces", 6)
         expected = [{"path": nid, "role": why, "dependents": fan_in.get(nid, 0)} for nid, why in picked]
         with mock.patch.object(retrieval.subprocess, "run", side_effect=AssertionError("no subprocess")):
             got = retrieval.graph_context(self.project, "traces")

@@ -35,6 +35,14 @@ class LintRefsSizeTest(unittest.TestCase):
         self.assertEqual(len(issues), 2)
         self.assertEqual(lint.main(["--strict", tmp]), 1)
 
+    def test_a_generated_path_is_not_dangling_but_its_neighbour_is(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(os.path.join(tmp, "README.md"), "w") as fh:
+            fh.write("See bin/aspec_platform/ui/dist/index.html and bin/aspec_platform/ui/distant.md\n")
+        self.assertEqual(lint.check(tmp),
+                         ["README.md names bin/aspec_platform/ui/distant.md, which does not exist"])
+
     def test_this_repo_has_no_skill_over_the_line(self):
         self.assertEqual(lint.size_warnings(REPO), [])
         self.assertEqual(lint.budget_warnings(REPO), [])

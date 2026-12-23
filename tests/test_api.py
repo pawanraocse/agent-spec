@@ -49,12 +49,6 @@ class ApiTest(ApiCase):
         self.assertEqual(data["runs"], [])
         self.assertEqual(self.get_json("/api/health")["rows"]["requests"], 2)
 
-    def test_tasks_endpoint(self):
-        data = self.get_json("/api/tasks")
-        self.assertEqual({t["task_id"] for t in data["tasks"]}, {"D-001", "D-020"})
-        data = self.get_json("/api/tasks?status=open")
-        self.assertEqual([t["task_id"] for t in data["tasks"]], ["D-020"])
-
     def test_missing_database_gives_503_not_traceback(self):
         os.remove(self.dbpath)
         status, _, body = self.request("/api/health")

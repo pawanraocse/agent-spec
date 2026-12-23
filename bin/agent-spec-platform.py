@@ -3,7 +3,7 @@
 
   agent-spec-platform.py init     [--project P]            create / migrate platform.db
   agent-spec-platform.py status   [--project P] [--json]   schema version, row counts, ingest lag
-  agent-spec-platform.py ingest   [WHAT ...] [--rebuild]   transcripts gates memory graph backlog runs
+  agent-spec-platform.py ingest   [WHAT ...] [--rebuild]   transcripts gates memory graph runs
   agent-spec-platform.py serve    [--port 8765]            dashboard (extra) or ROI fallback
 
 The database is derived from files (DEC-04); `ingest --rebuild` recreates it. Stdlib only for the

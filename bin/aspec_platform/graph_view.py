@@ -6,12 +6,11 @@ answers in <5 ms even before `platform.db` has been ingested.
 """
 from __future__ import annotations
 
-import json
-import math
+import importlib.util
 import os
-import re
+import shlex
 import threading
-from collections import Counter, defaultdict
+from collections import defaultdict
 
 from . import common, health
 
@@ -21,14 +20,8 @@ MAX_QUERY_LEN = 200
 MAX_LIMIT = 50
 MAX_DEPTH = 10
 
-_STOP = frozenset((
-    "the", "and", "for", "with", "that", "this", "from", "into", "when", "where",
-    "what", "why", "how", "does", "are", "is", "in", "on", "of", "to", "a", "an",
-    "by", "or", "as", "it", "be", "can", "could", "should", "would", "show", "get",
-    "set", "new", "test", "tests", "file", "files", "code", "bug", "error", "fails",
-    "failing", "broken", "works", "work", "py", "ts", "tsx", "js", "md", "src", "bin",
-))
-_W_BASE, _W_SYM, _W_DIR, _TEST_FACTOR = 4, 2, 1, 0.6
+GRAPHIFY_CLI = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "graphify-cli.py"))
+_CLI_MOD = None
 
 _CACHE_LOCK = threading.Lock()
 _INDEX_CACHE: dict[str, tuple[int, int, dict]] = {}
@@ -42,30 +35,16 @@ def load_graph(project: str) -> dict | None:
     return common.read_json(_graph_path(project))
 
 
-def _stem(word: str) -> str:
-    for suf in ("ings", "ing", "ies", "ed", "es", "s"):
-        if word.endswith(suf) and len(word) - len(suf) >= 3:
-            word = word[: -len(suf)] + ("y" if suf == "ies" else "")
-            break
-    if word.endswith("e") and len(word) >= 4:
-        word = word[:-1]
-    return word
-
-
-def _id_words(text: str) -> list[str]:
-    out = []
-    for chunk in re.findall(r"[A-Za-z][A-Za-z0-9]*", text or ""):
-        for part in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+", chunk):
-            p = part.lower()
-            if len(p) >= 3 or p in ("ui", "db", "id", "io"):
-                out.append(_stem(p))
-    return out
-
-
-def _is_test_id(fid: str) -> bool:
-    base = os.path.basename(fid)
-    return ("/tests/" in "/" + fid or "/test/" in "/" + fid or base.startswith("test_")
-            or ".test." in base or ".spec." in base or base.endswith("_test.py"))
+def graphify_cli():
+    """bin/graphify-cli.py, loaded once, so the graph page and Ask call the same `pick_context`
+    that the `context` command prints."""
+    global _CLI_MOD
+    if _CLI_MOD is None:
+        spec = importlib.util.spec_from_file_location("graphify_cli", GRAPHIFY_CLI)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _CLI_MOD = mod
+    return _CLI_MOD
 
 
 def _compute_cycles(adj_out: dict[str, list[str]], limit: int = 25) -> list[list[str]]:
@@ -216,31 +195,6 @@ def _build_index(raw: dict) -> dict:
     for topic, info in topics_raw.items():
         topic_entries.append((topic.lower(), topic, info))
 
-    # Pre-index stemmed terms per file so Task Context Pack queries execute in <5 ms.
-    per_file_terms: dict[str, dict[str, int]] = defaultdict(dict)
-
-    def credit(fid: str, word: str, weight: int) -> None:
-        if per_file_terms[fid].get(word, 0) < weight:
-            per_file_terms[fid][word] = weight
-
-    for nid in nodes_by_id:
-        for w in _id_words(os.path.basename(nid)):
-            credit(nid, w, _W_BASE)
-        for w in _id_words(os.path.dirname(nid)):
-            credit(nid, w, _W_DIR)
-    for s in symbols:
-        short = s.get("id", "").split("::", 1)[-1]
-        fid = s.get("file", "")
-        if fid in nodes_by_id:
-            for w in _id_words(short):
-                credit(fid, w, _W_SYM)
-
-    total_files = max(1, len(nodes_by_id))
-    df: Counter[str] = Counter()
-    for hits in per_file_terms.values():
-        df.update(hits.keys())
-    term_idf = {t: math.log(1 + total_files / count) for t, count in df.items()}
-
     return {
         "raw": raw,
         "nodes_by_id": nodes_by_id,
@@ -261,8 +215,6 @@ def _build_index(raw: dict) -> dict:
         "symbol_entries": symbol_entries,
         "endpoint_entries": endpoint_entries,
         "topic_entries": topic_entries,
-        "per_file_terms": dict(per_file_terms),
-        "term_idf": term_idf,
     }
 
 
@@ -558,72 +510,19 @@ def _match_score(needle: str, primary: str, full: str) -> int | None:
 
 
 def _context_pack(project: str, idx: dict, query: str, limit: int) -> dict:
-    words = []
-    for w in _id_words(query):
-        if w not in _STOP and w not in words:
-            words.append(w)
-    if not words:
-        return {"query": query, "mode": "context", "terms": [], "hits": [],
-                "context_files": [], "edges": [], "token_proof": None}
-
-    terms = set(words)
-    per_file = idx["per_file_terms"]
-    term_idf = idx["term_idf"]
-    nodes_by_id = idx["nodes_by_id"]
-    import_in = idx["import_in"]
-    import_out = idx["import_out"]
-
-    scores: dict[str, float] = {}
-    for fid, fterms in per_file.items():
-        matched: dict[str, int] = {}
-        for word, weight in fterms.items():
-            if word in terms and matched.get(word, 0) < weight:
-                matched[word] = weight
-            elif len(word) >= 4:
-                for t in terms:
-                    if len(t) >= 4 and (word.startswith(t) or t.startswith(word)):
-                        w = max(1, weight - 1)
-                        if matched.get(t, 0) < w:
-                            matched[t] = w
-        if matched:
-            scores[fid] = round(sum(w * term_idf.get(t, 1.0) for t, w in matched.items()), 3)
-
-    if not scores:
+    cli = graphify_cli()
+    graph = idx["raw"]
+    budget = max(4, min(limit, 18))
+    words, picked, _ = cli.pick_context(graph, query, budget)
+    if not picked:
         return {"query": query, "mode": "context", "terms": words, "hits": [],
                 "context_files": [], "edges": [], "token_proof": None}
 
-    wants_tests = re.search(r"\btests?\b|\bspec\b|pytest|vitest", query, re.I) is not None
-    test_weight = 1.25 if wants_tests else _TEST_FACTOR
-    ranked = sorted(
-        scores,
-        key=lambda fid: (
-            -(scores[fid] * (test_weight if _is_test_id(fid) else 1.0)),
-            -len(import_in.get(fid, ())),
-            fid,
-        ),
-    )
-
-    budget = max(4, min(limit, 18))
-    seeds = ranked[: max(3, budget // 3)]
-    neighbours: Counter[str] = Counter()
-    for s in seeds:
-        for t in import_out.get(s, ()):
-            neighbours[t] += 1
-        for src in import_in.get(s, ()):
-            neighbours[src] += 1
-
-    picked: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    for nid in seeds:
-        if nid in nodes_by_id and nid not in seen:
-            seen.add(nid)
-            picked.append((nid, "match"))
-    for nid, _ in neighbours.most_common():
-        if len(picked) >= budget:
-            break
-        if nid in nodes_by_id and nid not in seen:
-            seen.add(nid)
-            picked.append((nid, "neighbour"))
+    picked = picked[:budget]
+    scores = cli._score_files(graph, words)
+    nodes_by_id = idx["nodes_by_id"]
+    import_in = idx["import_in"]
+    import_out = idx["import_out"]
 
     lines = [f"=== context for: {query} ===", f"terms: {' '.join(words)}   files: {len(picked)} of {len(nodes_by_id)}", ""]
     context_files = []
@@ -700,7 +599,8 @@ def _context_pack(project: str, idx: dict, query: str, limit: int) -> dict:
         "context_files": context_files,
         "edges": pack_edges,
         "pack_text": pack_text,
-        "cli_command": f'python3 ./.agent-spec/bin/graphify-cli.py context "{query}"',
+        "cli_command": "python3 ./.agent-spec/bin/graphify-cli.py context --task %s --budget %d"
+                       % (shlex.quote(query), budget),
         "console_prompt": f"Using graphify context for '{query}': focus on " + ", ".join(c["file"] for c in context_files[:5]),
         "token_proof": {
             "raw_bytes": raw_bytes,
@@ -931,7 +831,8 @@ def node_detail(project: str, file_arg: str, depth: int = 3) -> dict | None:
         "integration": wires,
         "ambiguous": ambiguous,
         "symbols": symbols_out,
-        "cli_command": f'python3 ./.agent-spec/bin/graphify-cli.py query --file "{nid}" --depth {depth}',
+        "cli_command": "python3 ./.agent-spec/bin/graphify-cli.py query --file %s --depth %d"
+                       % (shlex.quote(nid), depth),
         "token_proof": {
             "target_bytes": target_bytes,
             "blast_raw_bytes": blast_raw_bytes,

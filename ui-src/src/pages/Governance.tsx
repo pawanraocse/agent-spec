@@ -29,18 +29,14 @@ type DoctorCheck = {
   fix?: string;
 };
 
-type TaskRow = {
-  task_id: string;
-  slice: string;
-  title: string;
-  status: string;
-  effort?: string;
-};
+const TABS = ["gates", "gaps", "guards", "health"] as const;
+type Tab = (typeof TABS)[number];
+const isTab = (t: string | null): t is Tab => TABS.includes(t as Tab);
 
 export function Governance() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialTab = (searchParams.get("tab") as any) || "health";
-  const [tab, setTab] = useState<"gates" | "gaps" | "guards" | "health" | "tasks">(initialTab);
+  const initialTab = searchParams.get("tab");
+  const [tab, setTab] = useState<Tab>(isTab(initialTab) ? initialTab : "health");
 
   const [gatesData, setGatesData] = useState<{
     current_gate?: number;
@@ -51,16 +47,13 @@ export function Governance() {
 
   const [gapsData, setGapsData] = useState<GapItem[]>([]);
   const [doctorData, setDoctorData] = useState<{ ok: boolean; checks: DoctorCheck[] } | null>(null);
-  const [tasksData, setTasksData] = useState<TaskRow[]>([]);
   const [statusBarData, setStatusBarData] = useState<{
     snapshot?: { size_bytes?: number; rotation_due?: boolean };
   } | null>(null);
 
   useEffect(() => {
     const t = searchParams.get("tab");
-    if (t && ["gates", "gaps", "guards", "health", "tasks"].includes(t)) {
-      setTab(t as any);
-    }
+    if (isTab(t)) setTab(t);
   }, [searchParams]);
 
   const [loadErrors, setLoadErrors] = useState<string[]>([]);
@@ -73,15 +66,12 @@ export function Governance() {
     apiGet<{ ok: boolean; checks: DoctorCheck[] }>("/api/health/doctor")
       .then(setDoctorData)
       .catch(fail("doctor checks"));
-    apiGet<{ tasks: TaskRow[] }>("/api/tasks")
-      .then((res) => setTasksData(res.tasks || []))
-      .catch(fail("backlog"));
     apiGet<any>("/api/status_bar")
       .then(setStatusBarData)
       .catch(() => {});
   }, []);
 
-  const changeTab = (newTab: "gates" | "gaps" | "guards" | "health" | "tasks") => {
+  const changeTab = (newTab: Tab) => {
     setTab(newTab);
     setSearchParams({ tab: newTab });
   };
@@ -147,12 +137,11 @@ export function Governance() {
           ["gaps", "Caught by the harness", gapsData.length],
           ["guards", "Guard log"],
           ...(pipelineActive || tab === "gates" ? [["gates", "SDLC pipeline"]] : []),
-          ["tasks", "Backlog", tasksData.length],
         ].map(([t, label, count]) => (
           <button
             key={t}
             type="button"
-            onClick={() => changeTab(t as any)}
+            onClick={() => changeTab(t as Tab)}
             className={`pb-2.5 font-medium border-b-2 transition-colors ${
               tab === t
                 ? "border-primary text-primary"
@@ -318,32 +307,6 @@ export function Governance() {
             ))}
           </Card>
         </div>
-      )}
-
-      {/* TAB 5: Backlog & Tasks */}
-      {tab === "tasks" && (
-        <Card className="divide-y divide-border text-xs">
-          {tasksData.length === 0 ? (
-            <div className="p-6 text-center text-muted-foreground">No open tasks. Rows come from the project's todo plan.</div>
-          ) : tasksData.map((t) => (
-            <div key={t.task_id} className="flex items-center justify-between p-3 hover:bg-muted/60">
-              <div className="flex items-center gap-3">
-                <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                  {t.slice || "P"}
-                </span>
-                <span className="font-mono text-foreground/85">{t.task_id}</span>
-                <span className="text-foreground">{t.title}</span>
-              </div>
-              <span
-                className={`font-mono ${
-                  t.status === "done" ? "text-success" : "text-warning"
-                }`}
-              >
-                {t.status}
-              </span>
-            </div>
-          ))}
-        </Card>
       )}
     </div>
   );

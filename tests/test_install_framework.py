@@ -90,3 +90,58 @@ if __name__ == "__main__":
         fn()
         print("  ok", fn.__name__)
     print("%d install-framework tests passed" % len(tests))
+
+
+def unregister(home, proj):
+    res = subprocess.run(["bash", os.path.join(REPO_DIR, "uninstall.sh"), "--unregister", proj],
+                         capture_output=True, text=True, env=dict(os.environ, HOME=home), timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_agents_md_is_the_template_and_leaves_with_unregister():
+    home, proj = workspace()
+    agents = os.path.join(proj, "AGENTS.md")
+    try:
+        with open(os.path.join(REPO_DIR, "templates", "AGENTS.md")) as fh:
+            template = fh.read()
+        install(home, proj)
+        assert open(agents).read() == template
+        # An unedited copy of this repo's own file, from an older install, is replaced.
+        shutil.copyfile(os.path.join(REPO_DIR, "AGENTS.md"), agents)
+        install(home, proj)
+        assert open(agents).read() == template
+        unregister(home, proj)
+        assert not os.path.exists(agents)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+        shutil.rmtree(proj, ignore_errors=True)
+
+
+def test_unregister_gives_back_the_users_own_agents_md():
+    home, proj = workspace()
+    agents = os.path.join(proj, "AGENTS.md")
+    own = "# Ours\n\nRule one.\n\n\n---\n\nRule two.\n\n---\nRule three.\n"
+    try:
+        with open(agents, "w") as fh:
+            fh.write(own)
+        install(home, proj)
+        assert ".cursor/rules/agent-spec.mdc" in open(agents).read()
+        unregister(home, proj)
+        assert open(agents).read() == own
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+        shutil.rmtree(proj, ignore_errors=True)
+
+
+def test_unregister_keeps_an_edited_template():
+    home, proj = workspace()
+    agents = os.path.join(proj, "AGENTS.md")
+    try:
+        install(home, proj)
+        with open(agents, "a") as fh:
+            fh.write("\n- Our own rule.\n")
+        unregister(home, proj)
+        assert "Our own rule." in open(agents).read()
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+        shutil.rmtree(proj, ignore_errors=True)

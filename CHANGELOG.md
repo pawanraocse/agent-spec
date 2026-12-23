@@ -40,6 +40,14 @@ Fixes from a review of every automatic feature against a live run on this reposi
   only down to 69 facts. A local
   model retires only what a fact it names still says, a refused retirement stays refused, and between 40
   and 69 facts only the usual pass every 10 sessions or 7 days runs.
+- **The graph page picks the same files as the CLI.** It had its own copy of the ranking, without the
+  damping for files with many symbols. It now calls the CLI's `pick_context`, and its copied command runs as
+  pasted: `--task` was missing, and quotes in the question are now safe.
+- **A project gets a short `AGENTS.md` of its own.** Projects without one received this repository's copy,
+  which links to plans they do not have. An unedited old copy is replaced on the next install, and
+  `--unregister` removes what the installer wrote.
+- **The empty Backlog tab is gone.** Nothing ever filled it. The unread `AGENT_SPEC_INDEX` setting is no
+  longer documented, and the doc-link check passes before the dashboard is built.
 
 ## 2.2.0
 

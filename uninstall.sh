@@ -12,6 +12,7 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CURSOR_SKILLS="${HOME}/.cursor/skills"
 PROJECTS_FILE="${CURSOR_SKILLS}/.agent-spec-projects"
 ROOT_MARKER="${CURSOR_SKILLS}/.agent-spec-root"
+AGENTS_POINTER="<!-- agent-spec: see .cursor/rules/agent-spec.mdc and .agent-spec/ -->"  # install.sh appends it
 
 MODE="skills"
 UNREGISTER=""
@@ -91,6 +92,28 @@ unregister_workspace() {
   if [ -x /usr/bin/python3 ] || command -v python3 >/dev/null 2>&1; then
     "$PY" "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/hooks/manage-git-hooks.py" uninstall "$root" \
       && echo "  cleaned git auto-index hooks"
+  fi
+
+  # AGENTS.md: delete it only while it is still exactly what install.sh wrote (the template, or
+  # this repository's own copy before 2.2.1). In a file the user owns, drop only our pointer.
+  local agents="$root/AGENTS.md"
+  if [ -f "$agents" ] && [ ! "$agents" -ef "$REPO_DIR/AGENTS.md" ]; then
+    if cmp -s "$agents" "$REPO_DIR/templates/AGENTS.md" || cmp -s "$agents" "$REPO_DIR/AGENTS.md"; then
+      rm -f "$agents"
+      echo "  removed AGENTS.md"
+    elif grep -qF "$AGENTS_POINTER" "$agents"; then
+      tmp="$(mktemp)"
+      awk -v pointer="$AGENTS_POINTER" '
+        $0 == pointer { if (held == 2) held = 0; next }
+        held == 2 { print ""; print "---"; held = 0 }
+        held == 1 { if ($0 == "---") { held = 2; next } print ""; held = 0 }
+        $0 == "" { held = 1; next }
+        { print }
+        END { if (held) print ""; if (held == 2) print "---" }' "$agents" > "$tmp"
+      cat "$tmp" > "$agents"
+      rm -f "$tmp"
+      echo "  removed the agent-spec pointer from AGENTS.md"
+    fi
   fi
 
   if [ -f "$PROJECTS_FILE" ]; then

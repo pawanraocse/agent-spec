@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 import json
 import os
+import re
+import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin"))
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "bin"))
 from aspec_platform import platform_data  # noqa: E402
 
 
@@ -99,6 +103,17 @@ class PlatformDataTest(unittest.TestCase):
         ctx = platform_data.api_graph_search(proj, "compute plan controller", mode="context")
         self.assertGreaterEqual(len(ctx["context_files"]), 1)
         self.assertGreater(ctx["token_proof"]["raw_bytes"], ctx["token_proof"]["graphify_bytes"])
+
+        # The copied command runs as pasted, quotes and all, and names the files the page shows.
+        tricky = 'compute "plan" $HOME controller\'s `id`'
+        ctx = platform_data.api_graph_search(proj, tricky, mode="context")
+        argv = shlex.split(ctx["cli_command"])
+        cli = os.path.join(REPO, "bin", "graphify-cli.py")
+        run = subprocess.run([sys.executable, cli] + argv[2:], cwd=proj, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("=== context for: %s ===" % tricky, run.stdout)
+        shown = [ln.strip() for ln in run.stdout.splitlines() if re.match(r"  \S", ln)]
+        self.assertEqual(shown[: len(ctx["context_files"])], [f["file"] for f in ctx["context_files"]])
 
         # Node detail with callers, integration wires, and traversal rejection
         detail = platform_data.api_graph_node(proj, "src/svc.py", depth=3)

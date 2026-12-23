@@ -624,7 +624,6 @@ model. Their results go to Impact › Summary and Project › Live tests, each w
 | `AGENT_SPEC_OLLAMA_URL`, `AGENT_SPEC_OLLAMA_MODEL` | `http://127.0.0.1:11434`, auto | Local model |
 | `AGENT_SPEC_ALLOW_REMOTE_MODELS` | unset | `1` permits a non-loopback model endpoint |
 | `AGENT_SPEC_EMBED` | unset | `ollama:<model>` turns on hybrid retrieval |
-| `AGENT_SPEC_INDEX` | `1` | `0` stops the background index pass |
 | `AGENT_SPEC_INDEX_ARCHIVE` | unset | `1` indexes `docs/archive`, `docs/evidence` and `docs/platform-design` too |
 | `AGENT_SPEC_CURSOR_STORE` | `1` | `0` stops reading Cursor's local store |
 | `AGENT_SPEC_CURSOR_USER_DIR` | auto | Cursor user folder (WSL looks under `/mnt/c/Users/*`) |
