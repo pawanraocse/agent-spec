@@ -317,22 +317,22 @@ def cmd_add(args):
         print("! this fact overlaps an existing one — review:")
         _print_findings(related)
     active = sum(1 for f in load_facts() if is_active(f))  # superseded facts stay on disk, uncounted
-    if active > FACT_CAP:
+    if active >= AUTO_CONSOLIDATE_AT:
         print("! %d active facts, cap is %d. Consolidate (add --supersedes id1,id2,...) or forget "
               "some: the digest shows only what fits its byte cap, ranked by the files in play, "
               "then constraints, then age." % (active, FACT_CAP))
     if autostart_consolidation():
-        print("! over %d active facts: started a background consolidation run" % AUTO_CONSOLIDATE_AT)
+        print("! %d or more active facts: started a background consolidation run" % AUTO_CONSOLIDATE_AT)
     return 0
 
 
 def autostart_consolidation():
-    """LL-021: past AUTO_CONSOLIDATE_AT active facts, start one detached `consolidate --run --log`.
+    """LL-021: at AUTO_CONSOLIDATE_AT active facts, start one detached `consolidate --run --log`.
     At most one start per BACKLOG_COOLDOWN_H (a mark file), never from inside a run, and off with
     AGENT_SPEC_AUTO_CONSOLIDATE=0 or the dashboard's learn-consolidate switch. True when started."""
-    from .consolidate import _effective_active  # deferred: consolidate imports this module
+    from .consolidate import active_count  # deferred: consolidate imports this module
     if _NO_AUTOSTART or os.environ.get("AGENT_SPEC_AUTO_CONSOLIDATE") == "0" \
-            or not _automation_enabled("learn-consolidate") or _effective_active() <= AUTO_CONSOLIDATE_AT:
+            or not _automation_enabled("learn-consolidate") or active_count() < AUTO_CONSOLIDATE_AT:
         return False
     try:
         if time.time() - os.path.getmtime(AUTOSTART_MARK) < BACKLOG_COOLDOWN_H * 3600:
@@ -361,7 +361,7 @@ def cmd_list(args):
                                        f.get("subject", ""), _status_tag(f)))
         print("      %s" % f["body"].split("\n")[0][:110])
     active = sum(1 for f in load_facts() if is_active(f))
-    if active > FACT_CAP:
+    if active >= AUTO_CONSOLIDATE_AT:
         print("\n! %d active facts, over the cap of %d — consolidate or prune." % (active, FACT_CAP))
     return 0
 
@@ -412,6 +412,8 @@ def search_facts(query, facts):
 def cmd_search(args):
     from .links import ARCHIVED  # deferred: links imports this module
     from .snapshots import _thread_module, search_sections
+    if not isinstance(args.keyword, str):  # the digest says `search <words>`, and agents leave the quotes out
+        args.keyword = " ".join(args.keyword)
     facts = load_facts()
     have = {f.get("id") for f in facts}
     if os.path.isdir(ARCHIVED):  # out of the digest, still findable: `restore <id>` brings one back

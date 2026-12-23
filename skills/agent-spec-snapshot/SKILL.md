@@ -27,6 +27,9 @@ from it. Add only what you know, through that record.
    ### Corrections
    - <what went wrong, and the fix>
 
+   ### Remember
+   - <decision|gotcha|constraint|reference>: <what a later chat would get wrong without it; often nothing>
+
    ### Open
    - <top unfinished item first>
 
@@ -36,7 +39,7 @@ from it. Add only what you know, through that record.
    ### Load next session
    `path/one.py`, `path/two.md`
    ```
-3. `./.agent-spec/bin/agent-spec-memory.py handoff --promote 2,4 --type decision`: appends the history section, folds it into the thread, promotes, rotates (`reference.md` § Promote the durable facts).
+3. `./.agent-spec/bin/agent-spec-memory.py handoff --promote all`: appends the history section, folds it into the thread, saves the `### Remember` bullets as facts, rotates (`reference.md` § Promote the durable facts).
 4. Task finished: `./.agent-spec/bin/agent-spec-thread.py close`.
 
 ## Hard stops

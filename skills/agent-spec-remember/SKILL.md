@@ -25,5 +25,5 @@ Always single-quote the fact text (backticks inside double quotes execute). For 
 - Store only facts **code cannot show**. What NOT to record & `--addresses`: `reference.md` § Do not record.
 
 ## Hard stops
-- Cap is 40 active facts; retire stale ones with `forget <id>`.
+- At 70 active facts memory is merged and trimmed to 40 by itself; retire a wrong one with `forget <id>`.
 - Never record an unsourced guess, edit fact files by hand, or duplicate code/graph lookups.

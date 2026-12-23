@@ -1,6 +1,47 @@
 # Changelog — agent-spec
 
-## 2.2.0 (unreleased)
+## 2.2.1 (unreleased)
+
+Fixes from a review of every automatic feature against a live run on this repository.
+
+- **A merge can no longer lose a fact.** The check on a model's merge looked only at negations and
+  `backticked` names, so a local 7B model could join two unrelated facts by repeating one and dropping
+  the other. Each replaced fact must now keep at least 40% of its topic words (60% from a model that may
+  not retire facts by itself). The limits come from this repo's own runs: the bad merges kept 5 to 38%,
+  the sound ones 42% or more.
+- **Corrections are learned while memory is over its cap.** Such a project ran only merge prompts, so
+  staged corrections were never read. They now get their own pass, first, which cannot touch the facts.
+- **A small model's stock answer retires nothing.** The same reason given for several facts is refused.
+- **Staged candidates are not skipped or crowded out.** Only the ones a prompt listed are marked
+  reviewed, what the user said outranks repeated tool failures, and a file name that exists nowhere is
+  not staged.
+- **Long prompts are kept whole.** `history.jsonl` cut each prompt at 8,000 characters; the limit is now
+  400,000.
+- **The digest wastes less.** It is cut at a line end, not inside a fact, and no longer repeats old
+  archive notes or a memory-size warning that the upkeep resolves by itself.
+- **The benchmark's bare arm no longer reads `.env`.** The hook's deny message had been reworded and the
+  local agent's `--bare` mode matched the old words, so it dropped the deny. It now matches the rule id,
+  and the test runs the real hook. Cursor chats were never affected.
+- **A workflow run reports every wait.** When the system clock was set back mid-run, which WSL does, a
+  step that had waited for another one could be shown as not having waited. The order was never wrong.
+- **Memory search takes words without quotes.** The digest tells every chat to run `search <words>`, and
+  that form failed with more than one word.
+- `agent-spec-upkeep.py --status` says when a pass is running.
+- **A handoff saves only what a later chat needs.** `handoff --promote all` turned every bullet into a fact,
+  "Done" and "Next" included; 79 of 130 here had to be archived again. Now the agent marks facts under
+  `### Remember`, and progress, to-dos and repeats stay in the session notes. A note whose chat ended early
+  keeps its marked facts. Sentences are no longer cut in half, and the digest no longer says a subject twice.
+- Instructions inside a longer sentence ("fix the test, but do not use lenient") are learned after two chats;
+  "do not change anything else" is not.
+- **Memory is cleaned up at 70 facts without anyone approving it.** The run started at 70 merged and never
+  trimmed, did not count facts waiting for approval, and left those waiting for good (19 here). Now it merges,
+  retires what another fact covers, and trims to 40. An automatic expiry date no longer protects a
+  note, which had kept session notes for four months. Hard rules and your own instructions leave last and
+  only down to 69 facts. A local
+  model retires only what a fact it names still says, a refused retirement stays refused, and between 40
+  and 69 facts only the usual pass every 10 sessions or 7 days runs.
+
+## 2.2.0
 
 - **`/agent-spec-raw-code` is the only command a project needs.** The first run registers the
   project, builds the graph, loads the database and onboards in the same chat; the preflight

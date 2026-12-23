@@ -558,9 +558,11 @@ def _finished_ms(entry):
 def _waited_behind(run, checkpoint, step, needs, writes):
     """The steps `step` waited behind (H-071), measured at its start: once its needs were done
     (or the run began), a step that shares a file with it (any step, in a sequential run) was
-    still running then. A step that finished before the needs were met held nothing back."""
+    still running then. A step that finished before the needs were met held nothing back.
+    Without needs no clock is read: every step of the run ended after the run began, and a WSL
+    clock that is set back a second mid-run must not say otherwise."""
     done = [_finished_ms(checkpoint[n]) for n in needs if n in checkpoint]
-    ready_at = max([d for d in done if d] or [_iso_ms(run.get("started")) or 0])
+    ready_at = max([d for d in done if d] or [0])
     out = []
     for other, e in checkpoint.items():
         if other == step or e.get("started_ms") is None:

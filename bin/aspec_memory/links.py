@@ -214,6 +214,14 @@ def cmd_links(args):
     return 0
 
 
+def _digest_line(kind, f):
+    """'- [kind] subject: rule'. A long subject cut from the body's own first words is not said twice."""
+    subject, body = f.get("subject", ""), f["body"].strip()
+    if len(subject) >= 20 and body.lower().startswith(subject.lower()) and not re.match(r"\w", body[len(subject):]):
+        body = body[len(subject):].lstrip(" .:;,—") or body
+    return "- [%s] %s: %s" % (kind, subject, rule_line(body))
+
+
 def cmd_digest(args):
     """The bounded block the SessionStart hook prints.
 
@@ -232,7 +240,7 @@ def cmd_digest(args):
            if f.get("type") == "constraint" and is_active(f)]
     lines, org_used = [], 0
     for f in org:
-        line = "- [org] %s: %s" % (f.get("subject", ""), rule_line(f["body"]))
+        line = _digest_line("org", f)
         if org_used + len(line) > TEAM_DIGEST_BYTES:
             lines.append("- [org] (more org constraints — see .agent-spec/team-facts/)")
             break
@@ -262,7 +270,7 @@ def cmd_digest(args):
     budget = DIGEST_BYTES - sum(len(x) + 1 for x in (related_line, due_line) if x)
     used, org_lines = 0, len(lines)
     for f in ordered:
-        line = "- [%s] %s: %s" % (f.get("type", "?"), f.get("subject", ""), rule_line(f["body"]))
+        line = _digest_line(f.get("type", "?"), f)
         if used + len(line) > budget:
             lines.append("- (%d more facts — ./.agent-spec/bin/agent-spec-memory.py list)"
                          % (len(ordered) - (len(lines) - org_lines)))
@@ -447,6 +455,8 @@ def cmd_extend(args):
         until = (datetime.now() + timedelta(days=args.days)).strftime("%Y-%m-%d")
         set_field(fact["path"], "expires", until)
         print("extended %s to %s" % (args.id, until))
+    from .consolidate import keep_restored  # deferred: consolidate imports this module
+    keep_restored(args.id)
     write_index()
     return 0
 

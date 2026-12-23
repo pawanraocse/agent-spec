@@ -68,6 +68,8 @@ def test_trivial_session_never_reaches_experience():
 def test_friction_rows_are_deduplicated_across_sessions():
     with tempfile.TemporaryDirectory() as t:
         write(os.path.join(t, "docs", "here.md"), "x\n")
+        write(os.path.join(t, "guides", "gone.md"), "x\n")  # where docs/gone.md moved to
+        subprocess.run(["git", "init", "-q", t], check=True)
         gone = os.path.join(t, "docs", "gone.md")
         events(t, [fail(t, "s1", "Read", "file_path=" + gone, "File not found: " + gone),
                    fail(t, "s1", "Shell", "command=pytest -q tests/test_a.py", "exit 1: 3 failed in 0.4s"),
@@ -81,7 +83,7 @@ def test_friction_rows_are_deduplicated_across_sessions():
         assert kinds == ["failed_tool_retry", "missing_path", "whole_file_read"], rows
         assert n == 3
         miss = next(r for r in rows if r["kind"] == "missing_path")
-        assert miss["candidate"].startswith("`docs/gone.md` does not exist") and miss["addresses"] is None, miss
+        assert miss["candidate"].startswith("`docs/gone.md` does not exist; the file is `guides/gone.md`") and miss["addresses"] is None, miss
         retry = next(r for r in rows if r["kind"] == "failed_tool_retry")
         assert retry["addresses"] == "failed_tool_retry" and "Shell" in retry["candidate"], retry
         assert all(r["count"] == 1 and r["sessions"] == ["s1"] for r in rows)

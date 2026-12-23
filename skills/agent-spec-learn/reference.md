@@ -20,8 +20,8 @@ Detail moved out of `SKILL.md` (H-067) so the steps stay small; `SKILL.md` names
 ## consolidate
 
 Normally automatic: the session-end hook runs it in the background every 10 sessions or 7 days,
-or when active facts pass the cap (hourly while over it), and any fact write past 70 active facts
-starts a run at once. It uses cursor-agent or, where one is installed, the local Ollama. Run it here only when
+or at 70 active facts (hourly while there), and the fact write that reaches 70 starts a run at once. It
+merges, retires, then trims to 40. It uses cursor-agent or, where one is installed, the local Ollama. Run it here only when
 the digest says `memory consolidation due`, which means no model was reachable.
 
 1. `./.agent-spec/bin/agent-spec-memory.py consolidate --prompt` prints the instructions and the

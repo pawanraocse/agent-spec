@@ -93,6 +93,19 @@ class StepWritesTest(unittest.TestCase):
         self.assertEqual(done["c"]["waited_for"], [])
         self.assertEqual(done["b"]["writes"], ["src/y.py"])
 
+    def test_a_clock_set_back_mid_run_does_not_hide_a_wait(self):
+        """WSL sets its clock back by up to a second: a step can then end "before" the run began."""
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "agent-spec-run.py")
+        spec = importlib.util.spec_from_file_location("agent_spec_run_clock", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        run = {"started": "2026-12-19T09:00:01.000Z"}
+        end = mod._iso_ms("2026-12-19T09:00:00.400Z")
+        checkpoint = {"a": {"started_ms": end - 100, "finished_ms": end, "writes": ["src/y.py"]}}
+        self.assertEqual(mod._waited_behind(run, checkpoint, "b", [], ["src/y.py"]),
+                         [{"step": "a", "shared": ["src/y.py"]}])
+
     def test_a_step_that_finished_before_the_needs_were_met_held_nothing_back(self):
         self.sb.write_workflow(WORKFLOW.replace("- id: b\n  ai: true\n", "- id: b\n  needs: [c]\n  ai: true\n"))
         rid = self.sb.start("r")

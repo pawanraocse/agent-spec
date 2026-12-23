@@ -32,9 +32,11 @@ resume from its `next:` without asking, and quote its intent verbatim, never par
 ask the user to say "continue" or restate the goal: a short or referring first message continues
 that thread. End a reply that changes the plan with a `Next:` line; the hooks record it.
 
-Handoff to new chat: write only the new `## YYYY-MM-DD — title` bullets to
-`.agent-spec/HANDOFF.md`, then run `./.agent-spec/bin/agent-spec-memory.py handoff --promote all`
-(it also folds them into the thread record).
+Handoff to new chat: write only the new `## YYYY-MM-DD — title` section to
+`.agent-spec/HANDOFF.md`. Under `### Remember` put only what a later chat would get wrong without
+it and the code cannot show, often nothing: `- constraint: <rule>`, `- decision: <what, why>` or
+`- gotcha: <trap>`. Then run
+`./.agent-spec/bin/agent-spec-memory.py handoff --promote all`: it saves those as facts.
 Never edit `SESSION-SNAPSHOT.md` or pass backticks in double-quoted shell args.
 
 ## Hard Stops (every tier)

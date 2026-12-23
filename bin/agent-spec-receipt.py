@@ -349,10 +349,10 @@ def _read_staged(path):
 
 
 def _write_staged(path, rows):
-    """At most STAGED_CAP pending rows (the ones seen in the most sessions, then the most recently
-    seen: rows are in last-seen order) and the newest STAGED_CAP reviewed ones. Atomic."""
+    """At most STAGED_CAP pending rows (what the user said first, then friction seen in the most
+    sessions, then the most recently seen: rows are in last-seen order) and the newest STAGED_CAP reviewed ones. Atomic."""
     pending = [(i, r) for i, r in enumerate(rows) if r.get("status") == "pending"]
-    keep = {i for i, r in sorted(pending, key=lambda ir: (int(ir[1].get("count") or 1), ir[0]),
+    keep = {i for i, r in sorted(pending, key=lambda ir: (not ir[1].get("key"), int(ir[1].get("count") or 1), ir[0]),
                                   reverse=True)[:STAGED_CAP]}
     keep |= set([i for i, r in enumerate(rows) if r.get("status") != "pending"][-STAGED_CAP:])
     out = [r for i, r in enumerate(rows) if i in keep]
@@ -411,10 +411,10 @@ def friction(project, receipt):
                     seen.add("missing:" + rel)
                     # A fact must say where to look instead: "config.py does not exist" helps nobody.
                     now = _where_now(root, rel)
-                    out.append(("missing:" + rel, "missing_path", None,
-                                "`%s` does not exist; %s" % (rel, "the file is `%s`" % now[0] if len(now) == 1 else
-                                "files with that name: " + ", ".join("`%s`" % p for p in now[:3]) if now else
-                                "a chat asked for it (moved, renamed, or never there)")))
+                    if now:  # else a guessed name: all 7 repeated rows in this repo were
+                        out.append(("missing:" + rel, "missing_path", None, "`%s` does not exist; %s" % (
+                            rel, "the file is `%s`" % now[0] if len(now) == 1 else
+                            "files with that name: " + ", ".join("`%s`" % p for p in now[:3]))))
                 continue
         tool = str(row.get("tool_name") or "tool")
         key = "retry:%s:%s" % (tool, _signature(err, project))

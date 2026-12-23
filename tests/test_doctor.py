@@ -374,6 +374,25 @@ def test_doctor_memory_prune_hint_fits_the_limit():
         days = doctor.prune_days(t, 2 * per_line, now)
         assert days == (now - datetime(2026, 11, 3)).days - 1, days
         assert doctor.prune_days(t, 10 * per_line, now) is None  # constraints are never pruned
+        # An over-long index warns (and so reaches every digest) only when nothing trims it by itself.
+        mem, spec_dir = os.path.join(t, ".agent-spec", "memory"), os.path.join(t, ".agent-spec")
+        os.makedirs(mem)
+        os.makedirs(os.path.join(spec_dir, "bin"))
+        with open(os.path.join(mem, "INDEX.md"), "w") as fh:
+            fh.write("x" * (doctor.MEMORY_INDEX_LIMIT + 1))
+        ctx = doctor.Ctx(t, None)
+        assert doctor.check_memory(ctx)[0][1] == "WARN"
+        off = os.environ.pop("AGENT_SPEC_UPKEEP", None)  # conftest turns the upkeep off
+        open(os.path.join(spec_dir, "bin", "agent-spec-upkeep.py"), "w").close()
+        assert doctor.check_memory(ctx)[0][1] == "WARN"  # installed, but no pass has ever finished
+        with open(os.path.join(spec_dir, ".upkeep.json"), "w") as fh:
+            json.dump({"at": datetime.now().timestamp()}, fh)
+        assert doctor.check_memory(ctx)[0][1] == "INFO"
+        with open(os.path.join(spec_dir, "automation.json"), "w") as fh:
+            json.dump({"disabled": ["learn-consolidate"]}, fh)
+        assert doctor.check_memory(ctx)[0][1] == "WARN"
+        if off is not None:
+            os.environ["AGENT_SPEC_UPKEEP"] = off
     finally:
         shutil.rmtree(t)
 

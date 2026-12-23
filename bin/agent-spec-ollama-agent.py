@@ -305,7 +305,7 @@ class Hooks:
     # quarantine is the exception: --bare still fires preToolUse and honours a quarantine deny,
     # because a benchmark baseline must never send .env or a private key to the model.
     HARNESS_EVENTS = ("sessionStart",)
-    BARE_DENY = "quarantine:"
+    BARE_DENY = "(S-002)"  # the quarantine's rule id in the deny message; its wording may change
 
     def __init__(self, workspace: str, base: dict, bare: bool = False):
         self.workspace, self.base, self.bare = workspace, base, bare

@@ -40,7 +40,7 @@ REGISTRY: list[dict] = [
      "kind": "script", "replaces": "agent-spec-memory.py prune and filing old snapshot archives by hand", "env": None},
     {"id": "snapshot-retention", "title": "Distil old snapshot archives", "trigger": "sessionEnd, month files 30 days after the month ends",
      "kind": "script", "replaces": "reading old snapshot archives for what is worth keeping, then deleting them by hand", "env": None},
-    {"id": "learn-consolidate", "title": "Consolidate memory facts", "trigger": "sessionEnd, every 10 sessions or 7 days, or over the fact cap",
+    {"id": "learn-consolidate", "title": "Consolidate memory facts", "trigger": "sessionEnd, every 10 sessions or 7 days, or at 70 active facts",
      "kind": "script", "replaces": "/agent-spec-learn consolidate by hand: merging, rewriting and retiring facts", "env": "AGENT_SPEC_LLM"},
     {"id": "learn-directives", "title": "Learn standing instructions", "trigger": "sessionEnd; chat start when a day has passed",
      "kind": "script", "replaces": "/agent-spec-remember for what you said with \"from now on\", or said in two chats", "env": None},

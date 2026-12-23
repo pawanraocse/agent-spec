@@ -261,6 +261,10 @@ def test_digest_surfaces_staged_learning_candidate():
             fh.write(json.dumps({"key": "whole:a.py", "kind": "whole_file_read", "count": 3,
                                  "candidate": "`a.py` was read whole", "status": "pending"}) + "\n")
         assert "learning candidate" not in digest(t)
+        with open(staged_file, "w") as fh:  # so do bullets from an archived month: old news to this chat
+            fh.write(json.dumps({"kind": "archive-correction", "session_id": "archive:2026-09-16",
+                                 "candidate": "correction (archived session): x", "status": "pending"}) + "\n")
+        assert "learning candidate" not in digest(t)
     finally:
         shutil.rmtree(t)
 
@@ -278,6 +282,8 @@ def test_digest_over_the_cap_keeps_guidance_and_closing_tag():
         mod.MAX_BYTES = len(full) - 50
         out = mod.build_digest()
         assert "[truncated]" in out, out
+        kept = out.split("\n[truncated]\n")[0].split("\n")
+        assert kept[-1] in full.split("\n"), kept[-1]  # no line cut in half
         assert out.rstrip().endswith("</agent-spec-digest>"), out[-200:]
         assert "graph before grep or Read" in out and "Do NOT open PROJECT-INDEX.md" in out
         assert len(out) <= mod.MAX_BYTES, (len(out), mod.MAX_BYTES)

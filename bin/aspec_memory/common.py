@@ -292,8 +292,9 @@ def _jsonl(path):
     except OSError:
         return
 STAGED = os.path.join(SPEC, "memory", "staged-candidates.jsonl")
-# Past this many active facts, whatever writes one (a Cursor chat, Claude Code, the CLI) starts a
-# detached consolidation run at once instead of waiting for Cursor's sessionEnd.
+# At this many active facts, whatever writes one (a Cursor chat, Claude Code, the CLI) starts a
+# detached consolidation run at once instead of waiting for Cursor's sessionEnd:
+# similar facts are merged, redundant ones retired, and the rest trimmed to FACT_CAP.
 AUTO_CONSOLIDATE_AT = 70
 AUTOSTART_MARK = os.path.join(SPEC, "memory", ".consolidate-autostart")
 _NO_AUTOSTART = []  # non-empty while apply_actions writes merged facts: no run starts another

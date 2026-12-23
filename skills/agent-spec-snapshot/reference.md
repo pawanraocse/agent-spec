@@ -9,10 +9,10 @@ automatically. Anything from this session that will still be true in three month
 in both:
 
 The cheapest way to add the section: Write it, and only it, to `.agent-spec/HANDOFF.md`,
-then one call puts it above the archive index, records the picked bullets and rotates:
+then one call puts it above the archive index, records the `### Remember` bullets and rotates:
 
 ```bash
-./.agent-spec/bin/agent-spec-memory.py handoff --promote 2,4 --type decision
+./.agent-spec/bin/agent-spec-memory.py handoff --promote all
 ```
 
 That never reads or edits the large snapshot file. For a section already in the file:
@@ -27,6 +27,11 @@ and never passes through shell quoting. Typing the fact into an `add` command in
 backticks inside double quotes: a shell runs them as commands and the fact is saved mangled,
 and a permission-gated agent has the call refused. If you must use `add`, single-quote the
 text: `add --type gotcha --subject 'short' 'one sentence'`.
+
+`all` saves the bullets under `### Remember`. Without that heading it saves what stands under a
+decision or lesson heading, or under none unless it only reports progress, and lists the corrections
+so you can pick a real trap. The other bullets stay in the snapshot, where `search` finds them. Each saved fact costs tokens in later chats:
+write one only when a later chat would go wrong without it and the code cannot show it.
 
 Promote sparingly — a decision and its reason, a constraint someone imposed, a trap that
 cost time. Not the narrative: never promote `### Done` bullets, which are history the snapshot

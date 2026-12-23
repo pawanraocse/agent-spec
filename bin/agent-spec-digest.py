@@ -454,14 +454,16 @@ def style_line():
 
 def staged_learning_line():
     """Surfaces the first pending correction from zero-touch distillation. Friction rows (LL-008,
-    they carry a `key`) are left to background consolidation: they never cost a chat bytes."""
+    they carry a `key`) and bullets from archived snapshots are left to background consolidation:
+    they never cost a chat bytes."""
     path = os.path.join(SPEC, "memory", "staged-candidates.jsonl")
     try:
         with open(path, encoding="utf-8") as fh:
             for line in fh:
                 try:
                     row = json.loads(line)
-                    if row.get("status") == "pending" and row.get("candidate") and not row.get("key"):
+                    if row.get("status") == "pending" and row.get("candidate") and not row.get("key") \
+                            and not str(row.get("kind") or "").startswith("archive-"):
                         return 'learning candidate: "%s" — run `/agent-spec-learn distill` or confirm in chat to remember.' % row["candidate"][:90]
                 except ValueError:
                     pass
@@ -574,7 +576,9 @@ def build_digest():
     head = "\n".join(out[:protected])
     tail = "\n[truncated]\n" + "\n".join(out[fixed:])
     middle = "\n".join(out[protected:fixed])
-    return head + "\n" + middle[:max(0, cap - len(head) - 1 - len(tail))] + tail
+    middle = middle[:max(0, cap - len(head) - 1 - len(tail))]
+    # Whole lines only: half a fact can say the opposite of the whole one.
+    return head + "\n" + middle[:max(0, middle.rfind("\n"))] + tail
 
 
 def main():

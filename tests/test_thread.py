@@ -118,6 +118,7 @@ def test_intent_secrets_are_redacted_and_long_intent_is_capped(project):
     t = thread(project, "chat-long")
     assert len(t["intent"]) <= thread_mod.INTENT_MAX and t["intent_chars"] == len(long_prompt)
     assert long_prompt.startswith(t["intent"].rstrip("…"))
+    assert thread_mod.history(project, "chat-long")[0]["item"]["prompt"] == long_prompt  # the rest is kept, not lost
 
 
 def test_redaction_pattern_matches_the_hook(project):
@@ -708,3 +709,24 @@ def test_long_chat_intent_leaves_room_for_errors_and_decisions(project):
     text = "\n".join(block)
     assert "KeyError: 'session'" in text and "keep SQLite; one writer" in text, text
     assert sum(len(ln.encode()) + 1 for ln in block) <= thread_mod.DIGEST_CAP
+
+
+def test_payloads_recorded_from_cursor_build_the_thread(project):
+    """Raw payloads Cursor 3.30.8 sent on 2026-11-13, replayed in order: the prompt, a failed
+    subagent, an edit and the reply all reach the record the next chat resumes from."""
+    chat = "recorded-cursor-chat"
+    for event in ("beforeSubmitPrompt", "postToolUse", "postToolUseFailure", "afterFileEdit", "subagentStart",
+                  "subagentStop", "afterAgentResponse", "stop"):
+        path = os.path.join(REPO, "tests", "fixtures", "hooks", "recorded", event + ".json")
+        with open(path, encoding="utf-8") as fh:
+            raw = fh.read()
+        recorded_root = json.loads(raw)["workspace_roots"][0]
+        data = dict(json.loads(raw.replace(recorded_root, project)), conversation_id=chat, session_id=chat)
+        res = subprocess.run([sys.executable, HOOK], input=json.dumps(data), cwd=project, capture_output=True,
+                             text=True, env=dict(os.environ, CURSOR_PROJECT_DIR=project))
+        assert res.returncode == 0, res.stderr
+    t = thread_mod.load(project, chat)
+    assert t["intent"] == "/agent-spec-hook-probe collect" and t["turn_count"] == 1, t
+    block = "\n".join(thread_mod.digest_block(project))
+    assert "subagent agent-spec-search: Locate hooks.json path` → fail" in block, block
+    assert "Model unavailable" in block and ".agent-spec/metrics/hook-probe.txt" in block, block

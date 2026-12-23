@@ -53,8 +53,8 @@ def main():
     p = sub.add_parser("promote", help="record the newest snapshot section's bullets as facts; "
                        "no arguments lists them, so no fact text goes through shell quoting")
     p.add_argument("--pick", default=None, help="bullet numbers, comma-separated")
-    p.add_argument("--all", action="store_true", help="every bullet of the newest section")
-    p.add_argument("--type", default="reference", choices=TYPES)
+    p.add_argument("--all", action="store_true", help="the bullets under ### Remember, else those that hold a decision or lesson")
+    p.add_argument("--type", default=None, choices=TYPES, help="default: from the bullet's heading, else reference")
     p.add_argument("--expires-days", type=int, default=None,
                    help="days until the facts expire; default by type (90 reference, 120 decision/gotcha, "
                         "none for constraint); 0 = never")
@@ -63,8 +63,8 @@ def main():
     p = sub.add_parser("handoff", help="insert .agent-spec/HANDOFF.md into SESSION-SNAPSHOT.md above the "
                        "archive index, promote its bullets, rotate; the snapshot is never read by the agent")
     p.add_argument("file", nargs="?", default=None, help="section file (default .agent-spec/HANDOFF.md)")
-    p.add_argument("--promote", default="none", help="all | none | bullet numbers like 1,3")
-    p.add_argument("--type", default="reference", choices=TYPES)
+    p.add_argument("--promote", default="none", help="all (what is under ### Remember, else decisions and lessons) | none | bullet numbers like 1,3")
+    p.add_argument("--type", default=None, choices=TYPES, help="default: from the bullet's heading, else reference")
     p.add_argument("--expires-days", type=int, default=None, help="as for promote")
     p.add_argument("--conversation", default=None,
                    help="chat id to stamp (default: $AGENT_SPEC_CONVERSATION_ID, else the newest event's "
@@ -86,7 +86,7 @@ def main():
     p.set_defaults(func=cmd_list)
 
     p = sub.add_parser("search", help="rank facts for a keyword or a free-text question")
-    p.add_argument("keyword")
+    p.add_argument("keyword", nargs="+", help="words or a question, quoted or not")
     p.add_argument("--limit", type=int, default=8)
     p.set_defaults(func=cmd_search)
 

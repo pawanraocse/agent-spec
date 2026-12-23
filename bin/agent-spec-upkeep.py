@@ -198,6 +198,12 @@ def main(argv=None):
     if args.status:
         state = _read_json(_spec(root, ".upkeep.json"))
         print("last pass: %s" % (state.get("finished") or "never"))
+        try:
+            age = time.time() - os.path.getmtime(_spec(root, ".upkeep.lock"))
+            if age <= LOCK_STALE_S:
+                print("a pass is running now")
+        except OSError:
+            pass
         for step, result in (state.get("steps") or {}).items():
             print("  %-8s %s" % (step, result))
         return 0

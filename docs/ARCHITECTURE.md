@@ -240,8 +240,8 @@ Limits, stated plainly:
 | Retired facts | `.agent-spec/memory/archived/`, `.agent-spec/memory/forgotten/`; superseded facts stay in `facts/` with `status: superseded` | Same CLI | Dashboard history, Restore |
 | Fact evidence | `.agent-spec/memory/fact-stats.json` (hits, last hit, recurrence verdict), `.agent-spec/memory/links.json` (fact → files; snapshot section → files it names, and the files its chat touched, joined through the `<!-- conversation: id -->` stamp `handoff` writes) | `reinforce`, `write_links` | Digest ranking, dashboard |
 | Session thread | `.agent-spec/sessions/<chat>/thread.json` + `thread.md` ([§4.1](#41-session-thread-handoff)) | `cursor-event.py` every turn, `handoff`, `agent-spec-thread.py note` | Digest (resume block), `agent-spec-thread.py show` |
-| Session snapshot | `.agent-spec/SESSION-SNAPSHOT.md`, older sections rolled into `.agent-spec/memory/snapshots/snapshots-YYYY-MM.md`; 30 days after a month ends its decisions, corrections and gotchas go to `.agent-spec/memory/snapshots/LEARNINGS.md` and the month file is removed (LL-019) | `/agent-spec-snapshot`, roll-up, retention | Digest (newest section, only when no thread exists) |
-| Staged candidates | `.agent-spec/memory/staged-candidates.jsonl` (cap 15 pending + 15 reviewed) | Session end (friction, corrections) | Consolidation |
+| Session snapshot | `.agent-spec/SESSION-SNAPSHOT.md`, older sections rolled into `.agent-spec/memory/snapshots/snapshots-YYYY-MM.md`; 30 days after a month ends its decisions, corrections and gotchas go to `.agent-spec/memory/snapshots/LEARNINGS.md` and the month file is compressed beside it (LL-019) | `/agent-spec-snapshot`, roll-up, retention | Digest (newest section, only when no thread exists) |
+| Staged candidates | `.agent-spec/memory/staged-candidates.jsonl` (cap 15 pending, the user's own corrections first, + 15 reviewed) | Session end (friction, corrections) | Consolidation |
 | Proposals | `.agent-spec/memory/proposed/`, `.agent-spec/memory/proposed-rules/`, `.agent-spec/memory/proposed-retire/` (approve runs `forget`) | Consolidation, `/agent-spec-learn` | Inbox › Proposals |
 | Team facts | `.agent-spec/team-facts/` | `merge-team` | Digest (read-only) |
 | Experiences | `metrics/experiences.jsonl` → `experiences` table | Session end | `/agent-spec-learn recall` |
@@ -269,7 +269,7 @@ facts outside the format; consolidation rewrites up to 12 per run.
 | Phase | When | What | Applies automatically? |
 |---|---|---|---|
 | **P1 hygiene** | Every session end (detached) | Insert an orphan `HANDOFF.md`, expire facts past `expires`, archive stale ones, roll up and distil old snapshot archives (staging the strongest corrections for P2), rebuild `INDEX.md` and `links.json`, run `reinforce()` | Yes; deterministic |
-| **P2 consolidation** | When due: 10 sessions, 7 days, over the 40-active-fact cap, or 5 staged candidates; also started at once by any write that takes memory past 70 active facts (Cursor chat, Claude Code or CLI, at most hourly); at most once per 24 h (1 h while over the cap); lock held | `consolidate --run` asks `llm.py` for JSON actions over duplicates, conflicts, clusters, unlinked facts and staged candidates. Over the cap it runs in backlog mode instead: up to 4 prompts, one per fact type, asking only for merges and retirements, stopping once under the cap (LL-020). A fact waiting for approval to retire counts as gone for the cap and is not shown again. Ollama gets a context window sized to the prompt; code validates every action (negations, paths and identifiers kept; crux limits) | Merges and rewrites (supersede), retirements, and the older side of a conflict (moved to `forgotten/`), each with an Undo; at most 8 retirements a run (LL-021). Only cursor-agent and the in-chat path retire on their own; a local model's retirements, a constraint's, rules and skills become proposals. A retirement needs a real reason and never touches an id the same answer merges |
+| **P2 consolidation** | When due: 10 sessions, 7 days, 70 active facts, or 5 staged candidates; also started at once by any write that takes memory to 70 (Cursor chat, Claude Code or CLI, at most hourly); at most once per 24 h (1 h while at 70 or more); lock held | `consolidate --run` asks `llm.py` for JSON actions over duplicates, conflicts, clusters, unlinked facts and staged candidates. At 70 or more it runs in backlog mode instead: up to 4 prompts, one per fact type, asking only for merges and retirements (plus one for staged candidates), then trims to 40 with `archive_overflow` (LL-020): see "At 70 facts" below. Every active fact counts, also one waiting for approval. Ollama gets a context window sized to the prompt; code validates every action (negations, paths and identifiers kept; crux limits) | Merges and rewrites (supersede), retirements, and the older side of a conflict (moved to `forgotten/`), each with an Undo; at most 8 retirements a run (LL-021). Only cursor-agent and the in-chat path retire on their own; a local model may retire only what an active fact it names still says (60% of the topic words and every name, path and number, checked by code). A constraint's retirement, rules and skills become proposals; other retirements that older versions left waiting are decided by these rules at the next session end. A retirement needs a real reason and never touches an id the same answer merges |
 | **P3 human** | Inbox › Proposals, or `/agent-spec-learn` | Approve or reject what P2 proposed | Human decision |
 
 If no model is reachable, nothing applies: the digest shows one latched line asking the
@@ -294,12 +294,25 @@ A fact earns standing from measured use, not from age.
   when that passes. **Extend** on the dashboard, or `agent-spec-memory.py extend <id> --days N`,
   keeps it.
 
-**Over the cap.** After consolidation, `archive_overflow()` moves facts past the 40-fact cap to
-`.agent-spec/memory/archived/`, at most 10 per pass, those with evidence against them first (linked to files, shown
-often, never matched), then the oldest. It never takes a constraint, a fact with a hit, one younger than
-14 days, one with an expiry date, or one a person restored. It needs no model, so a project without
-cursor-agent stays bounded. A merge whose rule line is over 160 characters is split into rule and
+**What gets in.** The agent marks what a later chat would get wrong without it under `### Remember` in
+`HANDOFF.md`, and `handoff --promote all` saves only those bullets. Without that heading it saves decisions
+and lessons, never progress, to-dos or what an active fact already says, and lists the corrections for the
+agent to pick from. An orphan `HANDOFF.md` saves its `### Remember` bullets too. What is left out stays in the
+snapshot and in `search`. Before this, every bullet became a fact: 79 of 130 here had to be archived again.
+
+**At 70 facts.** After consolidation, `archive_overflow()` moves facts to `.agent-spec/memory/archived/` until 40
+are left, those with evidence against them first (linked to files, shown often, never matched), then the
+oldest. Facts younger than 14 days, facts with a hit, and rules (constraints and what the user asked for in
+chat) go last, in that order, and only until the count is under 70. It never takes a fact a person
+restored, extended or refused to retire. It needs no model, so a project without cursor-agent stays bounded. A merge whose rule line is over 160 characters is split into rule and
 **Why:** before the validator sees it; that limit alone had rejected 74 merges in this repository.
+
+**What a merge must keep.** Every negation, every `backticked` name and path, and at least 40% of each
+replaced fact's topic words: 60% when the model is not trusted to retire facts (`KEEP_SHARE` in
+`consolidate.py`). Below that the merge is a hidden deletion and is rejected. On 2026-12-19 a local 7B
+model's four such merges here had kept 5 to 38% of a fact; they were undone with `consolidate --undo`.
+
+**Staged candidates in backlog mode.** They get a prompt of their own, first, that may only propose facts.
 
 ### 6.5 Friction capture
 
@@ -312,7 +325,8 @@ At session end, `agent-spec-receipt.py` stages three kinds of repeated friction:
 Each row is keyed by a signature. It is shown to consolidation only once it repeats in 2 or more
 sessions, so one-off noise never becomes a fact.
 
-A missing path names the file that has the same name today, when there is one.
+A missing path names the file that has the same name today. A name that exists nowhere was a guess and is
+not staged.
 
 **Corrections.** A prompt counts as a correction when it opens with one ("no, …", "undo") or says so in
 its first two sentences ("you removed the export", "still fails"). "No problem" and "stop the server" do not.

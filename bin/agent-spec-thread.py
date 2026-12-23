@@ -54,6 +54,7 @@ SESSIONS = os.path.join(".agent-spec", "sessions")
 KEEP_THREADS = 40
 MAX_TURNS = 6
 INTENT_MAX = 8000          # chars of the first prompt kept, verbatim
+HISTORY_PROMPT_MAX = 400000  # chars of one prompt kept in history.jsonl: a pasted log, not a whole disk
 PROMPT_MAX = 2000          # chars of each later prompt kept, verbatim
 ERROR_MAX = 400            # chars of one error string, verbatim
 WHAT_MAX = 200             # chars of one "tried" description
@@ -710,7 +711,7 @@ def apply_event(root: str, row: dict, data: dict, redact_fn=None) -> dict | None
                                     "reply": None, "stop": None, "result": None})
             _compact_turns(thread)
             if prompt.strip():  # in full, whatever the record's caps keep of it
-                _spill(thread, "ask", {"turn": thread["turn_count"], "prompt": _clip(prompt, INTENT_MAX)})
+                _spill(thread, "ask", {"turn": thread["turn_count"], "prompt": _clip(prompt, HISTORY_PROMPT_MAX)})
             # Every prompt: the user may switch branch mid-chat, and resume matches on the latest.
             thread["branch"] = git_branch(root) or thread.get("branch")
             if thread.get("intent") is None and prompt.strip():
@@ -1005,7 +1006,8 @@ def render(t: dict) -> str:
     out += ["## " + intent_label(t).capitalize(), ""]
     out += _quote(t.get("intent") or "(not captured)", "> ") + [""]
     if t.get("intent_chars") and t["intent_chars"] > len(t.get("intent") or ""):
-        out += ["(first %d of %d chars kept)" % (len(t["intent"]), t["intent_chars"]), ""]
+        out += ["(first %d of %d chars; `agent-spec-thread.py show --all` has the rest)"
+                % (len(t["intent"]), t["intent_chars"]), ""]
     out += ["## State", "", state_line(t), ""]
     for title, key in (("Next", "next"), ("Open", "open"), ("Decided", "decided"), ("Done", "done")):
         if c.get(key):

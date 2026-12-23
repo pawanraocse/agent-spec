@@ -238,9 +238,26 @@ def prune_days(facts_dir: str, excess: int, now=None):
     return max(0, ((now or datetime.now()) - dated[need - 1]).days - 1)
 
 
+def upkeep_trims(ctx):
+    """Whether the background upkeep is installed, on, and finished a pass in the last week."""
+    if os.environ.get("AGENT_SPEC_UPKEEP") == "0" \
+            or not os.path.isfile(os.path.join(ctx.spec, "bin", "agent-spec-upkeep.py")):
+        return False
+    try:
+        off = (load_json(os.path.join(ctx.spec, "automation.json")) or {}).get("disabled") or []
+        at = float((load_json(os.path.join(ctx.spec, ".upkeep.json")) or {}).get("at") or 0)
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return not {"memory-hygiene", "learn-consolidate"} & set(off) and datetime.now().timestamp() - at < 7 * 86400
+
+
 def check_memory(ctx):
     index = os.path.join(ctx.spec, "memory", "INDEX.md")
     size = os.path.getsize(index) if os.path.isfile(index) else 0
+    if size > MEMORY_INDEX_LIMIT and upkeep_trims(ctx):
+        # Not a warning: it would ride in every chat's digest and ask for what runs by itself.
+        return [("memory", "INFO", "memory INDEX.md is %d B (limit %d); unused facts are trimmed "
+                 "at 70 active facts" % (size, MEMORY_INDEX_LIMIT), "")]
     if size > MEMORY_INDEX_LIMIT:
         days = prune_days(os.path.join(ctx.spec, "memory", "facts"), size - MEMORY_INDEX_LIMIT)
         # An age cut is only a sane hint when it spares recent work. Below a month it would

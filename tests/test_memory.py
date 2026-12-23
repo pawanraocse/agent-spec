@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MEMORY = os.path.join(REPO_DIR, "bin", "agent-spec-memory.py")
@@ -338,6 +339,8 @@ def test_search_ranks_free_text_questions():
         out = run(t, "search", "why do long chats cost more").stdout
         assert "bench billing" in out and "dashboard theme" not in out, out
         assert "0 facts" in run(t, "search", "kubernetes").stdout
+        # The digest says `search <words>`: the same words without quotes are the same search.
+        assert run(t, "search", "why", "do", "long", "chats", "cost", "more").stdout == out
 
 
 def test_search_splits_identifiers():
@@ -408,6 +411,108 @@ def test_promote_records_snapshot_bullets_without_shell_quoting():
         again = run(t, "promote", "--pick", "1")
         assert again.returncode == 0 and "1 already recorded" in again.stdout, again.stdout
         assert run(t, "promote", "--pick", "9").returncode == 2
+
+
+SECTION = """## 2026-12-22 — handoff
+
+### Done
+- Built the exporter in `export.py`.
+
+### Corrections
+- I wrote the test with the wrong name first.
+- `pkill -f serve` also kills the calling shell; stop the server by its pid.
+
+### Decisions
+- Exports stay CSV: the finance team opens them in Excel.
+%s
+### Open
+- The import screen is not started.
+
+### Next
+- Run the full suite.
+
+### Load next session
+- `export.py`
+"""
+
+
+def test_promote_all_saves_what_the_agent_marked_and_nothing_else():
+    """79 of 130 facts promoted from every bullet of a section had to be archived again."""
+    with tempfile.TemporaryDirectory() as t:
+        _snapshot(t, SECTION % """
+### Remember
+- gotcha: `pkill -f serve` also kills the calling shell; stop the server by its pid.
+- constraint: Exports never contain the customer's e-mail address.
+""")
+        res = run(t, "promote", "--all")
+        assert "remembered 2 fact(s)" in res.stdout and "7 other bullet(s) stay" in res.stdout, res.stdout + res.stderr
+        assert "Is one of these" not in res.stdout  # the agent already judged them
+        text = _fact_text(t)
+        assert "type: gotcha" in text and "type: constraint" in text and "gotcha:" not in text.replace("type: gotcha", "")
+        assert "stop the server by its pid" in text and "never contain the customer" in text
+        assert "0 fact(s); 2 already recorded" in run(t, "promote", "--all").stdout
+
+
+def test_an_empty_remember_part_saves_nothing_and_an_unlabelled_rule_outlives_a_reference():
+    for line in ("none", "Nothing new this time.", "N/A", "No new facts.",
+                 "<decision|gotcha|constraint|reference>: <what a later chat would get wrong; often nothing>"):
+        with tempfile.TemporaryDirectory() as t:
+            _snapshot(t, SECTION % ("\n### Remember\n- %s\n" % line))
+            res = run(t, "promote", "--all")
+            assert res.returncode == 0 and "remembered 0 fact(s)" in res.stdout, (line, res.stdout, res.stderr)
+    with tempfile.TemporaryDirectory() as t:
+        _snapshot(t, SECTION % "\n### Remember\n- Use yarn, never npm.\n- None of the hooks may read stdin twice.\n")
+        assert "remembered 2 fact(s)" in run(t, "promote", "--all").stdout
+        assert _fact_text(t).count("type: decision") == 2
+
+
+def test_promote_all_without_a_remember_part_saves_decisions_and_lists_corrections():
+    with tempfile.TemporaryDirectory() as t:
+        _snapshot(t, SECTION % "")
+        res = run(t, "promote", "--all")
+        assert "remembered 1 fact(s)" in res.stdout and "  3. `pkill -f serve`" in res.stdout, res.stdout + res.stderr
+        assert "type: decision" in _fact_text(t) and "finance team" in _fact_text(t)
+        assert "remembered 1 fact(s)" in run(t, "promote", "--pick", "3").stdout  # any bullet can still be picked
+        assert "type: gotcha" in _fact_text(t)
+
+
+def test_promote_all_skips_progress_and_what_a_fact_already_says():
+    with tempfile.TemporaryDirectory() as t:
+        write_fact(t, "port", "gotcha", "dashboard port", "The dashboard server listens on port 8765 by default.")
+        _snapshot(t, "## 2026-12-22 — h\n\n- Nothing committed yet; all 12 tests passed.\n"
+                     "- Not started, needs the user: the import screen.\n"
+                     "- By default the dashboard server listens on port 8765.\n"
+                     "- By default the dashboard server listens on port 9000.\n")
+        res = run(t, "promote", "--all")
+        assert "remembered 1 fact(s)" in res.stdout and "1 already recorded" in res.stdout, res.stdout + res.stderr
+        assert "9000" in _fact_text(t) and "committed" not in _fact_text(t)
+
+
+def test_a_saved_fact_makes_sense_without_its_subject():
+    """'it carries account names and chat text.' was saved as a whole fact, its subject cut off."""
+    with tempfile.TemporaryDirectory() as t:
+        _snapshot(t, "## 2026-12-22 — h\n\n- `live-results/` is never committed, not even on a branch — it carries chat text.\n"
+                     "- The redactor treats `\"*_tokens\": <number>` as a secret. Redact JSON value by value.\n"
+                     "- A fail-open `except` hides a missing import; assert the side effect in a test.\n")
+        assert "remembered 3 fact(s)" in run(t, "promote", "--all").stdout
+        bodies = [b.split("---\n")[-1] for b in _fact_text(t).split("\n---\n")]
+        text = _fact_text(t)
+        assert "\n`live-results/` is never committed" in text and "\nThe redactor treats" in text, bodies
+        assert "\nA fail-open `except` hides" in text, text
+        assert run(t, "digest").stdout.count("is never committed") == 1
+
+
+def test_an_orphan_handoff_still_saves_what_it_marked():
+    with tempfile.TemporaryDirectory() as t:
+        os.makedirs(os.path.join(t, ".agent-spec"))
+        path = os.path.join(t, ".agent-spec", "HANDOFF.md")
+        for body, want in ((SECTION % "", 0), (SECTION % "\n### Remember\n- decision: Exports stay CSV for the finance team.\n", 1)):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(body)
+            os.utime(path, (time.time() - 600,) * 2)
+            assert "inserted an orphan" in run(t, "hygiene").stdout
+            facts = os.path.join(t, ".agent-spec", "memory", "facts")
+            assert len(os.listdir(facts) if os.path.isdir(facts) else []) == want
 
 
 def test_promote_needs_a_snapshot_with_bullets():

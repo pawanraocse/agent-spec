@@ -150,6 +150,17 @@ def test_missing_path_friction_says_where_the_file_is(tmp_path):
                              "error_message": "File not found"}) + "\n")
     rows = receipt.friction(root, {"session_id": "s1"})
     assert rows[0][3] == "`app/settings.py` does not exist; the file is `src/app/settings.py`"
+    os.remove(os.path.join(root, "src", "app", "settings.py"))
+    assert receipt.friction(root, {"session_id": "s1"}) == []  # a guessed name teaches nothing
+
+
+def test_a_users_correction_is_kept_over_repeated_friction(tmp_path):
+    path = str(tmp_path / "memory" / "staged-candidates.jsonl")
+    rows = [{"candidate": "no, use the shared client", "session_id": "s0", "status": "pending"}]
+    rows += [{"key": "retry:%d" % n, "candidate": "x", "count": 9, "status": "pending"} for n in range(receipt.STAGED_CAP + 5)]
+    receipt._write_staged(path, rows)
+    kept = receipt._read_staged(path)
+    assert len(kept) == receipt.STAGED_CAP and kept[0]["candidate"] == "no, use the shared client"
 
 
 # ---------------------------------------------------------------- standing instructions
@@ -210,6 +221,20 @@ def test_a_plain_never_needs_two_chats(project):
     say(project, "c2", "add the report page. never commit the generated files to the repo.")
     assert "learned 1" in memory(project, "learn-directives").stdout
     assert "type: constraint" in next(iter(facts(project).values()))
+
+
+def test_a_rule_inside_a_longer_sentence_is_learned_and_a_task_limit_is_not(project):
+    say(project, "c1", "fix the failing test, but do not use lenient stubs. Do not change anything else.")
+    assert "learned 0" in memory(project, "learn-directives").stdout
+    say(project, "c2", "add the report test and don't use lenient stubs. Do not change anything else.")
+    say(project, "c3", "Exports should never contain the customer id.")
+    say(project, "c4", "The exports should never contain a customer id.")
+    assert "learned 1" in memory(project, "learn-directives").stdout
+    assert list(facts(project)) == ["The exports should never contain a customer id."], facts(project)
+    say(project, "c5", "speed it up, and do not use lenient stubs")
+    memory(project, "learn-directives")
+    assert "Do not use lenient stubs" in facts(project), facts(project)
+    assert not any("anything else" in f for f in facts(project))
 
 
 def test_questions_code_quotes_and_one_off_remarks_are_ignored(project):

@@ -4,13 +4,14 @@ Makes the Cursor agent work like an engineer who knows your project: it remember
 chat, follows your code style, finds files from a code graph instead of reading everything,
 and keeps its own notes tidy.
 
-Version **2.2.0** ([`VERSION`](VERSION), [changes](CHANGELOG.md)) · Cursor only · Python 3
+Version **2.2.1** ([`VERSION`](VERSION), [changes](CHANGELOG.md)) · Cursor only · Python 3
 standard library, nothing to `pip install`.
 
 | I want to | Go to |
 |---|---|
 | Set it up | [Set up once](#set-up-once) |
 | Use it every day | [Every day](#every-day) |
+| See what it does for you, and check it | [How it stays sharp and cheap](#how-it-stays-sharp-and-cheap) |
 | Start the dashboard server | [The dashboard server](#the-dashboard-server) |
 | Find something from an old chat | [Nothing gets lost](#nothing-gets-lost) |
 | Fix a problem | [When something is wrong](#when-something-is-wrong) |
@@ -93,6 +94,27 @@ There are 35 in total, listed in [skills/README.md](skills/README.md). Not sure 
 
 ---
 
+## How it stays sharp and cheap
+
+A chat re-sends everything in it on every turn, so the cheapest token is the one that never enters.
+Each part below keeps something out of the chat, or stops the agent from working it out twice.
+
+| Part | What it does | See it yourself |
+|---|---|---|
+| **Handoff** | The hooks write down each turn: your exact words, what was tried, errors, what is next. A new chat picks up from there, so you can start fresh instead of dragging a long chat along | `agent-spec-thread.py show` |
+| **Digest** | One short block at chat start replaces re-reading notes and project docs. Facts about the files you are changing come first | `agent-spec-digest.py` |
+| **Code graph** | "Who uses this?" is answered from an index, not by opening files | `graphify-cli.py query --file <path>` |
+| **Snapshots** | A fuller summary when you ask for one. Old ones are compressed and stay searchable | `agent-spec-memory.py search <words>` |
+| **Self-learning** | Your standing instructions, your corrections and the measured code style reach the next chat | `agent-spec-memory.py list` |
+| **Consolidation** | Merges duplicate facts and archives unused ones. A merge that drops one of its facts is refused, and every change can be undone | `agent-spec-memory.py consolidate --undo <id>`, or `restore <id>` for an archived fact |
+| **SQLite database** | Code, docs, facts and past chats in one local index, searched by word, and by meaning too once you turn on a local embedding model (`AGENT_SPEC_EMBED`). Answers come with file and line | `agent-spec-platform.py search "<question>"` |
+| **Orchestration** | Scales the work to the question: no tools for a simple one, a graph lookup for code, a subagent for a wide search or a full test run, so only its result enters your chat | `/agent-spec-raw-code` |
+
+The scripts are in `.agent-spec/bin/`; run them from the project folder, for example
+`python3 .agent-spec/bin/agent-spec-thread.py show`.
+
+---
+
 ## The dashboard server
 
 Shows your chats, what each one cost, the code graph, the project's memory, and the switches above.
@@ -162,14 +184,20 @@ Two limits. The record needs Cursor's Hooks to be on. And all of it is on your c
 | **Your corrections** | "No, use X", "you removed the export", "still fails" | Proposals page, after a model has turned them into a fact |
 | **Repeated trouble** | The same failing command or missing file in two or more chats | Proposals page |
 
-**It stays small.** The target is 40 active facts. Over that, duplicates are merged, and facts older
-than two weeks that never matched any work are archived, at most 10 at a time. Archived facts still
-turn up in search, and `agent-spec-memory.py restore <id>` brings one back for good. Hard rules
-(constraints) and facts that have proved useful are never archived for space, so a project with many
-of those can stay above 40.
+**It saves only what helps later.** At a handoff the agent marks what a later chat would get wrong without
+it: a rule, a decision and why, a trap. Progress, to-dos and repeats stay in the session notes, where
+search still finds them.
+
+**It stays small.** At 70 active facts a cleanup starts by itself: similar facts are merged, redundant
+ones retired, and facts older than two weeks that never matched any work are archived until 40 are left.
+New facts, facts that have proved useful, hard rules and your own instructions go last, and only as many as it
+takes to get back under 70. Archived facts still turn up in search, and
+`agent-spec-memory.py restore <id>` brings one back for good.
 
 Merging needs a model: Cursor's command-line agent or a local Ollama. Without one, archiving still
-keeps the count down. A small local model may merge facts but can only *suggest* removing one.
+keeps the count down. The model is not trusted blindly: a merge must keep every "never" and "not",
+every name in backticks and at least 40% of each fact's key words, or it is refused. A small local
+model has to keep 60%, and can only *suggest* removing a fact.
 
 Wrong fact? Remove it on the Memory page, or with `agent-spec-memory.py forget <id>`.
 
@@ -217,16 +245,28 @@ before opening it in Cursor: `./install.sh --register <project>`. All options:
 ## What it saves
 
 About 92% of a long chat is tool output and 8% is the agent's text, so the savings come from
-reading less. These are single measurements, not averages:
+reading less:
 
 | Instead of | Use | Measured |
 |---|---|---|
-| Continuing a very long chat | `/agent-spec-compact`, then a new chat | 480,083 → 53,191 tokens of context |
-| Reading a whole file to find its callers | A graph query | 35,966 → 152 bytes |
-| Re-reading notes at the start of each chat | The digest | about 3 KB, once per chat |
+| Continuing a very long chat | A fresh context | 480,083 → 53,191 and 308,223 → 46,101 tokens, in the two chats measured |
+| Opening a file to see who uses it | A graph query | 15,442 → 384 bytes, the middle value over this repo's 124 code files of 8 KB or more |
+| A wide search inside the chat | A search subagent | 42 searches and file reads stayed out; a 3.7 KB answer came back (one Cursor chat) |
+| Re-reading notes at the start of each chat | The digest | about 3.4 KB, plus a 2.6 KB rule: roughly 1,500 tokens in all |
 
-Not yet measured: the graph against Cursor's own search on full tasks, and cost across a whole
-team. Method and raw numbers: [docs/archive/token-efficiency.md](docs/archive/token-efficiency.md).
+**On whole tasks it depends on the task.** A small test of November 2026 (an older version, on Claude
+Code, about 1.5 repeats per task) compared the cost with and without agent-spec:
+
+| Task | Cost with agent-spec |
+|---|---|
+| "What breaks if I change this?" questions | 18% to 33% lower |
+| Short edits | 11% higher |
+| All seven tasks together | 3.8% higher |
+
+So expect savings from structural questions, long chats and work that spans several days, and a small
+overhead on quick edits. Not measured yet: whole tasks in Cursor itself, and a whole team. Method and
+raw numbers: [the November test](docs/evidence/REVIEW-2026-11-21.md) and
+[docs/archive/token-efficiency.md](docs/archive/token-efficiency.md).
 To measure your own chats:
 
 ```bash

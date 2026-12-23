@@ -10,6 +10,7 @@ import time
 from datetime import datetime
 
 from .common import (
+    AUTO_CONSOLIDATE_AT,
     BACKLOG_COOLDOWN_H,
     BIN_DIR,
     FACTS,
@@ -56,24 +57,33 @@ DUE_SESSIONS = 10
 DUE_DAYS = 7
 DUE_STAGED = 5
 RUN_COOLDOWN_H = 24
-# Over FACT_CAP the digest picks its ~5 facts out of noise, and one 12-action run spends most of its
-# actions on rewrites, which shrink nothing. Backlog mode sends one prompt per fact type (disjoint
-# batches, so a merge in one cannot invalidate another), asks for merges and retirements only, and
-# may run hourly until the count is under the cap.
+# At AUTO_CONSOLIDATE_AT active facts a run works in backlog mode: one prompt per fact type (disjoint
+# batches, so a merge in one cannot invalidate another) that asks for merges and retirements only,
+# because one 12-action run spends most of its actions on rewrites, which shrink nothing. Then
+# `archive_overflow` trims what is left to FACT_CAP. Starting at one number and trimming to a lower one
+# keeps the slow model passes rare.
 BACKLOG_PASSES = 4
-# A "retire" action is a proposal: the fact stays active until a person approves it in Inbox ›
-# Proposals, which runs `forget`. Before LL-020 it was only written to consolidation-runs.jsonl,
-# which no approval screen reads, so every proposed retirement was lost and the count never fell.
+# Where the retirement of a constraint waits for a person (Inbox › Proposals). A person's "reject"
+# moves it to rejected/, and the fact is then never proposed, retired or trimmed again.
 RETIRE_PROPOSED = os.path.join(SPEC, "memory", "proposed-retire")
 # LL-021: the model decides like a maintainer. A retirement or the losing side of a conflict (the older
 # fact) is applied at once and recorded with an Undo, so memory shrinks without a person in the loop.
-# Constraints still wait for a person, and at most AUTO_RETIRE_MAX facts leave per run.
+# A constraint still waits for a person, and at most AUTO_RETIRE_MAX facts leave per run.
 AUTO_RETIRE_MAX = 8        # per run, across all backlog passes
 # Who may retire without a person. A live run on 2026-12-13 showed why: qwen2.5-coder:7b retired 12
 # sound facts in one run, giving "No longer relevant." or "covered by the merged fact" for merges the
-# validator had rejected. A local model's retirements are proposals unless AGENT_SPEC_TRUST_LOCAL_MODEL=1.
+# validator had rejected. Its retirements used to wait for a person, and 19 of them piled up. Now it may
+# retire only what code can check: the reason names an active fact that keeps KEEP_SHARE_UNTRUSTED of
+# what the retired one says. AGENT_SPEC_TRUST_LOCAL_MODEL=1 lifts that.
 TRUSTED_RETIRE = ("in-chat", "cursor-agent")
 RETIRE_REASON_MIN = 25     # "No longer relevant." is not a reason
+# Share of each replaced fact's topic words that a merge or rewrite must keep. Measured on this repo's
+# own runs (2026-12-19): four merges by qwen2.5-coder:7b that glued unrelated facts together kept 5 to
+# 38% of the fact they swallowed, while the sound ones by cursor-agent or in chat kept 42% or more. A
+# model that may not retire a fact must not do it through a merge, so it has to keep more.
+KEEP_SHARE = 0.4
+KEEP_SHARE_UNTRUSTED = 0.6
+STAGED_SHOWN = 10          # staged candidates one prompt lists
 LOCK_STALE_S = 900
 PROMPT_BYTES = 12000
 MAX_ACTIONS = 12
@@ -90,7 +100,7 @@ coding-agent chat, so fewer, sharper facts are better. Return ONLY a JSON object
   {"op":"rewrite","id":"id","subject":"...","text":"..."}   a sharper version of one fact
   {"op":"conflict","ids":["id1","id2"],"note":"..."}         two facts disagree; the newer one is kept and the older retired
   {"op":"retire","id":"id","reason":"..."}                    stale, history, covered by another fact (name its id), or unused;
-     the reason says why in a full sentence. Never retire a fact you also merge in this answer
+     the reason says why in a full sentence and gives the id of the fact that covers it. Never retire a fact you also merge in this answer
   {"op":"remember","type":"...","subject":"...","text":"...","addresses":"category","evidence":"..."}  a new fact from a staged correction or repeated friction
   {"op":"rule","ids":["id1",...],"text":"..."}  facts that are a standing rule of this project, to move into
      the learned rules file (a person approves it). Only facts observed in 3+ sessions (see "sessions" below);
@@ -133,6 +143,80 @@ def _pending_retires():
         return {n[:-5] for n in os.listdir(RETIRE_PROPOSED) if n.endswith(".json")}
     except OSError:
         return set()
+
+
+def _kept_by_person():
+    """Fact ids whose retirement a person refused, or that a person restored or extended."""
+    try:
+        refused = {n[:-5] for n in os.listdir(os.path.join(RETIRE_PROPOSED, "rejected")) if n.endswith(".json")}
+    except OSError:
+        refused = set()
+    return refused | set(_read_state().get("restored") or [])
+
+
+def _keeps(text, other, share):
+    """Whether fact `other` still says `text`: that share of its topic words, every name, path and
+    number in it, and any negation."""
+    words = _topic(text)
+    exact = _identifiers(text) | set(re.findall(r"\d+", text))
+    said = "%s %s" % (other.get("subject") or "", other.get("body") or "")
+    return bool(words) and len(words & _topic(said)) / len(words) >= share \
+        and all(re.search(r"(?<!\w)%s(?!\w)" % re.escape(x), said) for x in exact) \
+        and _is_negative(text) <= _is_negative(said)
+
+
+def _covered_by(fact, reason, active):
+    """The active fact named in `reason` that keeps what `fact` says, or None."""
+    for fid, other in active.items():
+        if fid != fact["id"] and re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(fid), reason) \
+                and _keeps(fact.get("body", ""), other, KEEP_SHARE_UNTRUSTED):
+            return fid
+    return None
+
+
+def already_said(text, facts):
+    """Whether an active fact already says nearly all of `text`, so saving it again adds only tokens."""
+    return any(is_active(f) and _keeps(text, f, SAID_SHARE) for f in facts)
+
+
+def settle_waiting():
+    """Decide the retirements that older versions left waiting for a person: apply the ones today's
+    rules would apply, drop the rest so the fact is an ordinary one again. A constraint keeps
+    waiting, and so does what is past AUTO_RETIRE_MAX, for the next run. Returns (retired, dropped)."""
+    if _running():
+        return 0, 0
+    active = {f["id"]: f for f in load_facts() if is_active(f)}
+    kept, retired, dropped = _kept_by_person(), [], 0
+    for fid in sorted(_pending_retires()):
+        path = os.path.join(RETIRE_PROPOSED, fid + ".json")
+        fact = active.get(fid)
+        if fact is not None and fact.get("type") == "constraint" and fid not in kept:
+            continue
+        try:
+            with open(path, encoding="utf-8") as fh:
+                row = json.load(fh)
+            row = row if isinstance(row, dict) else {}
+        except (OSError, ValueError):
+            row = {}
+        reason = str(row.get("reason") or "")
+        if fact is not None and fid not in kept and (
+                (_trusted_to_retire(row.get("model")) and len(reason) >= RETIRE_REASON_MIN)
+                or _covered_by(fact, reason, active)):
+            if len(retired) >= AUTO_RETIRE_MAX:
+                continue
+            _move(fact["path"], FORGOTTEN)
+            del active[fid]
+            retired.append({"op": "retire", "new_id": fid, "replaced": [fid], "subject": fact.get("subject"),
+                            "reason": reason})
+        else:
+            dropped += 1
+        os.remove(path)
+    if retired:
+        write_index()
+        with open(CONSOLIDATION_RUNS, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": _now(), "model": "waiting proposals", "applied": retired, "proposed": [],
+                                 "rejected": []}, ensure_ascii=False) + "\n")
+    return len(retired), dropped
 
 
 def _propose_retire(fact, reason, model):
@@ -235,7 +319,7 @@ def consolidation_candidates():
 
 
 def consolidation_due(state=None, cands=None):
-    """(due, reason). Due on any of: 10 sessions, 7 days, over the fact cap, 5 staged candidates (corrections, repeated friction)."""
+    """(due, reason). Due on any of: 10 sessions, 7 days, AUTO_CONSOLIDATE_AT active facts, 5 staged candidates (corrections, repeated friction)."""
     state = _read_state() if state is None else state
     reasons = []
     if int(state.get("sessions_since") or 0) >= DUE_SESSIONS:
@@ -243,11 +327,9 @@ def consolidation_due(state=None, cands=None):
     age = _age_days(state.get("last_run_at") or state.get("created_at"))
     if age is not None and age >= DUE_DAYS:
         reasons.append("%d days since the last run" % int(age))
-    active = sum(1 for f in load_facts() if is_active(f)) if cands is None else cands["active"]
-    active -= len(_pending_retires() & ({f["id"] for f in load_facts() if is_active(f)} if cands is None
-                                        else set(cands["facts"])))
-    if active > FACT_CAP:
-        reasons.append("%d active facts over the cap of %d" % (active, FACT_CAP))
+    active = active_count() if cands is None else cands["active"]
+    if active >= AUTO_CONSOLIDATE_AT:
+        reasons.append("%d active facts, at or over %d" % (active, AUTO_CONSOLIDATE_AT))
     staged = len(_staged_pending()) if cands is None else len(cands["staged"])
     if staged >= DUE_STAGED:
         reasons.append("%d staged candidates" % staged)
@@ -271,7 +353,7 @@ def consolidation_prompt(cands):
     if cands.get("ineffective"):
         head.append("The mistake these facts address still recurs since they were written (rewrite them "
                     "sharper, or retire): " + ", ".join(cands["ineffective"]))
-    for n, s in enumerate(cands["staged"][:10]):
+    for n, s in enumerate(cands["staged"][:STAGED_SHOWN]):
         head.append("Staged %s %d (seen in %d session%s%s): %s" % (
             s.get("kind", "correction").replace("_", " "), n, s.get("sessions", 1),
             "" if s.get("sessions", 1) == 1 else "s",
@@ -309,7 +391,7 @@ BACKLOG_HEAD = """Memory is over its cap: %d active facts, cap %d, so %d too man
 Reduce the count. Use "merge" for facts that say the same thing or belong together: the merged text
 keeps every negation and `backticked` identifier of the facts it replaces and fits the format, so merge
 two or three close facts rather than many loose ones. Use "retire" for a fact that is stale, only
-history, no longer true, or unused (used=0/N). Use "conflict" for two facts that disagree: the newer is
+history, no longer true, or unused (used=0/N); name the id of the fact that covers it when one does. Use "conflict" for two facts that disagree: the newer is
 kept. Do not "rewrite" a fact you are not merging. Skip what you are unsure of."""
 
 
@@ -319,10 +401,9 @@ def _fact_age(f):
     return f.get("created") or ""
 
 
-def _effective_active():
-    """Active facts that are not waiting for approval to retire."""
-    ids = {f["id"] for f in load_facts() if is_active(f)}
-    return len(ids - _pending_retires())
+def active_count():
+    """Every active fact. One that waits for approval to retire is still injected, so it counts."""
+    return sum(1 for f in load_facts() if is_active(f))
 
 
 def backlog_prompts(cands):
@@ -336,7 +417,7 @@ def backlog_prompts(cands):
             continue
         by_type.setdefault(f.get("type") or "gotcha", []).append(fid)
     budget = PROMPT_BYTES - len(CONSOLIDATE_SYSTEM.encode("utf-8")) - 200
-    over = cands["active"] - len(waiting) - cands["cap"]
+    over = cands["active"] - cands["cap"]
     if over <= 0:
         return []
     prompts = []
@@ -359,11 +440,22 @@ def backlog_prompts(cands):
         for n, chunk in enumerate(chunks):
             part = "the %d %s facts" % (len(ids), ftype) + (
                 " (part %d of %d)" % (n + 1, len(chunks)) if len(chunks) > 1 else "")
-            prompts.append(BACKLOG_HEAD % (cands["active"] - len(waiting), cands["cap"], over, part)
-                           + (" %d more already wait for approval to retire and are not shown." % len(waiting)
+            prompts.append(BACKLOG_HEAD % (cands["active"], cands["cap"], over, part)
+                           + (" %d of them wait for approval to retire and are not shown." % len(waiting)
                               if waiting else "")
                            + "\n\nFacts (type %s):\n" % ftype + "".join(chunk))
     return prompts
+
+
+def staged_prompt(cands):
+    """Over the cap, the prompt for the staged corrections and repeated friction, or None without any.
+    The backlog prompts ask only for merges and retirements; without this pass a project that stays
+    over the cap would never learn from a correction again."""
+    if not cands["staged"]:
+        return None
+    return ("Only decide the staged candidates below: \"remember\" the ones a later chat needs, skip the rest. "
+            "Leave the facts alone; they are listed so you do not repeat one.\n"
+            + consolidation_prompt(dict(cands, pairs=[], dup_prefix=[], clusters=[], crux=[], ineffective=[])))
 
 
 def _parse_actions(text):
@@ -383,7 +475,7 @@ def _identifiers(text):
     return found
 
 
-def _check_text(new_text, olds):
+def _check_text(new_text, olds, subject="", keep=KEEP_SHARE):
     """None when the new text keeps what the replaced facts said, else why not."""
     if len(new_text) < 10:
         return "text must be at least 10 characters"
@@ -397,6 +489,12 @@ def _check_text(new_text, olds):
                if i not in new_text and os.path.basename(i) not in new_text]
     if missing:
         return "drops identifier %s" % missing[0]
+    said = _topic("%s %s" % (subject, new_text))
+    for o in olds:
+        words = _topic(o.get("body", ""))
+        share = len(words & said) / len(words) if words else 1.0
+        if share < keep:
+            return "keeps %d%% of what %s says (at least %d%% needed)" % (share * 100, o.get("id"), keep * 100)
     return None
 
 
@@ -404,7 +502,11 @@ def _reshape(text):
     """Put an over-long rule line into the crux format instead of rejecting a sound merge for its
     layout: the first clause that fits is the rule, the rest moves under **Why:**. Words are only
     moved, so every check on content still applies; text that cannot be split is returned as is."""
+    # A model often writes the labels inline; each belongs on its own line, where the digest and the
+    # split below expect it.
+    text = re.sub(r"[ \t]+(\*\*(?:Why|How to apply):\*\*)", r"\n\1", text)
     lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
+    text = "\n".join(lines)
     if not lines or len(lines[0]) <= RULE_CHARS:
         return text
     for pattern in (r"(?<=[.!?])\s+", r";\s+", r"\s+(?:—|--)\s+", r",?\s+(?=because |since |so that )"):
@@ -423,30 +525,38 @@ def _reshape(text):
     return text
 
 
-# Facts past the cap that nothing has ever used leave for memory/archived/. It needs no model: a
-# local model may only propose retirements, so without this step a project with no cursor-agent
-# grew without limit (this repo: 53 active facts, then 70, 72 and 73 over four runs, cap 40).
+# The trim that needs no model: without it a project with no cursor-agent grew without limit (this
+# repo: 53 active facts, then 70, 72 and 73 over four runs, cap 40).
 OVERFLOW_MIN_AGE_DAYS = 14
-OVERFLOW_PER_RUN = 10
+SAID_SHARE = 0.85
+USER_SOURCE = "user instruction"  # how directives.py marks what the user said
 
 
-def archive_overflow(dry_run=False):
-    """Over FACT_CAP, move the facts with the least evidence behind them to memory/archived/, where
-    `search` still finds them and `restore` brings them back. Returns the facts moved.
+def _is_rule(f):
+    """A constraint, or an instruction the user gave in chat (`directives.SOURCE`), merged or not."""
+    return f.get("type") == "constraint" or str(f.get("source") or "").startswith(USER_SOURCE)
 
-    Never a constraint, a fact with a measured hit, one younger than OVERFLOW_MIN_AGE_DAYS, one a
-    person restored or gave an expiry date, or one already waiting for a decision. So the count can
-    stay over the cap when every fact has earned its place."""
+
+def archive_overflow(dry_run=False, force=False):
+    """At AUTO_CONSOLIDATE_AT active facts (or with `force`, after a backlog run), move the facts with the
+    least evidence behind them to memory/archived/, where `search` still finds them and `restore`
+    brings them back. Returns the facts moved.
+
+    First the old ones that never matched a chat, down to FACT_CAP. If that leaves AUTO_CONSOLIDATE_AT or
+    more, the newer and used facts and then the rules too, but only until the count is under it, so
+    memory stays bounded. Never a fact a person restored, extended or refused to retire. An `expires`
+    date does not protect: promotion and decay set one too. Waits while a run is merging."""
     facts = [f for f in load_facts() if is_active(f)]
-    waiting = _pending_retires()
-    over = len([f for f in facts if f["id"] not in waiting]) - FACT_CAP
-    if over <= 0:
+    if len(facts) <= FACT_CAP or (not force and (len(facts) < AUTO_CONSOLIDATE_AT or _running())):
         return []
     stats = _load_stats()["facts"]
-    kept = set(_read_state().get("restored") or [])
+    kept = _kept_by_person()
 
     linked = {i["id"] for i in load_links().get("items", []) if i.get("kind") == "fact"
               and any(e[0] in ("mentions", "source") for e in i["edges"])}
+
+    def used(f):
+        return len((stats.get(f["id"]) or {}).get("hits") or [])
 
     def evidence(f):
         # A hit needs a file link, so only a linked fact that was shown and never matched has
@@ -454,18 +564,22 @@ def archive_overflow(dry_run=False):
         shown = len((stats.get(f["id"]) or {}).get("injected") or []) if f["id"] in linked else 0
         return (f.get("confidence") == "HIGH", -shown, bool(f.get("addresses")), f.get("created") or "")
 
-    pool = [f for f in facts
-            if f.get("type") != "constraint" and f["id"] not in waiting and f["id"] not in kept
-            and not f.get("expires") and not (stats.get(f["id"]) or {}).get("hits")
-            and (_age_days(f.get("created")) or 0) >= OVERFLOW_MIN_AGE_DAYS]
-    doomed = sorted(pool, key=evidence)[:min(over, OVERFLOW_PER_RUN)]
+    pool = [f for f in facts if f["id"] not in kept]
+    first = [f for f in pool if not _is_rule(f) and not used(f)
+             and (_age_days(f.get("created")) or 0) >= OVERFLOW_MIN_AGE_DAYS]
+    doomed = sorted(first, key=evidence)[:len(facts) - FACT_CAP]
+    still_over = len(facts) - len(doomed) - (AUTO_CONSOLIDATE_AT - 1)
+    if still_over > 0:
+        gone = {f["id"] for f in doomed}
+        rest = [f for f in pool if f["id"] not in gone]
+        doomed += sorted(rest, key=lambda f: (_is_rule(f), used(f), evidence(f)))[:still_over]
     if doomed and not dry_run:
         run = {"ts": _now(), "model": "cap", "applied": [], "proposed": [], "rejected": []}
         for f in doomed:
             _move(f["path"], ARCHIVED)
             run["applied"].append({"op": "archive", "new_id": f["id"], "replaced": [f["id"]], "subject": f.get("subject"),
-                                   "reason": "over the cap of %d active facts and never matched a chat's files; "
-                                             "still in search, `restore %s` brings it back" % (FACT_CAP, f["id"])})
+                                   "reason": "trimmed: %d active facts, and this one had the least evidence behind it; "
+                                             "still in search, `restore %s` brings it back" % (len(facts), f["id"])})
         write_index()
         with open(CONSOLIDATION_RUNS, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(run, ensure_ascii=False) + "\n")
@@ -473,7 +587,7 @@ def archive_overflow(dry_run=False):
 
 
 def keep_restored(fid):
-    """Remember that a person brought `fid` back, so the cap never archives it again."""
+    """Remember that a person brought `fid` back or extended it, so the trim never archives it."""
     state = _read_state()
     state["restored"] = sorted(set(state.get("restored") or []) | {fid})
     _write_state(state)
@@ -483,19 +597,24 @@ def _trusted_to_retire(model):
     return str(model or "").startswith(TRUSTED_RETIRE) or os.environ.get("AGENT_SPEC_TRUST_LOCAL_MODEL") == "1"
 
 
-def apply_actions(actions, model="in-chat", mark_staged=True, retire_budget=None):
+def apply_actions(actions, model="in-chat", staged=(), retire_budget=None):
     """Validate and apply. Returns the run record written to consolidation-runs.jsonl.
-    `mark_staged=False` for a backlog pass, whose prompt did not show the staged candidates."""
+    `staged` is the staged candidates the prompt showed: only those become `reviewed`."""
     import contextlib
     import io
     active = {f["id"]: f for f in load_facts() if is_active(f)}
     used = set()
     auto_retired = retire_budget if retire_budget is not None else [0]  # shared across a run's passes
     trusted = _trusted_to_retire(model)
+    kept_ids = _kept_by_person()
     # An id the same answer also merges or rewrites is that action's to decide: a separate
     # retirement of it would stand even when the merge is rejected.
     merging = {str(i) for x in (actions or []) if isinstance(x, dict) and x.get("op") in AUTO_OPS
                for i in (x.get("ids") or ([x["id"]] if x.get("id") else []))}
+    # One reason pasted on several facts judges none of them (live run 2026-12-19: six retirements,
+    # all "no longer relevant as the issue has been resolved"). A person would have to sort them out.
+    reasons = [" ".join(str(x.get("reason") or "").lower().split()) for x in actions or []
+               if isinstance(x, dict) and x.get("op") == "retire"]
     run = {"ts": _now(), "model": model, "applied": [], "proposed": [], "rejected": []}
     _NO_AUTOSTART.append(1)
 
@@ -546,7 +665,23 @@ def apply_actions(actions, model="in-chat", mark_staged=True, retire_budget=None
                 if len(reason) < RETIRE_REASON_MIN:
                     reject(a, "a retirement needs a reason of at least %d characters that says why" % RETIRE_REASON_MIN)
                     continue
-            if target.get("type") == "constraint" or not trusted or auto_retired[0] >= AUTO_RETIRE_MAX:
+                if not trusted and reasons.count(reason.lower()) > 1:
+                    reject(a, "the same reason was given for %d facts" % reasons.count(reason.lower()))
+                    continue
+            if target["id"] in kept_ids:
+                reject(a, "a person chose to keep %s" % target["id"])
+                continue
+            still = {i: f for i, f in active.items() if i not in used and i not in merging}
+            if not trusted and op == "retire" and not _covered_by(target, reason, still):
+                reject(a, "the reason names no active fact that says what %s says" % target["id"])
+                continue
+            if not trusted and op == "conflict":
+                reject(a, "a local model may not decide which of two facts is right")
+                continue
+            if target.get("type") != "constraint" and auto_retired[0] >= AUTO_RETIRE_MAX:
+                reject(a, "over the limit of %d retirements a run; the next one decides it" % AUTO_RETIRE_MAX)
+                continue
+            if target.get("type") == "constraint":
                 if not _propose_retire(target, reason, model):
                     reject(a, "a retirement of %s is already waiting for approval" % target["id"])
                     continue
@@ -563,6 +698,9 @@ def apply_actions(actions, model="in-chat", mark_staged=True, retire_budget=None
             continue
         if op in PROPOSAL_OPS:
             if op == "remember":
+                if already_said(str(a.get("text") or ""), active.values()):
+                    reject(a, "an active fact already says this")
+                    continue
                 one = argparse.Namespace(type=a.get("type") if a.get("type") in TYPES else "gotcha",
                                          subject=" ".join(str(a.get("subject") or "learned").split())[:80],
                                          text=[str(a.get("text") or "")], source="learn-consolidate",
@@ -597,7 +735,7 @@ def apply_actions(actions, model="in-chat", mark_staged=True, retire_budget=None
             continue
         if op == "merge":  # a rewrite exists to fix the format, so one that does not is refused
             text = _reshape(text)
-        why = _check_text(text, olds)
+        why = _check_text(text, olds, subject, KEEP_SHARE if trusted else KEEP_SHARE_UNTRUSTED)
         if why is None and op == "rewrite" and text.strip() == olds[0].get("body", "").strip() \
                 and subject == olds[0].get("subject"):
             why = "no change"
@@ -611,7 +749,10 @@ def apply_actions(actions, model="in-chat", mark_staged=True, retire_budget=None
         permanent = ftype == "constraint" or any(not o.get("expires") for o in olds)
         expires = None if permanent else max(o["expires"] for o in olds)
         one = argparse.Namespace(type=ftype, subject=subject, text=[text],
-                                 source="consolidation %s (%s)" % (run["ts"][:10], model), confidence=None,
+                                 source="%sconsolidation %s (%s)" % (
+                                     USER_SOURCE + ", " if any(str(o.get("source") or "").startswith(USER_SOURCE)
+                                                               for o in olds) else "", run["ts"][:10], model),
+                                 confidence=None,
                                  expires=expires, provenance="learn-consolidate",
                                  addresses=",".join(addresses) or None, supersedes=",".join(ids))
         out = io.StringIO()
@@ -629,14 +770,15 @@ def apply_actions(actions, model="in-chat", mark_staged=True, retire_budget=None
     os.makedirs(os.path.dirname(CONSOLIDATION_RUNS), exist_ok=True)
     with open(CONSOLIDATION_RUNS, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(run, ensure_ascii=False) + "\n")
-    run["staged_reviewed"] = _mark_staged_reviewed() if mark_staged else 0
+    run["staged_reviewed"] = _mark_staged_reviewed(staged)
     return run
 
 
-def _mark_staged_reviewed():
+def _mark_staged_reviewed(staged):
     """After the model has answered, the staged rows it was shown are `reviewed`, so the same
-    candidate is not sent again. A signature that recurs later starts a new pending row."""
-    shown = {(s["session_id"], s["candidate"]) for s in _staged_pending()}
+    candidate is not sent again. Rows past STAGED_SHOWN, or staged while the model was thinking, stay
+    pending. A signature that recurs later starts a new pending row."""
+    shown = {(s["session_id"], s["candidate"]) for s in staged}
     if not shown:
         return 0
     rows = []
@@ -678,6 +820,14 @@ def _ask_model(system, user):
     return out["text"], out.get("model") or "model"
 
 
+def _running():
+    """Whether another process is in the middle of a consolidation run."""
+    try:
+        return time.time() - os.path.getmtime(CONSOLIDATION_LOCK) <= LOCK_STALE_S
+    except OSError:
+        return False
+
+
 def _take_lock():
     try:
         if time.time() - os.path.getmtime(CONSOLIDATION_LOCK) > LOCK_STALE_S:
@@ -710,12 +860,13 @@ def _log_automation(name, status, reason, started, session=None):
 def consolidate_run(force=False, log=False, session=None):
     """One P2 run when due (or forced): returns the line it prints."""
     started = datetime.now()
+    settle_waiting()
     state = _read_state()
     cands = consolidation_candidates()
     due, reason = consolidation_due(state, cands)
     if not due and not force:
         return "not due (%d sessions since the last run)" % int(state.get("sessions_since") or 0)
-    backlog = cands["active"] - len(_pending_retires() & set(cands["facts"])) > FACT_CAP
+    backlog = cands["active"] >= AUTO_CONSOLIDATE_AT or (force and cands["active"] > FACT_CAP)
     cooldown = BACKLOG_COOLDOWN_H if backlog else RUN_COOLDOWN_H
     last = _age_days(state.get("last_attempt_at"))
     if not force and last is not None and last * 24 < cooldown:
@@ -731,10 +882,15 @@ def consolidate_run(force=False, log=False, session=None):
         if nothing:
             line, status, model = "nothing to consolidate", "ok", None
         else:
-            prompts = (backlog_prompts(cands)[:BACKLOG_PASSES] if backlog else []) or [consolidation_prompt(cands)]
+            shown = cands["staged"][:STAGED_SHOWN]
+            prompts = [(p, ()) for p in (backlog_prompts(cands)[:BACKLOG_PASSES] if backlog else [])]
+            if not prompts:
+                prompts = [(consolidation_prompt(cands), shown)]
+            elif shown:  # first: a pass that brings the count under the cap ends the run
+                prompts.insert(0, (staged_prompt(cands), shown))
             totals, answered, model, status = [0, 0, 0], 0, None, "ok"
             budget = [0]
-            for n, prompt in enumerate(prompts):
+            for n, (prompt, staged) in enumerate(prompts):
                 try:
                     text, model = _ask_model(CONSOLIDATE_SYSTEM, prompt)
                 except RuntimeError as exc:
@@ -744,6 +900,8 @@ def consolidate_run(force=False, log=False, session=None):
                     _write_state(state)
                     line = "no model answered (%s); the digest will ask once for /agent-spec-learn consolidate" \
                         % str(exc)[:120]
+                    if backlog:
+                        line += "; trimmed %d" % len(archive_overflow(force=True))
                     if log:
                         _log_automation("learn-consolidate", "skipped", line, started, session)
                     return line
@@ -751,18 +909,21 @@ def consolidate_run(force=False, log=False, session=None):
                 if actions is None:
                     continue
                 answered += 1
-                run = apply_actions(actions, model, mark_staged=not backlog, retire_budget=budget)
+                if backlog and staged:  # this pass was told to leave the facts alone
+                    actions = [a for a in actions if a.get("op") == "remember"]
+                run = apply_actions(actions, model, staged=staged, retire_budget=budget)
                 for i, k in enumerate(("applied", "proposed", "rejected")):
                     totals[i] += len(run[k])
-                if backlog and _effective_active() <= FACT_CAP:
+                if backlog and active_count() <= FACT_CAP:
                     break
+            trimmed = len(archive_overflow(force=True)) if backlog else 0  # after the model: a merge keeps more
             if not answered:
                 line, status = "%s answered without a JSON actions object; nothing changed" % model, "failed"
             else:
                 line = "%s: applied %d, proposed %d, rejected %d" % ((model,) + tuple(totals))
                 if backlog:
-                    line += " (backlog: %d of %d pass(es), %d active facts not awaiting retirement, cap %d)" % (
-                        answered, len(prompts), _effective_active(), FACT_CAP)
+                    line += " (backlog: %d of %d pass(es), trimmed %d, %d active facts, cap %d)" % (
+                        answered, len(prompts), trimmed, active_count(), FACT_CAP)
         if status == "ok":
             state.update(sessions_since=0, last_run_at=_now(), needs_chat=False, flag_shown=False, due_reason=None)
             _write_state(state)
@@ -826,6 +987,13 @@ def undo_consolidation(new_id):
     return "undid %s: restored %s" % (new_id, ", ".join(restored) or "nothing"), 0
 
 
+def _remember_shown(staged):
+    """Which staged rows the in-chat prompt listed, so --apply marks those and no others."""
+    state = _read_state()
+    state["staged_shown"] = [{"session_id": s["session_id"], "candidate": s["candidate"]} for s in staged]
+    _write_state(state)
+
+
 def cmd_consolidate(args):
     if args.json:
         print(json.dumps(consolidation_candidates(), indent=1, ensure_ascii=False))
@@ -836,14 +1004,19 @@ def cmd_consolidate(args):
         return 0
     if args.prompt:
         cands = consolidation_candidates()
-        if _effective_active() > FACT_CAP:  # the in-chat path drains a backlog the same way the job does
+        if active_count() > FACT_CAP:  # the in-chat path drains a backlog the same way the job does
             batches = backlog_prompts(cands)
+            staged_at = len(batches) if batches and cands["staged"] else None  # the last batch
+            if staged_at is not None:
+                batches.append(staged_prompt(cands))
             n = min(max(1, args.batch), len(batches)) if batches else 0
             if batches:
+                _remember_shown(cands["staged"][:STAGED_SHOWN] if n - 1 == staged_at else [])
                 print(CONSOLIDATE_SYSTEM + "\n\n" + batches[n - 1] + "\n\n(Backlog batch %d of %d. After --apply, "
                       "run --prompt --batch %d for the next one, until the count is under the cap.)"
                       % (n, len(batches), n + 1 if n < len(batches) else 1))
                 return 0
+        _remember_shown(cands["staged"][:STAGED_SHOWN])
         print(CONSOLIDATE_SYSTEM + "\n\n" + consolidation_prompt(cands))
         return 0
     if args.apply:
@@ -856,9 +1029,11 @@ def cmd_consolidate(args):
         if actions is None:
             print("%s holds no {\"actions\": [...]} object" % args.apply, file=sys.stderr)
             return 2
-        backlog = _effective_active() > FACT_CAP  # its prompt showed no staged rows
-        run = apply_actions(actions, "in-chat", mark_staged=not backlog)
         state = _read_state()
+        shown = state.pop("staged_shown", None)
+        if shown is None:  # the actions were written from --json, which lists them all
+            shown = [] if active_count() > FACT_CAP else _staged_pending()[:STAGED_SHOWN]
+        run = apply_actions(actions, "in-chat", staged=shown)
         state.update(sessions_since=0, last_run_at=_now(), needs_chat=False, flag_shown=False, due_reason=None)
         _write_state(state)
         print("applied %d, proposed %d, rejected %d" % (len(run["applied"]), len(run["proposed"]),

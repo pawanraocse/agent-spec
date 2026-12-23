@@ -32,11 +32,11 @@ from .common import (
     load_facts,
     parse_fact,
 )
+from .consolidate import USER_SOURCE as SOURCE
 from .links import FORGOTTEN
 from .store import RULE_CHARS, cmd_add
 
 STATE = os.path.join(SPEC, "memory", ".directives-state.json")
-SOURCE = "user instruction"
 PER_RUN = 5
 SAME = 0.6          # two sentences this alike are the same instruction
 LEAD = r"(?i)^(?:and |also |but |so |please |note:? )*"
@@ -44,10 +44,13 @@ DURABLE = re.compile(LEAD + r"(?:from now on|going forward|in (?:the )?future|fr
                      r"|(?:in|for|across) (?:this|our|the whole|all(?: of)? our) (?:repo|repository|project|projects|codebase|code base|team)"
                      r"|(?:i|we) (?:always|never|prefer|do not use|don'?t use|only use|usually use)"
                      r"|our (?:convention|standard|rule|policy|style)\b|remember that|keep in mind that)\b")
-REPEATABLE = re.compile(LEAD + r"(?:always|never|don'?t|do not|make sure|ensure|stop \w+ing)\b")
+REPEATABLE = re.compile(LEAD + r"(?:always|never|don'?t|do not|make sure|ensure|stop \w+ing)\b"
+                        r"|\b(?:should|must) (?:not|never|always)\b")
 # About this task or this moment, not a standing rule.
 MOMENT = re.compile(r"(?i)\b(?:this (?:time|task|pr|change|commit|file|chat|one|issue|bug)|for now|right now|today|yet|"
-                    r"just now|already|still|above|below|again|anymore)\b")
+                    r"just now|already|still|above|below|again|anymore|(?:any|every|no)(?:thing)? (?:else|other)|nothing else)\b")
+# "fix the test, but do not use lenient": the standing half is a clause of its own.
+CLAUSE = re.compile(r"(?i)(?:[,;]| -+| —)\s*(?:but |and |also |please )*(?=(?:always|never|don'?t|do not|make sure)\b)")
 
 
 def sentences(prompt):
@@ -58,7 +61,8 @@ def sentences(prompt):
     for ln in text.split("\n"):
         if re.match(r"\s*[>|#]", ln):
             continue
-        for s in re.split(r"(?<=[.!?])\s+", re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", ln)):
+        whole = re.split(r"(?<=[.!?])\s+", re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", ln))
+        for s in [p for w in whole for p in ([w] if DURABLE.match(w) or REPEATABLE.match(w) else CLAUSE.split(w))]:
             s = " ".join(s.split())
             if 15 <= len(s) <= RULE_CHARS and not s.endswith(("?", ":")) and "[REDACTED]" not in s:
                 out.append(s)
@@ -78,7 +82,7 @@ def find(asks):
                 continue
             if DURABLE.match(s):
                 out.append((ts, s, chat))
-            elif REPEATABLE.match(s):
+            elif REPEATABLE.search(s):
                 if any(c != chat and _same(s, p) for p, c in plain):
                     out.append((ts, s, chat))
                 plain.append((s, chat))
@@ -132,7 +136,7 @@ def learn(mod, root):
                    and _is_negative(f["body"]) != _is_negative(text)
                    and _jaccard(_topic(f["body"]), _topic(text)) >= CONFLICT_SIMILARITY]
         lead = DURABLE.match(text) or REPEATABLE.match(text)
-        rest = text[lead.end():].strip(" ,.;:") if len(text) - lead.end() > 12 else text
+        rest = text[lead.end():].strip(" ,.;:") if lead and len(text) - lead.end() > 12 else text
         subject = " ".join(rest.split()[:7])[:80].strip(" ,.;:`")
         one = argparse.Namespace(
             type="constraint" if _is_negative(text) or re.search(r"(?i)\b(always|must|make sure|ensure)\b", text) else "decision",

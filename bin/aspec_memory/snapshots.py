@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from .common import (
     ARCHIVE,
     CONV_MARK,
+    AUTO_CONSOLIDATE_AT,
     DEFAULT_TTL_DAYS,
     FACT_CAP,
     METRICS,
@@ -89,23 +90,74 @@ def _summary_line(body):
 
 
 def snapshot_bullets(text):
-    """(heading, items) for the newest snapshot section: its top-level bullets, wrapped lines
-    joined, bold markers stripped. Sections append before the archive index, so the newest is
-    the last one `_split_snapshot` returns."""
+    """(heading, [(part, item)]) for the newest snapshot section: its top-level bullets with the
+    `### Part` each sits under ("" for none), wrapped lines joined, bold markers stripped. Sections
+    append before the archive index, so the newest is the last one `_split_snapshot` returns."""
     sections = _sections(text)
     if not sections:
         return "", []
     heading, body = sections[-1]
-    items = []
+    items, part = [], ""
     for line in body.split("\n"):
         bullet = re.match(r"^(?:[-*]|\d+\.)\s+(.*)$", line)
+        title = re.match(r"^(?:#{2,5}\s+(.+)|\*\*([^*]{3,60})\*\*:?\s*$)", line)
         if bullet:
-            items.append(bullet.group(1).strip())
+            items.append([part, bullet.group(1).strip()])
         elif items and items[-1] is not None and line.startswith((" ", "\t")) and line.strip():
-            items[-1] += " " + line.strip()  # a wrapped bullet continues on an indented line
+            items[-1][1] += " " + line.strip()  # a wrapped bullet continues on an indented line
         elif line.strip():
             items.append(None)  # prose or a heading ends the previous item
-    return _heading_name(heading), [i.replace("**", "").strip() for i in items if i]
+            if title:
+                part = (title.group(1) or title.group(2)).strip(" .:").lower()
+    return _heading_name(heading), [(i[0], i[1].replace("**", "").strip()) for i in items if i and i[1]]
+
+
+# What `--promote all` may save. The agent judges what is worth keeping by writing it under
+# `### Remember`; code only refuses what is never knowledge. Of 130 facts once promoted here from
+# every bullet of a section, 79 had to be archived again. Nothing is lost: the bullet stays in the
+# snapshot, which `search` reads, and `--pick` still takes any of them.
+REMEMBER_PART = re.compile(r"^(?:remember|durable)\b")
+FACT_PARTS = re.compile(r"\b(?:learned|learnings?|lessons?|decisions?|decided|gotchas?|constraints?|rules?|conventions?)\b")
+STATE_PARTS = re.compile(r"\b(?:open|pending|undecided|required|requiring|to do|todo|next)\b")
+# How far the work has got: true today, wrong in the next chat.
+PROGRESS_RE = re.compile(
+    r"(?i)\b(?:uncommitted|(?:not|nothing)(?: yet)? (?:committed|pushed|merged)|committed (?:as|everything)|pushed (?:it )?to|"
+    r"merged (?:in)?to (?:main|master)|\d+ (?:tests? )?(?:passed|failed)|(?:all|every) (?:\S+ )?tests? pass(?:ed)?|"
+    r"(?:is|are|was|were) still (?:running|pending|open|owed)|next (?:step|session|chat)\b)")
+
+# "Open: ...", "Not started, each needs the user: ...": a to-do, whatever heading it stands under.
+TODO_LEAD = re.compile(r"(?i)^(?:(?:still )?open|owed|not (?:started|done|fixed|verified|checked)|to ?do|status|state|question|"
+                       r"recommended next)\b[^.:]{0,60}:")
+
+# A `### Remember` left empty in words, or the skill's template line copied as it stands.
+NOTHING_RE = re.compile(
+    r"(?i)^(?:<.*>|\W*(?:n/?a|none|nothing|no (?:new|durable) (?:facts?|rules?|lessons?|decisions?))"
+    r"(?: (?:new|durable|here|yet|this (?:time|session|chat)|for now|to (?:add|save|remember|record)))*\W*)$")
+
+
+def _worth_saving(items):
+    """The numbers (from 1) of the bullets `--promote all` saves: those under `### Remember` when the
+    section has one, else what was decided or learned, and bullets under no heading that do not only
+    report progress. Corrections are mostly the history of one chat's mistakes with a trap here and
+    there, which no pattern can tell apart: `_promote_items` lists them for the agent to pick."""
+    chosen = [n for n, (part, _) in enumerate(items, 1) if REMEMBER_PART.match(part)]
+    if chosen:
+        return [n for n in chosen if not NOTHING_RE.match(items[n - 1][1])]
+    return [n for n, (part, text) in enumerate(items, 1)
+            if not TODO_LEAD.match(text)
+            and (not PROGRESS_RE.search(text) if not part
+                 else FACT_PARTS.search(part) and not STATE_PARTS.search(part))]
+
+
+def _part_type(part):
+    """The fact type a part's name tells: a trap or a decision lives longer than a reference."""
+    for word, ftype in (("constraint", "constraint"), ("rule", "constraint"), ("convention", "constraint"),
+                        ("deci", "decision"), ("correction", "gotcha"), ("learn", "gotcha"),
+                        ("lesson", "gotcha"), ("gotcha", "gotcha"),
+                        ("remember", "decision"), ("durable", "decision")):
+        if word in part:
+            return ftype
+    return "reference"
 
 
 def cmd_promote(args):
@@ -127,15 +179,19 @@ def cmd_promote(args):
 
 
 def _split_lead(text):
-    """(subject, body) for a snapshot bullet. A 'Subject: rest' or 'Subject — rest' lead becomes
+    """(subject, body) for a snapshot bullet. A 'Subject: rest' or 'Subject — Rest' lead becomes
     the subject and leaves the body (LL-002: the body used to repeat it, 'subject: subject: body').
-    A lead ending in a period is the first sentence, not a label, so the body keeps all of it."""
+    A lead that is part of the sentence stays in the body too: one ending in a period or semicolon,
+    a dash that runs on in lower case, or a cut inside `backticks`. The body alone must make sense."""
     lead = re.match(r"^([^.:;—]{3,60}?)([.:;]| — )\s+", text)
     if not lead:
         return " ".join(text.split()[:6]), text
     subject = lead.group(1).strip()
     rest = text[lead.end():].strip()
-    if lead.group(2) != "." and len(rest) >= 10:
+    runs_on = lead.group(2) in ".;" or (lead.group(2) == " — " and rest[:1].islower()) or subject.count("`") % 2
+    if subject.count("`") % 2:
+        subject = " ".join(text.split()[:6])
+    if not runs_on and len(rest) >= 10:
         return subject, rest
     return subject, text
 
@@ -150,6 +206,7 @@ def _default_expiry(ftype, days=None):
 
 
 def _promote_items(heading, items, pick, every, ftype, expires_days=None):
+    left = 0
     if pick:
         try:
             picks = sorted({int(n) for n in re.split(r"[,\s]+", pick) if n})
@@ -161,10 +218,11 @@ def _promote_items(heading, items, pick, every, ftype, expires_days=None):
             print("--pick: no bullet %s (the section has %d)" % (bad[0], len(items)), file=sys.stderr)
             return 2
     elif every:
-        picks = list(range(1, len(items) + 1))
+        picks = _worth_saving(items)
+        left = len(items) - len(picks)
     else:
         print("newest section: %s" % heading)
-        for n, item in enumerate(items, 1):
+        for n, (_, item) in enumerate(items, 1):
             print("%3d. %s" % (n, item[:160]))
         print("record with: promote --all | --pick 1,3  [--type %s]" % "|".join(TYPES))
         return 0
@@ -172,13 +230,20 @@ def _promote_items(heading, items, pick, every, ftype, expires_days=None):
     # five copies of the cap warning cost more output explaining them than the facts did.
     import contextlib
     import io
+    from .consolidate import already_said  # deferred: consolidate imports this module
     worst, added, dupes, failed = 0, [], 0, []
     for n in picks:
-        text = items[n - 1]
+        part, text = items[n - 1]
+        named = re.match(r"(?i)^(%s)\s*(?::| —)\s+" % "|".join(TYPES), text)  # '- decision: ...'
+        kind = ftype or (named.group(1).lower() if named else _part_type(part))
+        text = text[named.end():] if named else text
+        if every and already_said(text, load_facts()):
+            dupes += 1
+            continue
         subject, body = _split_lead(text)
-        one = argparse.Namespace(type=ftype, subject=subject, text=[body],
+        one = argparse.Namespace(type=kind, subject=subject, text=[body],
                                  source="SESSION-SNAPSHOT %s" % heading, confidence=None,
-                                 expires=_default_expiry(ftype, expires_days),
+                                 expires=_default_expiry(kind, expires_days),
                                  provenance=None, addresses=None, supersedes=None)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -193,10 +258,17 @@ def _promote_items(heading, items, pick, every, ftype, expires_days=None):
             failed.append("bullet %d: %s" % (n, (err.getvalue() or out.getvalue()).strip().splitlines()[0]))
     print("remembered %d fact(s)%s%s" % (len(added), ": " + ", ".join(added) if added else "",
                                          "; %d already recorded" % dupes if dupes else ""))
+    if left:
+        print("%d other bullet(s) stay in the snapshot, where search finds them" % left)
+        maybe = [(n, text) for n, (part, text) in enumerate(items, 1) if "correction" in part and n not in picks]
+        if maybe and not any(REMEMBER_PART.match(part) for part, _ in items):
+            print("Is one of these a trap a later chat would fall into again? Save only that: promote --pick N")
+            for n, text in maybe[:8]:
+                print("%3d. %s" % (n, text[:120]))
     for line in failed:
         print("! " + line, file=sys.stderr)
     active = sum(1 for f in load_facts() if is_active(f))
-    if added and active > FACT_CAP:
+    if added and active >= AUTO_CONSOLIDATE_AT:
         print("! %d active facts, cap is %d: consolidate later with add --supersedes" % (active, FACT_CAP))
     return worst
 
@@ -307,9 +379,10 @@ def cmd_handoff(args):
     if args.promote and args.promote != "none":
         heading, items = snapshot_bullets(text)
         if items:
-            every = args.promote == "all"
-            code = _promote_items(heading, items, None if every else args.promote, every, args.type,
-                                  args.expires_days)
+            every = args.promote in ("all", "remember")
+            if args.promote != "remember" or any(REMEMBER_PART.match(part) for part, _ in items):
+                code = _promote_items(heading, items, None if every else args.promote, every, args.type,
+                                      args.expires_days)
     cmd_rotate(argparse.Namespace(force=False))
     return code
 
@@ -536,14 +609,15 @@ def cmd_consolidate_snapshots(args):
 # which files to load next. Months later almost none of it is worth reading, and .agent-spec/ is
 # not in git, so it is never pruned by anything else. What a later session can act on is the
 # decisions, the corrections to earlier work and the gotchas. Retention keeps those bullets in
-# LEARNINGS.md, stages the strongest few for P2 to propose as facts, and removes the month file.
-# The removal is final: only the distilled bullets and the archive index lines survive.
+# LEARNINGS.md, stages the strongest few for P2 to propose as facts, and compresses the month file:
+# it leaves the index, and `search` still reads it.
 RETAIN_DAYS = 30          # a month file is distilled once its month ended this many days ago
 RETAIN_STAGE_MAX = 5      # new bullets staged for P2 per run (P2 is due at DUE_STAGED)
 LEARNINGS = os.path.join(ARCHIVE, "LEARNINGS.md")
 LEARNINGS_HEAD = ("# Learnings distilled from archived snapshots\n\n"
                   "> Decisions, corrections and gotchas kept from month files that retention removed\n"
-                  "> (`agent-spec-memory.py retain-snapshots`). The rest of each session's text is gone.\n")
+                  "> (`agent-spec-memory.py retain-snapshots`). The full text is in the `.md.gz` beside this\n"
+                  "> file; `agent-spec-memory.py search` reads it.\n")
 MONTH_RE = re.compile(r"^snapshots-(\d{4})-(\d{2})\.md$")
 LEARN_HEAD_RE = re.compile(r"(?i)\b(correction|mistake|wrong|regress|root cause|gotcha|lesson|pitfall|"
                            r"learn|decision|decided|constraint|rejected)")
@@ -720,8 +794,8 @@ HANDOFF_SALVAGE_S = 120  # younger than this, another chat may be about to run `
 
 def salvage_handoff(session=None):
     """An orphan HANDOFF.md: the agent wrote its section and the chat ended before `handoff` ran.
-    The next chat's Write would overwrite it unread, so hygiene inserts it instead (no promote).
-    An empty one is removed. Returns "inserted", "removed" or None."""
+    The next chat's Write would overwrite it unread, so hygiene inserts it instead, saving
+    only what it put under `### Remember`. An empty one is removed. Returns "inserted", "removed" or None."""
     import contextlib
     import io
     try:
@@ -731,7 +805,7 @@ def salvage_handoff(session=None):
     if age < HANDOFF_SALVAGE_S:
         return None
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        code = cmd_handoff(argparse.Namespace(file=None, promote="none", type="reference",
+        code = cmd_handoff(argparse.Namespace(file=None, promote="remember", type=None,
                                               expires_days=None, conversation=session))
     if code == 0:
         return "inserted"
@@ -790,9 +864,9 @@ def cmd_hygiene(args):
         try:
             consolidation_tick()
             consolidate_run(log=True, session=args.session)
-            moved = archive_overflow()  # after the model: a merge keeps more than an archive does
+            moved = archive_overflow()  # for a run that was in its cooldown
             if moved:
-                parts.append("archived %d unused fact(s) over the cap" % len(moved))
+                parts.append("trimmed %d fact(s) to memory/archived/" % len(moved))
         except (OSError, ValueError) as exc:
             _log_automation("learn-consolidate", "failed", "%s: %s" % (type(exc).__name__, exc), started, args.session)
     try:
