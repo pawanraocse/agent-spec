@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -235,6 +236,33 @@ def test_a_rule_inside_a_longer_sentence_is_learned_and_a_task_limit_is_not(proj
     memory(project, "learn-directives")
     assert "Do not use lenient stubs" in facts(project), facts(project)
     assert not any("anything else" in f for f in facts(project))
+
+
+def test_the_same_task_sent_again_teaches_nothing(project):
+    task = "Fix the settings page. The page should not reload when I click Save."
+    say(project, "c1", task)
+    say(project, "c2", task)
+    say(project, "c3", "Please fix the settings page. The page should not reload when I click Save. Thanks!")
+    assert "learned 0" in memory(project, "learn-directives").stdout, facts(project)
+    say(project, "c4", "Add an export button to reports. The page should not reload when I click Save.")
+    assert "learned 1" in memory(project, "learn-directives").stdout  # another task, the same wish: a habit
+
+
+def test_a_pasted_document_is_not_the_users_instruction(project):
+    log = "GET /health 200\n" * 600
+    say(project, "c1", "From now on run the linter first. Why does this fail?\n" + log + "We always deploy on Fridays.\n")
+    say(project, "c2", "Look at <doc>\n" + "We never test the old module.\n" * 400 + "</doc>")
+    memory(project, "learn-directives")
+    assert list(facts(project)) == ["From now on run the linter first."], facts(project)
+
+
+def test_long_prompts_do_not_stall_the_chat_end_pass(project):
+    for chat, who in (("c1", "Service"), ("c2", "Worker")):
+        say(project, chat, "\n".join("%s %d must not call endpoint %d without a token." % (who, n, n * 7)
+                                     for n in range(6000)))
+    started = time.time()
+    memory(project, "learn-directives")
+    assert time.time() - started < 8  # 13 s in the comparison alone before, for a third of this text
 
 
 def test_questions_code_quotes_and_one_off_remarks_are_ignored(project):

@@ -96,8 +96,9 @@ unregister_workspace() {
 
   # AGENTS.md: delete it only while it is still exactly what install.sh wrote (the template, or
   # this repository's own copy before 2.2.1). In a file the user owns, drop only our pointer.
+  # A clone or worktree of agent-spec itself (it has the selftest) keeps its tracked original.
   local agents="$root/AGENTS.md"
-  if [ -f "$agents" ] && [ ! "$agents" -ef "$REPO_DIR/AGENTS.md" ]; then
+  if [ -f "$agents" ] && [ ! -f "$root/bin/agent-spec-selftest.sh" ]; then
     if cmp -s "$agents" "$REPO_DIR/templates/AGENTS.md" || cmp -s "$agents" "$REPO_DIR/AGENTS.md"; then
       rm -f "$agents"
       echo "  removed AGENTS.md"

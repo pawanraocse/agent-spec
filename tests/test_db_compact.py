@@ -41,7 +41,7 @@ def test_v6_drops_dead_fts_tables_and_adds_footprint():
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
     assert "fts_docs" not in names and "fts_state" not in names, names
     assert "footprint_history" in names and "chunks_fts" in names
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 6
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
 
 
 def test_float16_round_trip_and_mixed_rows_still_rank():

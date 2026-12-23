@@ -61,7 +61,9 @@ RUN_COOLDOWN_H = 24
 # batches, so a merge in one cannot invalidate another) that asks for merges and retirements only,
 # because one 12-action run spends most of its actions on rewrites, which shrink nothing. Then
 # `archive_overflow` trims what is left to FACT_CAP. Starting at one number and trimming to a lower one
-# keeps the slow model passes rare.
+# keeps the slow model passes rare. When rules and recent facts keep the count over FACT_CAP the gap is
+# gone (it can end at 69), so the next run waits RUN_COOLDOWN_H, not BACKLOG_COOLDOWN_H: the model has
+# just judged every fact, and hygiene trims without one.
 BACKLOG_PASSES = 4
 # Where the retirement of a constraint waits for a person (Inbox › Proposals). A person's "reject"
 # moves it to rejected/, and the fact is then never proposed, retired or trimmed again.
@@ -128,6 +130,21 @@ def _read_state():
 def _write_state(state):
     os.makedirs(os.path.dirname(CONSOLIDATION_STATE), exist_ok=True)
     _write_atomic(CONSOLIDATION_STATE, json.dumps(state, indent=1, sort_keys=True))
+
+
+def _update_state(**changes):
+    """Change these keys of the state as it is now. A run lasts minutes, and a copy read at its start
+    would erase the fact a person extended or restored meanwhile (`keep_restored`)."""
+    state = _read_state()
+    state.update(changes)
+    _write_state(state)
+
+
+def in_cooldown(state, backlog):
+    """The hours a run has to wait after the last one, or 0 when it may start."""
+    hours = BACKLOG_COOLDOWN_H if backlog and not state.get("still_over") else RUN_COOLDOWN_H
+    last = _age_days(state.get("last_attempt_at"))
+    return hours if last is not None and last * 24 < hours else 0
 
 
 def _age_days(iso):
@@ -588,9 +605,7 @@ def archive_overflow(dry_run=False, force=False):
 
 def keep_restored(fid):
     """Remember that a person brought `fid` back or extended it, so the trim never archives it."""
-    state = _read_state()
-    state["restored"] = sorted(set(state.get("restored") or []) | {fid})
-    _write_state(state)
+    _update_state(restored=sorted(set(_read_state().get("restored") or []) | {fid}))
 
 
 def _trusted_to_retire(model):
@@ -867,15 +882,13 @@ def consolidate_run(force=False, log=False, session=None):
     if not due and not force:
         return "not due (%d sessions since the last run)" % int(state.get("sessions_since") or 0)
     backlog = cands["active"] >= AUTO_CONSOLIDATE_AT or (force and cands["active"] > FACT_CAP)
-    cooldown = BACKLOG_COOLDOWN_H if backlog else RUN_COOLDOWN_H
-    last = _age_days(state.get("last_attempt_at"))
-    if not force and last is not None and last * 24 < cooldown:
+    cooldown = in_cooldown(state, backlog)
+    if not force and cooldown:
         return "due (%s) but in the %d h cooldown" % (reason, cooldown)
     if not _take_lock():
         return "another consolidation is running"
     try:
-        state["last_attempt_at"] = _now()
-        _write_state(state)
+        _update_state(last_attempt_at=_now(), still_over=False)
         nothing = not (cands["pairs"] or cands["dup_prefix"] or cands["clusters"] or cands["staged"]
                        or cands.get("ineffective") or cands.get("crux")) \
             and cands["active"] <= FACT_CAP
@@ -896,8 +909,7 @@ def consolidate_run(force=False, log=False, session=None):
                 except RuntimeError as exc:
                     if n:
                         break  # keep what the earlier passes applied
-                    state.update(needs_chat=True, due_reason=reason)
-                    _write_state(state)
+                    _update_state(needs_chat=True, due_reason=reason)
                     line = "no model answered (%s); the digest will ask once for /agent-spec-learn consolidate" \
                         % str(exc)[:120]
                     if backlog:
@@ -917,6 +929,8 @@ def consolidate_run(force=False, log=False, session=None):
                 if backlog and active_count() <= FACT_CAP:
                     break
             trimmed = len(archive_overflow(force=True)) if backlog else 0  # after the model: a merge keeps more
+            if backlog and answered:
+                _update_state(still_over=active_count() > FACT_CAP)
             if not answered:
                 line, status = "%s answered without a JSON actions object; nothing changed" % model, "failed"
             else:
@@ -925,8 +939,7 @@ def consolidate_run(force=False, log=False, session=None):
                     line += " (backlog: %d of %d pass(es), trimmed %d, %d active facts, cap %d)" % (
                         answered, len(prompts), trimmed, active_count(), FACT_CAP)
         if status == "ok":
-            state.update(sessions_since=0, last_run_at=_now(), needs_chat=False, flag_shown=False, due_reason=None)
-            _write_state(state)
+            _update_state(sessions_since=0, last_run_at=_now(), needs_chat=False, flag_shown=False, due_reason=None)
         if log:
             _log_automation("learn-consolidate", status, line, started, session)
         return line
@@ -1029,13 +1042,12 @@ def cmd_consolidate(args):
         if actions is None:
             print("%s holds no {\"actions\": [...]} object" % args.apply, file=sys.stderr)
             return 2
-        state = _read_state()
-        shown = state.pop("staged_shown", None)
+        shown = _read_state().get("staged_shown")
         if shown is None:  # the actions were written from --json, which lists them all
             shown = [] if active_count() > FACT_CAP else _staged_pending()[:STAGED_SHOWN]
         run = apply_actions(actions, "in-chat", staged=shown)
-        state.update(sessions_since=0, last_run_at=_now(), needs_chat=False, flag_shown=False, due_reason=None)
-        _write_state(state)
+        _update_state(staged_shown=None, sessions_since=0, last_run_at=_now(), needs_chat=False, flag_shown=False,
+                      due_reason=None)
         print("applied %d, proposed %d, rejected %d" % (len(run["applied"]), len(run["proposed"]),
                                                         len(run["rejected"])))
         for r in run["rejected"]:

@@ -438,6 +438,46 @@ def test_rules_and_new_facts_leave_last_and_only_until_the_count_is_under_70():
         assert len(_trim(t)) == 69
 
 
+class _ExtendMeanwhile(_FakeOllama):
+    """Changes nothing, but a person extends a fact while it answers."""
+    root, calls = None, 0
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        type(self).calls += 1
+        if type(self).calls == 1:
+            assert run(self.root, "extend", "y00", "--days", "30").returncode == 0
+        out = json.dumps({"message": {"content": '{"actions": []}'}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+def test_a_run_keeps_what_a_person_extended_and_rests_a_day_when_it_cannot_reach_the_cap():
+    today = datetime.now().strftime("%Y-%m-%d")
+    with tempfile.TemporaryDirectory() as t:
+        for n in range(72):
+            write_fact(t, "y%02d" % n, "gotcha", "new %02d" % n, "New trap %d is about part%02d only." % (n, n), created=today)
+        _ExtendMeanwhile.root, _ExtendMeanwhile.calls = t, 0
+        server = http.server.HTTPServer(("127.0.0.1", 0), _ExtendMeanwhile)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            env = {"AGENT_SPEC_LLM": "ollama:fake", "AGENT_SPEC_OLLAMA_URL": "http://127.0.0.1:%d" % server.server_port}
+            assert "69 active facts" in run(t, "consolidate", "--run", env=env).stdout
+            assert state(t)["restored"] == ["y00"] and state(t)["still_over"] is True, state(t)
+            calls = _ExtendMeanwhile.calls
+            set_state(t, last_attempt_at=(datetime.now() - timedelta(hours=2)).isoformat(timespec="seconds"))
+            res = run(t, "add", "--type", "gotcha", "--subject", "one more", "--", "A seventieth fact about something else.")
+            assert "started a background" not in res.stdout, res.stdout
+            assert "24 h cooldown" in run(t, "consolidate", "--run", env=env).stdout
+            assert _ExtendMeanwhile.calls == calls, "no model call for one new fact"
+        finally:
+            server.shutdown()
+        assert len(_trim(t)) == 69  # chat end still trims, without a model
+
+
 def _waiting(t, fid, model, reason, folder=""):
     d = spec(t, "memory", "proposed-retire", folder)
     os.makedirs(d, exist_ok=True)

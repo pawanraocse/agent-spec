@@ -76,6 +76,30 @@ class DbTest(unittest.TestCase):
         self.assertEqual(conn.execute("SELECT request_id FROM steps WHERE step_id='s1'").fetchone()[0], "r1")
         self.assertEqual(conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
 
+    def test_demo_rows_of_an_older_version_are_deleted(self):
+        conn = db.connect(self.path)
+        latest, db.SCHEMA_VERSION = db.SCHEMA_VERSION, 6
+        try:
+            db.migrate(conn)
+        finally:
+            db.SCHEMA_VERSION = latest
+        for rid, source in (("demo-seed-r1", "demo_seed"), ("r1", "ide")):
+            conn.execute("INSERT INTO requests (request_id, source, status) VALUES (?, ?, 'success')", (rid, source))
+            conn.execute("INSERT INTO steps (step_id, request_id, ordinal, kind, name) VALUES (?, ?, 0, 'tool', 'Read')",
+                         ("s-" + rid, rid))
+        conn.execute("INSERT INTO graph_stats (ts, files, edges, symbols, cycles, age_s, sha) "
+                     "VALUES ('2026-01-01', 42, 88, 120, 0, 3600, 'demo')")
+        conn.execute("INSERT INTO memory_facts (fact_id, type, subject, bytes, confidence, scope, updated) "
+                     "VALUES ('demo-fact-1', 'gotcha', 'demo seed', 120, 'HIGH', 'local', '2026-01-01')")
+        conn.execute("INSERT INTO experiences (exp_id, title, tier, confidence, uses, successes, created, record_json) "
+                     "VALUES ('demo-exp-1', 'Demo journey', 'candidate', 0.5, 1, 1, '2026-01-01', '{}')")
+        conn.commit()
+        self.assertEqual(db.migrate(conn), latest)
+        self.assertEqual([r[0] for r in conn.execute("SELECT request_id FROM requests")], ["r1"])
+        self.assertEqual([r[0] for r in conn.execute("SELECT step_id FROM steps")], ["s-r1"])
+        for table in ("graph_stats", "memory_facts", "experiences"):
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM %s" % table).fetchone()[0], 0, table)
+
     def test_newer_database_is_refused(self):
         conn = db.connect(self.path)
         db.migrate(conn)

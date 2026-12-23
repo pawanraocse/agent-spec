@@ -20,7 +20,7 @@ Detail moved out of `SKILL.md` (H-067) so the steps stay small; `SKILL.md` names
 ## consolidate
 
 Normally automatic: the session-end hook runs it in the background every 10 sessions or 7 days,
-or at 70 active facts (hourly while there), and the fact write that reaches 70 starts a run at once. It
+or at 70 active facts (hourly while there, daily when a run could not get down to 40), and the fact write that reaches 70 starts a run at once. It
 merges, retires, then trims to 40. It uses cursor-agent or, where one is installed, the local Ollama. Run it here only when
 the digest says `memory consolidation due`, which means no model was reachable.
 

@@ -418,8 +418,9 @@ EOF
   # Thin AGENTS.md — create if missing; if present without the pointer, append it. The marker is
   # the rule path, not the bare word: a user's AGENTS.md that merely mentions agent-spec still
   # gets the pointer. Both the template and the pointer contain this path. An unedited copy of this
-  # repository's own AGENTS.md, which installs up to 2.2.0 wrote, is replaced by the template.
-  if [ ! -f "${project_root}/AGENTS.md" ] || { [ ! "${project_root}/AGENTS.md" -ef "${REPO_DIR}/AGENTS.md" ] \
+  # repository's own AGENTS.md, which installs up to 2.2.0 wrote, is replaced by the template. In a
+  # clone or worktree of agent-spec (it has the selftest) that file is the tracked original: leave it.
+  if [ ! -f "${project_root}/AGENTS.md" ] || { [ ! -f "${project_root}/bin/agent-spec-selftest.sh" ] \
       && cmp -s "${REPO_DIR}/AGENTS.md" "${project_root}/AGENTS.md"; }; then
     cp "${REPO_DIR}/templates/AGENTS.md" "${project_root}/AGENTS.md"
   elif ! grep -qF ".cursor/rules/agent-spec.mdc" "${project_root}/AGENTS.md" 2>/dev/null; then

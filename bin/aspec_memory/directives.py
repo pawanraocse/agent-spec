@@ -7,7 +7,11 @@ and saves a sentence as a fact in one of two cases:
      "we always ...", "our convention is ...", "I prefer ...";
   2. it is a plain "always / never / don't / make sure ..." that came up in two different chats.
      Once may be about the task at hand ("never touch auth/legacy.py"); twice is a habit the
-     user should not have to repeat.
+     user should not have to repeat. The same prompt sent again (its chat died, or was started
+     over) is still once.
+
+Only the first TYPED_MAX characters of a prompt are read: past that it is a pasted log or
+document, whose "we always ..." is not the user's instruction.
 
 No model is involved, so nothing is paraphrased. A new instruction replaces an earlier learned
 one it contradicts. One that a person retired is never saved again.
@@ -39,6 +43,8 @@ from .store import RULE_CHARS, cmd_add
 STATE = os.path.join(SPEC, "memory", ".directives-state.json")
 PER_RUN = 5
 SAME = 0.6          # two sentences this alike are the same instruction
+RESENT = 0.5        # two prompts this alike, apart from the instruction, are one task sent twice
+TYPED_MAX = 8000    # chars of a prompt read for instructions; history.jsonl keeps far more
 LEAD = r"(?i)^(?:and |also |but |so |please |note:? )*"
 DURABLE = re.compile(LEAD + r"(?:from now on|going forward|in (?:the )?future|from here on|as a rule"
                      r"|(?:in|for|across) (?:this|our|the whole|all(?: of)? our) (?:repo|repository|project|projects|codebase|code base|team)"
@@ -55,8 +61,12 @@ CLAUSE = re.compile(r"(?i)(?:[,;]| -+| —)\s*(?:but |and |also |please )*(?=(?:
 
 def sentences(prompt):
     """Candidate sentences of a prompt, outside code fences, quotes, pasted tags and tables."""
+    cut = len(prompt) > TYPED_MAX
+    if cut:  # up to the last whole sentence: half of one can say the opposite
+        prompt = re.sub(r"[^\n.!?]*\Z", "", prompt[:TYPED_MAX])
     text = re.sub(r"```.*?(?:```|\Z)", "\n", prompt, flags=re.S)
-    text = re.sub(r"<([a-zA-Z_][\w-]*)[^>]*>.*?</\1>", "\n", text, flags=re.S)
+    # In a cut prompt a pasted tag may have lost its end; what follows it is still pasted.
+    text = re.sub(r"<([a-zA-Z_][\w-]*)[^>]*>.*?(?:</\1>%s)" % (r"|\Z" if cut else ""), "\n", text, flags=re.S)
     out = []
     for ln in text.split("\n"):
         if re.match(r"\s*[>|#]", ln):
@@ -73,19 +83,33 @@ def _same(a, b):
     return _is_negative(a) == _is_negative(b) and _jaccard(_topic(a), _topic(b)) >= SAME
 
 
-def find(asks):
-    """[(ts, sentence, chat)] worth saving, oldest first, from [(ts, chat, prompt)] oldest first."""
+def _resent(a, b):
+    """Whether two prompts, as (words, topic words without the instruction), are one task sent twice."""
+    return a[0] == b[0] or _jaccard(a[1], b[1]) >= RESENT
+
+
+def find(asks, since=""):
+    """[(ts, sentence, chat)] said after `since` and worth saving, oldest first, from
+    [(ts, chat, prompt)] oldest first. Older prompts only count as the first time something was said."""
     out, plain = [], []
     for ts, chat, prompt in asks:
+        words = whole = None
         for s in sentences(prompt):
             if MOMENT.search(s):
                 continue
             if DURABLE.match(s):
-                out.append((ts, s, chat))
-            elif REPEATABLE.search(s):
-                if any(c != chat and _same(s, p) for p, c in plain):
+                if ts > since:
                     out.append((ts, s, chat))
-                plain.append((s, chat))
+            elif REPEATABLE.search(s):
+                if words is None:
+                    words = re.findall(r"\w+", prompt[:TYPED_MAX].lower())
+                    whole = _topic(prompt[:TYPED_MAX])
+                topic, negative = _topic(s), _is_negative(s)
+                ask = (words, whole - topic)
+                if ts > since and any(c != chat and n == negative and _jaccard(topic, t) >= SAME and not _resent(ask, a)
+                                      for t, n, c, a in plain):
+                    out.append((ts, s, chat))
+                plain.append((topic, negative, chat, ask))
     return out
 
 
@@ -126,9 +150,9 @@ def learn(mod, root):
     if not asks or asks[-1][0] <= since:
         return []
     saved = []
-    for ts, text, chat in find(asks):
-        if ts <= since or len(saved) >= PER_RUN:
-            continue
+    for ts, text, chat in find(asks, since):
+        if len(saved) >= PER_RUN:
+            break
         facts = load_facts()
         if any(_same(text, f.get("body", "").split("\n")[0]) for f in _settled(facts)):
             continue

@@ -117,6 +117,24 @@ def test_agents_md_is_the_template_and_leaves_with_unregister():
         shutil.rmtree(proj, ignore_errors=True)
 
 
+def test_another_clone_of_agent_spec_keeps_its_own_agents_md():
+    home, proj = workspace()
+    agents = os.path.join(proj, "AGENTS.md")
+    try:
+        os.makedirs(os.path.join(proj, "bin"), exist_ok=True)
+        shutil.copy(os.path.join(REPO_DIR, "bin", "agent-spec-selftest.sh"), os.path.join(proj, "bin"))
+        shutil.copyfile(os.path.join(REPO_DIR, "AGENTS.md"), agents)
+        with open(agents) as fh:
+            own = fh.read()
+        install(home, proj)
+        assert open(agents).read() == own
+        unregister(home, proj)
+        assert open(agents).read() == own
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+        shutil.rmtree(proj, ignore_errors=True)
+
+
 def test_unregister_gives_back_the_users_own_agents_md():
     home, proj = workspace()
     agents = os.path.join(proj, "AGENTS.md")

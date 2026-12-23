@@ -328,11 +328,13 @@ def cmd_add(args):
 
 def autostart_consolidation():
     """LL-021: at AUTO_CONSOLIDATE_AT active facts, start one detached `consolidate --run --log`.
-    At most one start per BACKLOG_COOLDOWN_H (a mark file), never from inside a run, and off with
+    At most one start per BACKLOG_COOLDOWN_H (a mark file), never from inside a run or while the last
+    run's cooldown lasts, and off with
     AGENT_SPEC_AUTO_CONSOLIDATE=0 or the dashboard's learn-consolidate switch. True when started."""
-    from .consolidate import active_count  # deferred: consolidate imports this module
+    from .consolidate import _read_state, active_count, in_cooldown  # deferred: consolidate imports this module
     if _NO_AUTOSTART or os.environ.get("AGENT_SPEC_AUTO_CONSOLIDATE") == "0" \
-            or not _automation_enabled("learn-consolidate") or active_count() < AUTO_CONSOLIDATE_AT:
+            or not _automation_enabled("learn-consolidate") or active_count() < AUTO_CONSOLIDATE_AT \
+            or in_cooldown(_read_state(), backlog=True):
         return False
     try:
         if time.time() - os.path.getmtime(AUTOSTART_MARK) < BACKLOG_COOLDOWN_H * 3600:

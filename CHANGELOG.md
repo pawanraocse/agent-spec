@@ -32,24 +32,27 @@ Fixes from a review of every automatic feature against a live run on this reposi
   `### Remember`, and progress, to-dos and repeats stay in the session notes. A note whose chat ended early
   keeps its marked facts. Sentences are no longer cut in half, and the digest no longer says a subject twice.
 - Instructions inside a longer sentence ("fix the test, but do not use lenient") are learned after two chats;
-  "do not change anything else" is not.
+  "do not change anything else" is not. The same prompt sent again in a new chat counts once, and only the
+  first 8,000 characters of a prompt are read, so a pasted document never becomes your instruction.
 - **Memory is cleaned up at 70 facts without anyone approving it.** The run started at 70 merged and never
   trimmed, did not count facts waiting for approval, and left those waiting for good (19 here). Now it merges,
   retires what another fact covers, and trims to 40. An automatic expiry date no longer protects a
   note, which had kept session notes for four months. Hard rules and your own instructions leave last and
   only down to 69 facts. A local
   model retires only what a fact it names still says, a refused retirement stays refused, and between 40
-  and 69 facts only the usual pass every 10 sessions or 7 days runs.
+  and 69 facts only the usual pass every 10 sessions or 7 days runs. When rules and recent facts keep it from
+  reaching 40, the next model run waits a day instead of an hour. Extending or restoring a fact during a run
+  now holds.
 - **The graph page picks the same files as the CLI.** It had its own copy of the ranking, without the
   damping for files with many symbols. It now calls the CLI's `pick_context`, and its copied command runs as
   pasted: `--task` was missing, and quotes in the question are now safe.
 - **A project gets a short `AGENTS.md` of its own.** Projects without one received this repository's copy,
   which links to plans they do not have. An unedited old copy is replaced on the next install, and
-  `--unregister` removes what the installer wrote.
+  `--unregister` removes what the installer wrote. Another clone of agent-spec keeps its own.
 - **The empty Backlog tab is gone.** Nothing ever filled it. The unread `AGENT_SPEC_INDEX` setting is no
   longer documented, and the doc-link check passes before the dashboard is built.
 - **Removed, unused:** the `seed` command, `/api/seed` and the demo rows (use `examples/mesh-demo/demo-setup.sh`;
-  `ingest --rebuild` clears rows an older version added), `/api/graph/blast`, `/api/pricing`, `/api/skills`, the
+  rows an older version added are deleted when the database is next opened), `/api/graph/blast`, `/api/pricing`, `/api/skills`, the
   tooltip package, and `agent-spec-backlog.py` in projects, which only reads this repository's plan.
 - **Chat end starts one background pass.** Snapshot rotation and log retention ran inside the hook with
   their own code, up to 6 s of a 5 s budget. They now run in `agent-spec-upkeep.py` with the other steps, so
