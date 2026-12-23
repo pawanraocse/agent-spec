@@ -118,6 +118,24 @@ def _log(root, name, status, reason, ms, session):
         pass
 
 
+def _did(step, out):
+    """What a finished step did, for its row in the run log; None when it changed nothing, so the
+    log is not flooded, or when the step's script logs its own row (hygiene, update)."""
+    last = (out.strip().splitlines() or [""])[-1]
+    if step == "ingest":
+        return "database loaded"
+    if step == "rotate":
+        return last if last.startswith(("archived ", "moved ")) else None
+    if step == "retain":
+        try:
+            actions = json.loads(out).get("actions") or []
+        except (ValueError, AttributeError):
+            return None
+        return "; ".join("%s: %s" % (a.get("file"), "%d files" % a["archived_files"] if a.get("archived_files")
+                                     else "%s rows" % a.get("archived_rows", 0)) for a in actions) or None
+    return None
+
+
 def run(root, steps, session=None):
     """Run the steps; returns {step: "ok" | "failed: why" | "off" | "not installed"}, or None when
     another pass holds the lock."""
@@ -151,10 +169,9 @@ def run(root, steps, session=None):
             except (OSError, subprocess.SubprocessError) as exc:
                 ok, why = False, type(exc).__name__
             results[step] = "ok" if ok else "failed: " + why[:200]
-            # hygiene and ensure log their own rows, and only when they changed something.
-            if not ok or step == "ingest":
-                _log(root, switch, "ok" if ok else "failed", "database loaded" if ok else why,
-                     int((time.time() - started) * 1000), session)
+            row = _did(step, res.stdout) if ok else why
+            if row:
+                _log(root, switch, "ok" if ok else "failed", row, int((time.time() - started) * 1000), session)
         tmp = _spec(root, ".upkeep.json.tmp")
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump({"at": time.time(), "finished": time.strftime("%Y-%m-%dT%H:%M:%S"), "steps": results}, fh)

@@ -51,6 +51,12 @@ Fixes from a review of every automatic feature against a live run on this reposi
 - **Removed, unused:** the `seed` command, `/api/seed` and the demo rows (use `examples/mesh-demo/demo-setup.sh`;
   `ingest --rebuild` clears rows an older version added), `/api/graph/blast`, `/api/pricing`, `/api/skills`, the
   tooltip package, and `agent-spec-backlog.py` in projects, which only reads this repository's plan.
+- **Chat end starts one background pass.** Snapshot rotation and log retention ran inside the hook with
+  their own code, up to 6 s of a 5 s budget. They now run in `agent-spec-upkeep.py` with the other steps, so
+  `AGENT_SPEC_UPKEEP=0` really turns off all chat-end work. The run log gets a row only when something moved.
+- **The selftest takes seconds.** It repeated 81 test files that pytest already runs. It now checks a real
+  install and the package rules; the unit tests run once, in pytest.
+- **ARCHITECTURE lists every setting**, about 25 of which were missing.
 
 ## 2.2.0
 

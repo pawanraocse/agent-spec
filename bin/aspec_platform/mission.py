@@ -12,7 +12,6 @@ Each source runs in its own try block, so one unreadable log never blanks the pa
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import time
@@ -238,22 +237,6 @@ def _value(project, conn, errors, all_t, all_s) -> dict:
     }
 
 
-def _jsonl(path: str) -> list:
-    rows = []
-    try:
-        with open(path, encoding="utf-8") as fh:
-            for line in fh:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(row, dict):
-                    rows.append(row)
-    except OSError:
-        pass
-    return rows
-
-
 _INVENTED = re.compile(r"hallucinat|fabricat|invent|ungrounded", re.I)
 
 
@@ -264,10 +247,10 @@ def _proof(project: str, value: dict) -> dict:
     from . import observe
 
     metrics = os.path.join(common.agent_spec_dir(project), "metrics")
-    asks = _jsonl(os.path.join(metrics, "asks.jsonl"))
+    asks = list(common.iter_jsonl(os.path.join(metrics, "asks.jsonl")))
     revs = observe.reviews(project)
     # First-touch rows (H-074) are single facts mid-chat, not a digest: they would skew both means.
-    inj = [r for r in _jsonl(os.path.join(metrics, "injections.jsonl")) if r.get("source") != "first-touch"]
+    inj = [r for r in common.iter_jsonl(os.path.join(metrics, "injections.jsonl")) if r.get("source") != "first-touch"]
     digest = [int(r["digest_bytes"]) for r in inj if isinstance(r.get("digest_bytes"), int)]
     facts = [len(r["facts"]) for r in inj if isinstance(r.get("facts"), list)]
     return {

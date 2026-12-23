@@ -31,15 +31,6 @@ BUILD_TIMEOUT = 180
 ACTIONS = ("rebuild-graph", "refresh-mesh", "apply-retention")
 
 
-def _read_json(path):
-    try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-        return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
-        return None
-
-
 def _size(path) -> tuple[int, int | None]:
     """(bytes, lines) for a file; (bytes, files) for a directory."""
     if os.path.isdir(path):
@@ -83,11 +74,11 @@ def _builder(project, name):
 def graph_health(project: str) -> dict:
     gdir = os.path.join(common.agent_spec_dir(project), "graph")
     graph_path = os.path.join(gdir, "knowledge-graph.json")
-    status = _read_json(os.path.join(gdir, ".status.json")) or {}
+    status = common.read_dict(os.path.join(gdir, ".status.json")) or {}
     built = os.path.isfile(graph_path)
     git = status.get("git") or {}
     if built and not git:  # status from an older builder: the graph itself may carry it
-        git = (_read_json(graph_path) or {}).get("git") or {}
+        git = (common.read_dict(graph_path) or {}).get("git") or {}
     head = _git(project, "rev-parse", "HEAD")
     branch = _git(project, "symbolic-ref", "--short", "-q", "HEAD")
     age_s = None
@@ -127,7 +118,7 @@ def graph_health(project: str) -> dict:
 def mesh_health(project: str) -> dict | None:
     """Mesh members (graphify-mesh.py's manifest `repos`) and whether each one's HEAD moved
     since its graph was built (H-012)."""
-    manifest = _read_json(os.path.join(common.agent_spec_dir(project), "mesh.json"))
+    manifest = common.read_dict(os.path.join(common.agent_spec_dir(project), "mesh.json"))
     if not manifest:
         return None
     members = []

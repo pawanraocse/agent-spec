@@ -56,30 +56,6 @@ def _files(project: str):
                 yield scope, path, retired
 
 
-def _read_json(path):
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
-        return None
-
-
-def _jsonl(path, last=None):
-    rows = []
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(row, dict):
-                    rows.append(row)
-    except OSError:
-        pass
-    return rows[-last:] if last else rows
-
-
 def _injections(conn) -> tuple:
     """({fact_id: total}, {fact_id: [count per week, oldest first, WEEKS long]})."""
     if conn is None:
@@ -110,7 +86,7 @@ def _injections(conn) -> tuple:
 
 
 def _linked_files(spec) -> dict:
-    data = _read_json(os.path.join(spec, "memory", "links.json")) or {}
+    data = common.read_json(os.path.join(spec, "memory", "links.json")) or {}
     out = {}
     for item in data.get("items") or []:
         if isinstance(item, dict) and item.get("kind") == "fact":
@@ -122,7 +98,7 @@ def _linked_files(spec) -> dict:
 def facts(project: str, conn=None) -> list:
     spec = common.agent_spec_dir(project)
     counts, weekly = _injections(conn)
-    stats = (_read_json(os.path.join(spec, "memory", "fact-stats.json")) or {}).get("facts") or {}
+    stats = (common.read_json(os.path.join(spec, "memory", "fact-stats.json")) or {}).get("facts") or {}
     links = _linked_files(spec)
     today = date.today().isoformat()
     out = []
@@ -180,9 +156,9 @@ def consolidation(project: str, conn=None) -> dict:
     """LL-015: the background consolidation's state, its last runs and what waits for it."""
     spec = common.agent_spec_dir(project)
     mem = os.path.join(spec, "memory")
-    state = _read_json(os.path.join(mem, ".consolidation-state.json")) or {}
+    state = common.read_json(os.path.join(mem, ".consolidation-state.json")) or {}
     due = _due(project, mem)
-    staged = [r for r in _jsonl(os.path.join(mem, "staged-candidates.jsonl")) if r.get("status") == "pending"]
+    staged = [r for r in common.iter_jsonl(os.path.join(mem, "staged-candidates.jsonl")) if r.get("status") == "pending"]
     rules = os.path.join(mem, "proposed-rules")
     proposed = os.path.join(mem, "proposed")
     footprint = []
@@ -194,7 +170,7 @@ def consolidation(project: str, conn=None) -> dict:
         except Exception:  # noqa: BLE001 — a pre-v6 database has no footprint yet
             footprint = []
     return {"state": state, "due": bool(due.get("due")), "reason": due.get("reason") or "",
-            "runs": _jsonl(os.path.join(mem, "consolidation-runs.jsonl"), last=5)[::-1],
+            "runs": list(common.iter_jsonl(os.path.join(mem, "consolidation-runs.jsonl")))[:-6:-1],
             "pending": {"staged": len(staged), "repeated": sum(1 for r in staged if int(r.get("count") or 1) >= 2),
                         "rules": len([n for n in os.listdir(rules) if n.endswith(".json")]) if os.path.isdir(rules) else 0,
                         "facts": len([n for n in os.listdir(proposed) if n.endswith(".json")]) if os.path.isdir(proposed) else 0},
@@ -207,7 +183,7 @@ def learned_week(project: str, days: int = 7) -> dict:
     since = (date.today() - timedelta(days=days)).isoformat()
     listing = facts(project)
     added = [f for f in listing if f["scope"] == "local" and f["created"] >= since and f["provenance"] != "learn-consolidate"]
-    merged = [a for r in _jsonl(os.path.join(spec, "memory", "consolidation-runs.jsonl"))
+    merged = [a for r in common.iter_jsonl(os.path.join(spec, "memory", "consolidation-runs.jsonl"))
               if str(r.get("ts") or "")[:10] >= since for a in r.get("applied") or []]
     cutoff = (datetime.now() - timedelta(days=days)).timestamp()
     retired = []

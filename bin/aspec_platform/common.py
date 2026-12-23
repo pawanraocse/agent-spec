@@ -93,6 +93,27 @@ def read_json(path: str, default=None):
         return default
 
 
+def read_dict(path: str):
+    """The JSON object in `path`; None when it is missing, broken or not an object."""
+    data = read_json(path)
+    return data if isinstance(data, dict) else None
+
+
+def iter_jsonl(path: str):
+    """The JSON objects in a .jsonl file, skipping broken lines; nothing when it is missing."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    yield row
+    except OSError:
+        return
+
+
 def find_project(start=None):
     """Nearest ancestor of `start` holding `.agent-spec/`; falls back to `start` itself."""
     cur = os.path.abspath(start or os.getcwd())

@@ -92,6 +92,34 @@ def test_one_failing_step_does_not_stop_the_next(project):
     assert "ingest: failed: boom" in out and "rotate: ok" in out
 
 
+def test_rotate_and_retain_log_a_row_only_when_they_moved_something(project):
+    spec = os.path.join(project, ".agent-spec")
+    log = os.path.join(spec, "metrics", "automation.jsonl")
+
+    def rows():
+        if not os.path.exists(log):
+            return {}
+        with open(log) as fh:
+            return {r["name"]: r for r in map(json.loads, fh)}
+
+    script(project, "--steps", "rotate,retain", "--session", "c1")
+    assert rows() == {}, "nothing to do: no row"
+    with open(os.path.join(spec, "SESSION-SNAPSHOT.md"), "w") as fh:
+        for day in range(28, 0, -1):
+            fh.write("## 2026-11-%02d\n\n%s\n\n" % (day, "Worked on the parser. " * 200))
+    with open(os.path.join(spec, "retention.json"), "w") as fh:
+        json.dump({"max_bytes": 100000, "days": 1}, fh)
+    os.makedirs(os.path.join(spec, "metrics"), exist_ok=True)
+    with open(os.path.join(spec, "metrics", "events.jsonl"), "w") as fh:
+        for n in range(6000):
+            fh.write(json.dumps({"ts": "2026-01-01T00:00:00Z", "id": n, "pad": "x" * 200}) + "\n")
+    out = script(project, "--steps", "rotate,retain", "--session", "c1").stdout
+    assert "rotate: ok" in out and "retain: ok" in out, out
+    got = rows()
+    assert got["snapshot-rotate"]["reason"].startswith("archived ") and got["snapshot-rotate"]["session"] == "c1", got
+    assert "events.jsonl: 6000 rows" in got["log-retention"]["reason"], got
+
+
 def test_chat_start_begins_a_pass_only_when_the_last_one_is_old(project):
     state = os.path.join(project, ".agent-spec", ".upkeep.json")
     digest = [sys.executable, os.path.join(project, ".agent-spec", "bin", "agent-spec-digest.py")]
@@ -103,14 +131,15 @@ def test_chat_start_begins_a_pass_only_when_the_last_one_is_old(project):
     assert os.path.getmtime(state) == first
 
 
-def test_session_end_runs_hygiene_and_the_database_load(project):
+def test_session_end_runs_every_step(project):
     subprocess.run([sys.executable, os.path.join(REPO, "hooks", "cursor-session-end.py")], cwd=project, text=True,
                    input=json.dumps({"hook_event_name": "sessionEnd", "conversation_id": "c1"}),
                    capture_output=True, env=ON, check=True)
     state = os.path.join(project, ".agent-spec", ".upkeep.json")
     assert wait_for(state)
     with open(state) as fh:
-        assert json.load(fh)["steps"] == {"update": "current", "hygiene": "ok", "ingest": "ok"}
+        assert json.load(fh)["steps"] == {"update": "current", "rotate": "ok", "hygiene": "ok", "retain": "ok",
+                                         "ingest": "ok"}
 
 
 def test_a_newer_clone_reaches_the_project_at_chat_end(project, tmp_path_factory):

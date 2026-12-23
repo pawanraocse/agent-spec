@@ -106,19 +106,7 @@ def build_golden(conn, project: str, n: int = 30, model: str | None = None) -> d
 
 
 def load_golden(project: str, path: str | None = None) -> list:
-    out = []
-    try:
-        with open(path or golden_path(project), encoding="utf-8") as fh:
-            for line in fh:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(row, dict) and row.get("q") and row.get("expect"):
-                    out.append(row)
-    except OSError:
-        pass
-    return out
+    return [r for r in common.iter_jsonl(path or golden_path(project)) if r.get("q") and r.get("expect")]
 
 
 def _rank(hits: list, expect: str) -> int | None:

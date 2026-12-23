@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# agent-spec Cursor selftest — no Claude Code paths
+# agent-spec Cursor selftest: a real install into temporary folders, then the package invariants.
+# The unit suites run once, in pytest (python3 -m pytest -q tests/).
 set -euo pipefail
 export AGENT_SPEC_UPKEEP=0  # no background pass may race the removal of a temporary project
 
@@ -11,9 +12,6 @@ PY=python3
 
 ok() { echo "  OK: $*"; }
 bad() { echo "  FAIL: $*"; FAILS=$((FAILS+1)); }
-# A failed suite's full log outlives the run, which deletes $WORK on exit.
-KEEP="${TMPDIR:-/tmp}/agent-spec-selftest-failures"
-keep_log() { mkdir -p "$KEEP" && cp "${WORK}/$1.log" "$KEEP/$1-$(date +%Y%m%d-%H%M%S).log" && echo "        log kept: $KEEP" || true; }
 FAILS=0
 
 echo "[1] package shape"
@@ -110,33 +108,11 @@ echo "$AUD_CLEAN" | grep -q "no .cursor/hooks.json" \
 [ $? -eq 0 ] && ok "audit exits 0 on empty scan tree" || bad "audit should exit 0 when clean"
 [ -f "${HOME_DIR}/bin/agent-spec-tokens.py" ] && ok "package bin/agent-spec-tokens.py" || bad "tokens.py missing"
 
-echo "[9] git auto-indexing lifecycle"
-if [ -f "${HOME_DIR}/tests/test_manage_git_hooks.py" ]; then
-  "$PY" "${HOME_DIR}/tests/test_manage_git_hooks.py" >/dev/null \
-    && ok "git auto-indexing hooks (checkout/merge/rewrite + custom preservation)" \
-    || bad "git hooks test failed"
-fi
-
-echo "[10] check-install"
+echo "[9] check-install"
 bash "$HOME_DIR/check-install.sh" "$P" >/dev/null && ok "check-install" || bad "check-install"
 
 
-echo "[11] Unit suites (memory, digest, preToolUse, audit, doctor/install, receipt, session-end, roi, team facts)"
-for t in test_memory test_consolidate test_reinforce test_friction test_crux test_rules test_db_compact test_install_framework test_digest test_pre_tool_use test_audit test_doctor test_receipt test_session_end test_roi test_team_facts test_graph_arch test_lint_refs; do
-  if [ -f "${HOME_DIR}/tests/${t}.py" ]; then
-    # HOME was redirected for the install tests above; suites make their own sandboxes.
-    if PYTHONDONTWRITEBYTECODE=1 "$PY" "${HOME_DIR}/tests/${t}.py" >"${WORK}/${t}.log" 2>&1; then
-      ok "${t}: $(tail -1 "${WORK}/${t}.log")"
-    else
-      bad "${t} failed — $(tail -5 "${WORK}/${t}.log" | tr '\n' ' ')"
-      keep_log "$t"
-    fi
-  else
-    bad "${t}.py missing"
-  fi
-done
-
-echo "[12] Phase 1 package invariants"
+echo "[10] Phase 1 package invariants"
 ROUTER_BYTES="$(wc -c < "${HOME_DIR}/skills/agent-spec/SKILL.md" | tr -d ' ')"
 [ "$ROUTER_BYTES" -lt 3072 ] && ok "router skill ${ROUTER_BYTES} B (<3072)" || bad "router skill ${ROUTER_BYTES} B (limit 3072)"
 grep -q "agent-spec-gate.py status" "${HOME_DIR}/skills/agent-spec/SKILL.md" && ok "router points at gate status" || bad "router lacks gate status pointer"
@@ -150,18 +126,7 @@ CURSOR_BYTES="$(wc -c < "${HOME_DIR}/CURSOR.md" | tr -d ' ')"
 [ "$CURSOR_BYTES" -lt 3200 ] && ok "CURSOR.md ${CURSOR_BYTES} B (<3200)" || bad "CURSOR.md ${CURSOR_BYTES} B grew past the 3200 B always-on budget; move code-work rules to CURSOR-WORKFLOW.md"
 LINT="$("$PY" "${HOME_DIR}/bin/agent-spec-lint-refs.py" --strict "${HOME_DIR}" 2>&1 | tail -1 || true)"
 [ "$LINT" = "every path and skill name resolves" ] && ok "doc refs: 0 dangling (T-059)" || bad "doc refs: ${LINT}"
-echo "[13] platform (Phase 2): data layer, ingest, API, run plumbing (stdlib only, DEC-12)"
-while read -r t; do
-  case "$t" in ""|\#*) continue;; esac
-  [ -f "${HOME_DIR}/tests/${t}.py" ] || { bad "${t}.py missing"; continue; }
-  # </dev/null: a suite that reads stdin would otherwise swallow the rest of this list.
-  if PYTHONDONTWRITEBYTECODE=1 "$PY" "${HOME_DIR}/tests/${t}.py" >"${WORK}/${t}.log" 2>&1 </dev/null; then
-    ok "${t}: $(tail -1 "${WORK}/${t}.log")"
-  else
-    bad "${t} failed — $(tail -5 "${WORK}/${t}.log" | tr '\n' ' ')"
-    keep_log "$t"
-  fi
-done < "${HOME_DIR}/tests/platform-suites.txt"
+echo "[11] workflows validate"
 for wf in "${HOME_DIR}"/skills/agent-spec-wf-*/SKILL.md; do
   name="$(basename "$(dirname "$wf")")"
   if "$PY" "${HOME_DIR}/bin/agent-spec-run.py" validate "$wf" >"${WORK}/${name}.validate" 2>&1; then

@@ -80,19 +80,7 @@ def disabled(project: str) -> set[str]:
 
 
 def _rows(project: str) -> list[dict]:
-    rows = []
-    try:
-        with open(_log_path(project), encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(row, dict) and row.get("name") in IDS:
-                    rows.append(row)
-    except OSError:
-        pass
-    return rows
+    return [r for r in common.iter_jsonl(_log_path(project)) if r.get("name") in IDS]
 
 
 def overview(project: str) -> dict:

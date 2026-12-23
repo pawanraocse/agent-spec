@@ -28,15 +28,6 @@ def _spec(project):
     return common.agent_spec_dir(project)
 
 
-def _read(path):
-    try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-        return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
-        return None
-
-
 def _git(path, *args):
     try:
         res = subprocess.run(["git", "-C", path] + list(args), capture_output=True, text=True, timeout=5)
@@ -71,8 +62,8 @@ def _tokens_by_workspace(project, conn):
 
 
 def overview(project: str, conn=None) -> dict:
-    manifest = _read(os.path.join(_spec(project), "mesh.json")) or {"repos": []}
-    graph = _read(os.path.join(_spec(project), "graph", "mesh-graph.json")) or {}
+    manifest = common.read_dict(os.path.join(_spec(project), "mesh.json")) or {"repos": []}
+    graph = common.read_dict(os.path.join(_spec(project), "graph", "mesh-graph.json")) or {}
     files = {}
     for n in graph.get("nodes") or []:
         files[n.get("repo")] = files.get(n.get("repo"), 0) + 1
@@ -116,7 +107,7 @@ MESH_GRAPH_MAX_NODES = 1500
 def graph(project: str) -> dict:
     """H-081: the mesh graph's files and edges for the repo constellation, capped; edges keep
     their type and whether they cross repos."""
-    g = _read(os.path.join(_spec(project), "graph", "mesh-graph.json")) or {}
+    g = common.read_dict(os.path.join(_spec(project), "graph", "mesh-graph.json")) or {}
     nodes = [{"id": n["id"], "repo": n.get("repo") or str(n["id"]).split(":", 1)[0], "path": n.get("path"),
               "lang": n.get("lang")} for n in g.get("nodes") or [] if isinstance(n, dict) and n.get("id")]
     keep = {n["id"] for n in nodes[:MESH_GRAPH_MAX_NODES]}
@@ -178,7 +169,7 @@ def change(project: str, action: str, path: str = "", repo_id: str = "") -> dict
             _log(project, {"name": name, "status": "failed", "reason": "%s %s" % (action, path or repo_id),
                            "error": msg, "duration_ms": int((time.monotonic() - started) * 1000)})
             raise ValueError(msg)
-        if action == "remove" and not _read(os.path.join(_spec(project), "mesh.json")).get("repos"):
+        if action == "remove" and not common.read_dict(os.path.join(_spec(project), "mesh.json")).get("repos"):
             break  # an empty mesh has nothing to build
     duration = int((time.monotonic() - started) * 1000)
     _log(project, {"name": name, "status": "ok", "reason": "%s %s" % (action, path or repo_id), "duration_ms": duration})

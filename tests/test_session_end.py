@@ -236,23 +236,30 @@ def test_stop_refreshes_the_graph_only_when_an_edit_marked_it_dirty():
     assert not os.path.exists(marker), "marker spent"
 
 
-def test_session_end_rotates_the_snapshot_and_stop_does_not():
-    """HA-003: rotation is deterministic, so it runs in the hook instead of relying on the
-    snapshot skill's last step."""
+def test_session_end_starts_one_upkeep_pass_and_stop_does_not():
+    """HA-003, H-041, LL-001: rotation, hygiene, retention and the database load are one detached
+    call; the steps themselves are tested in tests/test_upkeep.py."""
     home, proj, tpath = project()
-    ran = os.path.join(proj, "agent-spec-memory.py.ran")
-    with open(os.path.join(proj, ".agent-spec", "bin", "agent-spec-memory.py"), "w") as fh:
-        # Appends, because sessionEnd runs it twice: rotate in line, hygiene detached.
-        fh.write("import sys\nopen(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n" % ran)
-    run_hook(home, proj, {"hook_event_name": "stop", "conversation_id": SID, "transcript_path": tpath})
-    time.sleep(0.3)
-    assert not os.path.exists(ran), "stop must not rotate or run hygiene"
-    run_hook(home, proj, {"hook_event_name": "sessionEnd", "conversation_id": SID, "transcript_path": tpath})
-    end = time.time() + 5
-    while time.time() < end and len(open(ran).read().splitlines()) < 2:
-        time.sleep(0.05)
-    calls = sorted(open(ran).read().splitlines())
-    assert calls == ["hygiene --log --session %s" % SID, "rotate"], calls
+    ran = _stub(proj, "agent-spec-upkeep.py", "")
+    session_end = {"hook_event_name": "sessionEnd", "conversation_id": SID, "transcript_path": tpath}
+    run_hook(home, proj, session_end)
+    assert not _wait_for(ran, 0.5), "AGENT_SPEC_UPKEEP=0 (tests/conftest.py) turns it off"
+    was = os.environ.get("AGENT_SPEC_UPKEEP")
+    os.environ["AGENT_SPEC_UPKEEP"] = "1"
+    try:
+        run_hook(home, proj, dict(session_end, hook_event_name="stop"))
+        assert not _wait_for(ran, 0.5), "stop must not start upkeep"
+        run_hook(home, proj, session_end)
+        assert _wait_for(ran)
+        end = time.time() + 5
+        while time.time() < end and not open(ran).read():
+            time.sleep(0.05)
+        assert open(ran).read() == "--steps update,rotate,hygiene,retain,ingest --session %s" % SID
+    finally:
+        if was is None:
+            del os.environ["AGENT_SPEC_UPKEEP"]
+        else:
+            os.environ["AGENT_SPEC_UPKEEP"] = was
 
 
 def _automation_rows(proj):
@@ -264,7 +271,6 @@ def test_automations_log_a_row_and_obey_the_dashboard_switch():
     """HA-006: every run leaves a row for the Automations panel; a name in
     .agent-spec/automation.json "disabled" stops it, and a disabled graph keeps its marker."""
     home, proj, tpath = project()
-    _stub(proj, "agent-spec-memory.py", "print('nothing to rotate')")
     _stub(proj, "graphify-build.py", "")
     marker = os.path.join(proj, ".agent-spec", ".graph-dirty")
     open(marker, "w").close()
@@ -272,11 +278,9 @@ def test_automations_log_a_row_and_obey_the_dashboard_switch():
     rows = {r["name"]: r for r in _automation_rows(proj)}
     # The launch is not an outcome: the detached builder logs ok or failed itself when it ends.
     assert "graph-refresh" not in rows and not os.path.exists(marker), rows
-    assert rows["snapshot-rotate"]["status"] == "ok" and rows["snapshot-rotate"]["reason"] == "nothing to rotate"
-    assert isinstance(rows["snapshot-rotate"]["duration_ms"], int)
 
     with open(os.path.join(proj, ".agent-spec", "automation.json"), "w") as fh:
-        json.dump({"disabled": ["graph-refresh", "snapshot-rotate", "snapshot-followup"]}, fh)
+        json.dump({"disabled": ["graph-refresh", "snapshot-followup"]}, fh)
     open(marker, "w").close()
     with open(tpath, "a") as fh:
         for _ in range(6):
@@ -288,9 +292,9 @@ def test_automations_log_a_row_and_obey_the_dashboard_switch():
     assert os.path.exists(marker), "disabled refresh leaves the marker for later"
 
 
-def test_failing_rotate_and_build_stay_fail_open():
+def test_failing_upkeep_and_build_stay_fail_open():
     home, proj, tpath = project()
-    _stub(proj, "agent-spec-memory.py", "raise SystemExit(3)")
+    _stub(proj, "agent-spec-upkeep.py", "raise SystemExit(3)")
     _stub(proj, "graphify-build.py", "raise SystemExit(3)")
     open(os.path.join(proj, ".agent-spec", ".graph-dirty"), "w").close()
     fire(home, proj, {"hook_event_name": "sessionEnd", "session_id": SID, "transcript_path": tpath})

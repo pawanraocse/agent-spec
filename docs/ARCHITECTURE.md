@@ -102,7 +102,7 @@ separate git decision.
 | Every tool call | `preToolUse` → `cursor-pre-tool-use.py` | Guards: whole-file reads of big files, secret paths (quarantine), risky edits (risk gate); one-shot nudges toward the graph or ranged reads | `allow`, a nudge, or a block; guard rows in `metrics/events.jsonl` |
 | Chat opens, last upkeep over 24 h old | Digest → `agent-spec-upkeep.py` (detached) | Rotate, hygiene, retention, database load: the same work as a clean chat end ([§4.2](#42-background-upkeep)) | `.agent-spec/.upkeep.json`, `metrics/automation.jsonl` |
 | Every traced hook | `cursor-event.py` | Appends the documented hook fields; prompt, shell, edit, failure, reply and stop events also update the chat's thread | `metrics/events.jsonl` (request traces, [§7.3](#73-request-traces)), `sessions/<chat>/thread.json` |
-| Chat ends | `stop` / `sessionEnd` → `cursor-session-end.py` | Session receipt; experience row unless trivial (≤1 prompt and 0 tools); friction staging; detached `agent-spec-upkeep.py` (harness update when the clone is newer, hygiene, database load) | `metrics/receipts`, `.agent-spec/memory/staged-candidates.jsonl`, consolidation when due |
+| Chat ends | `stop` / `sessionEnd` → `cursor-session-end.py` | Session receipt; experience row unless trivial (≤1 prompt and 0 tools); friction staging; detached `agent-spec-upkeep.py` (harness update when the clone is newer, snapshot rotation, hygiene, log retention, database load) | `metrics/receipts`, `.agent-spec/memory/staged-candidates.jsonl`, consolidation when due |
 | Branch switch, pull, rebase | git hooks | Incremental graph rebuild in the background | Fresh graph |
 | Context grows past about 80k tokens | Digest follow-up on a human prompt | Suggests `/agent-spec-compact` or `/agent-spec-snapshot` | One line, once |
 
@@ -617,19 +617,63 @@ model. Their results go to Impact › Summary and Project › Live tests, each w
 
 ## 12. Configuration
 
+Environment variables. Settings that only the tests or one script's child process use are not listed.
+
+**Models**
+
 | Variable | Default | Effect |
 |---|---|---|
 | `AGENT_SPEC_LLM` | `auto` | Dashboard answer model: `auto` (cursor-agent, then Ollama), `cursor[:<model>]`, `ollama:<model>`, `none` |
 | `AGENT_SPEC_CURSOR_CLI` | auto-detected | Path to `cursor-agent`; empty disables it |
 | `AGENT_SPEC_OLLAMA_URL`, `AGENT_SPEC_OLLAMA_MODEL` | `http://127.0.0.1:11434`, auto | Local model |
 | `AGENT_SPEC_ALLOW_REMOTE_MODELS` | unset | `1` permits a non-loopback model endpoint |
+| `AGENT_SPEC_TRUST_LOCAL_MODEL` | unset | `1` lets a local model retire facts by its own judgement; by default it retires only what another fact covers |
+| `AGENT_SPEC_AGENT_BACKEND` | `auto` | Agent Console backend: `auto`, `cursor` or `ollama` |
+| `AGENT_SPEC_CONSOLE` | unset | `0` turns the Agent Console off; `1` prefers `cursor-agent` over the free local model |
+| `AGENT_SPEC_GROQ_URL` | Groq's API | Endpoint for `groq:` models in the local agent; the key comes from `GROQ_API_KEY` |
 | `AGENT_SPEC_EMBED` | unset | `ollama:<model>` turns on hybrid retrieval |
+
+**What is read and indexed**
+
+| Variable | Default | Effect |
+|---|---|---|
 | `AGENT_SPEC_INDEX_ARCHIVE` | unset | `1` indexes `docs/archive`, `docs/evidence` and `docs/platform-design` too |
 | `AGENT_SPEC_CURSOR_STORE` | `1` | `0` stops reading Cursor's local store |
 | `AGENT_SPEC_CURSOR_USER_DIR` | auto | Cursor user folder (WSL looks under `/mnt/c/Users/*`) |
-| `AGENT_SPEC_DIGEST_RELEVANCE` | on | Ranks digest facts against the open task |
-| `AGENT_SPEC_READ_HARD_CAP_KB` | built-in | Size above which a whole-file read is blocked |
+| `AGENT_SPEC_CURSOR_PROJECTS_DIRS` | auto | Replaces the list of Cursor `projects` folders searched for transcripts |
+| `AGENT_SPEC_CURSOR_IMPORTS` | `~/.cursor/imported` | Cursor stores copied from another machine |
+| `AGENT_SPEC_TRANSCRIPT_ROOT` | auto | The one folder to read this project's transcripts from |
+| `AGENT_SPEC_TRACE_IDLE_S` | `1800` | Seconds without an event before a request counts as ended |
 | `AGENT_SPEC_DB` | `.agent-spec/platform/platform.db` | Database path |
+
+**Hooks and background work**
+
+| Variable | Default | Effect |
+|---|---|---|
+| `AGENT_SPEC_UPKEEP` | `1` | `0` turns off background upkeep ([§4.2](#42-background-upkeep)) |
+| `AGENT_SPEC_AUTO_REGISTER` | `1` | `0` makes the skill preflight report a missing or old harness without installing it |
+| `AGENT_SPEC_AUTO_CONSOLIDATE` | `1` | `0` stops the merge run that starts by itself at 70 facts |
+| `AGENT_SPEC_DIGEST_RELEVANCE` | `1` | `0` stops ranking digest facts against the open task |
+| `AGENT_SPEC_BUILD_TIMEOUT` | `3` | Seconds the digest waits for a graph refresh; the build continues in the background |
+| `AGENT_SPEC_FIRST_TOUCH` | `1` | `0` stops adding a file's linked fact the first time a chat touches that file |
+| `AGENT_SPEC_PHANTOMS` | `1` | `0` stops checking replies for names that do not exist |
+| `AGENT_SPEC_READ_HARD_CAP_KB` | unset | Blocks every whole-file read of this size or more; unset, a large read gets one nudge |
+| `AGENT_SPEC_TOKEN_THRESHOLD` | `80000` | Context size at which the tool hook suggests `/agent-spec-compact` |
+| `AGENT_SPEC_CONTEXT_NUDGE` | `1` | `0` stops the suggestion to start a fresh chat |
+| `AGENT_SPEC_CONTEXT_CHECK_S` | `300` | Seconds between context checks in one chat |
+| `AGENT_SPEC_MCP_LIMIT` | `4000` | Tokens of MCP tool schemas above which the doctor warns |
+| `AGENT_SPEC_HOOK_DEBUG`, `AGENT_SPEC_HOOK_RECORD` | unset | `1` logs hook decisions, or records redacted hook payloads |
+
+**Dashboard and install**
+
+| Variable | Default | Effect |
+|---|---|---|
+| `AGENT_SPEC_TOKEN` | random per start | Fixed dashboard token |
+| `AGENT_SPEC_SERVE_INGEST` | `1` | `0` stops the dashboard from loading the database every minute |
+| `AGENT_SPEC_HOOK_LOG_BACKFILL` | `1` | `0` stops the dashboard from filling missed events from Cursor's hook log |
+| `AGENT_SPEC_UI` | `auto` | How `install.sh` gets the dashboard: `build`, `download` or `skip` |
+| `AGENT_SPEC_UI_URL` | the GitHub release | Where the built dashboard is downloaded from |
+| `AGENT_SPEC_DEBUG` | unset | `1` prints a traceback when `agent-spec-platform.py` fails |
 
 Automations can be switched off one by one in `.agent-spec/automation.json`
 (`{"disabled": ["learn-consolidate"]}`). Their runs are listed in Inbox › Automations.
@@ -638,7 +682,7 @@ Automations can be switched off one by one in `.agent-spec/automation.json`
 
 | Command | Covers |
 |---|---|
-| `bash bin/agent-spec-selftest.sh` | Everything: install, hooks, digest, memory, platform suites (`tests/platform-suites.txt`), doc refs |
+| `bash bin/agent-spec-selftest.sh` | A real install into temporary folders: hooks, digest, lean set, token audit, `check-install`, package invariants, doc refs |
 | `python3 -m pytest -q tests/` | All Python tests |
 | `cd ui-src && npx vitest run` | UI tests, including the provenance check (`src/test/honesty.test.tsx`) |
 | `python3 bin/agent-spec-lint-refs.py` | Every path and skill name in docs and skills resolves |

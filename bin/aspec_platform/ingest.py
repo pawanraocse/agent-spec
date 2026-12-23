@@ -111,20 +111,6 @@ def _text(entry) -> str:
     return "\n".join(str(b.get("text") or "") for b in _blocks(entry) if b.get("type") == "text")
 
 
-def _read_jsonl(path):
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                try:
-                    obj = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(obj, dict):
-                    yield obj
-    except OSError:
-        return
-
-
 # ---- transcripts ---------------------------------------------------------------------------
 
 ALIAS_FILE = "transcript-slugs.txt"
@@ -508,7 +494,7 @@ def _ingest_transcript(conn, project, path, stats) -> None:
 
 def _last_error(path):
     error = None
-    for entry in _read_jsonl(path):
+    for entry in common.iter_jsonl(path):
         if entry.get("type") == "turn_ended":
             error = entry.get("error")
     return str(error) if error else None

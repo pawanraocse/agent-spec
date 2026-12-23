@@ -46,22 +46,6 @@ def _bin(project, name):
     return None
 
 
-def _read_jsonl(path):
-    rows = []
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(row, dict):
-                    rows.append(row)
-    except OSError:
-        pass
-    return rows
-
-
 def _facts(project):
     folder = os.path.join(_spec(project), "memory", "proposed")
     out = []
@@ -156,19 +140,19 @@ def _skill_target(project, slug):
 
 def _overrides(project):
     out = {}
-    for row in _read_jsonl(os.path.join(_spec(project), "experience-overrides.jsonl")):
+    for row in common.iter_jsonl(os.path.join(_spec(project), "experience-overrides.jsonl")):
         if row.get("exp_id"):
             out[row["exp_id"]] = row.get("status")
     return out
 
 
 def _experiences(project):
-    reuse = Counter(r.get("exp_id") for r in _read_jsonl(os.path.join(_spec(project), "experience-reuse.jsonl"))
+    reuse = Counter(r.get("exp_id") for r in common.iter_jsonl(os.path.join(_spec(project), "experience-reuse.jsonl"))
                     if r.get("exp_id"))
     if not reuse:
         return []
     decided = _overrides(project)
-    by_id = {r.get("exp_id"): r for r in _read_jsonl(os.path.join(_spec(project), "experience.jsonl"))}
+    by_id = {r.get("exp_id"): r for r in common.iter_jsonl(os.path.join(_spec(project), "experience.jsonl"))}
     out = []
     for exp_id, n in reuse.most_common(50):
         if n < REUSE_MIN or exp_id in decided or exp_id not in by_id:
@@ -183,7 +167,7 @@ def _experiences(project):
 def overview(project: str) -> dict:
     items = _facts(project) + _retires(project) + _rules(project) + _skills(project) + _experiences(project)
     public = [{k: v for k, v in i.items() if not k.startswith("_")} for i in items]
-    log = _read_jsonl(os.path.join(_spec(project), "metrics", "proposals.jsonl"))
+    log = list(common.iter_jsonl(os.path.join(_spec(project), "metrics", "proposals.jsonl")))
     return {"pending": public, "counts": dict(Counter(i["kind"] for i in public)),
             "decided": list(reversed(log[-30:])), "log": ".agent-spec/metrics/proposals.jsonl",
             "provenance": "measured"}

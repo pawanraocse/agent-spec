@@ -11,7 +11,6 @@ schema validation of panel files).
 from __future__ import annotations
 
 import glob
-import json
 import os
 import re
 from datetime import datetime, timedelta, timezone
@@ -28,20 +27,12 @@ def _slug(text) -> str:
     return _SLUG.sub("_", str(text or "").lower()).strip("_")[:48] or "uncategorised"
 
 
-def _read_json(path):
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
-        return None
-
-
 def reviews(project) -> list:
     """Every review file, normalised to {session_id, reviewed_at, grade, model, findings[]}.
     Rubric 2.x files carry `findings`; 1.x files carry `evidence` verdicts, mapped one-to-one."""
     out = []
     for path in sorted(glob.glob(os.path.join(common.agent_spec_dir(project), "metrics", "reviews", "*.json"))):
-        data = _read_json(path)
+        data = common.read_json(path)
         if not isinstance(data, dict):
             continue
         sid = str(data.get("conversation_id") or data.get("session_id") or os.path.basename(path)[:-5])
@@ -150,7 +141,7 @@ def learners(project) -> list:
                     "subject": m.get("subject") or "", "created": m.get("created") or "",
                     "addresses": _list(m.get("addresses")), "status": m.get("status") or "active"})
     for path in sorted(glob.glob(os.path.join(spec, "experiences", "**", "*.json"), recursive=True)):
-        e = _read_json(path)
+        e = common.read_json(path)
         if isinstance(e, dict):
             out.append({"id": str(e.get("id") or e.get("exp_id") or os.path.basename(path)[:-5]), "kind": "experience",
                         "type": str(e.get("tier") or "candidate"), "subject": str(e.get("title") or e.get("signature") or ""),
@@ -242,7 +233,7 @@ def panels(project) -> dict:
     ok, bad = [], []
     for path in sorted(glob.glob(os.path.join(root, "*", "*.json")))[:200]:
         skill = os.path.basename(os.path.dirname(path))
-        data = _read_json(path)
+        data = common.read_json(path)
         why = validate_panel(data)
         entry = {"skill": skill, "file": os.path.relpath(path, root)}
         if why:

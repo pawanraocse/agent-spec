@@ -28,14 +28,6 @@ def _dir(project: str) -> str:
     return os.path.join(common.agent_spec_dir(project), "eval", "live")
 
 
-def _load(path: str):
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
-        return None
-
-
 def _alive(pid) -> bool:
     try:
         os.kill(int(pid), 0)
@@ -46,7 +38,7 @@ def _alive(pid) -> bool:
 
 def running(project: str):
     path = os.path.join(_dir(project), "running.json")
-    state = _load(path)
+    state = common.read_json(path)
     if not state:
         return None
     if not _alive(state.get("pid")):
@@ -68,10 +60,10 @@ def overview(project: str) -> dict:
     d = _dir(project)
     runs = []
     for path in sorted(glob.glob(os.path.join(d, "2*.json")))[-HISTORY:]:
-        r = _load(path)
+        r = common.read_json(path)
         if isinstance(r, dict) and isinstance(r.get("summary"), dict):
             runs.append({k: r.get(k) for k in ("run_id", "started", "finished", "models", "full", "summary")})
-    latest = _load(os.path.join(d, "latest.json"))
+    latest = common.read_json(os.path.join(d, "latest.json"))
     return {"latest": latest if isinstance(latest, dict) else None, "history": runs, "running": running(project),
             "available": os.path.isfile(RUNNER), "tiers": sorted(TIERS),
             "command": "python3 bin/agent-spec-livetest.py --full --models all"}

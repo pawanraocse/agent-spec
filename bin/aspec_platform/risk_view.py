@@ -10,7 +10,6 @@ Allowed-code reason (DEC-15): *exact* — counts of logged events; no model.
 from __future__ import annotations
 
 import importlib.util
-import json
 import os
 from collections import Counter
 
@@ -33,19 +32,7 @@ def _risk_module(project: str):
 
 def _events(project: str) -> list:
     path = os.path.join(common.agent_spec_dir(project), "metrics", "risk.jsonl")
-    rows = []
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(row, dict) and row.get("event"):
-                    rows.append(row)
-    except OSError:
-        pass
-    return rows
+    return [r for r in common.iter_jsonl(path) if r.get("event")]
 
 
 def overview(project: str) -> dict:
