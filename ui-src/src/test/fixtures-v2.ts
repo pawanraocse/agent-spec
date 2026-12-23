@@ -19,8 +19,6 @@ export const V2_ROUTES: Record<string, unknown> = {
    "cycles": 0,
    "age_s": 2834
   },
-  "seeded": false,
-  "demo_seed_count": 0,
   "saved_vs_baseline": {
    "estimate": true,
    "naive_tokens": 0,
@@ -431,38 +429,6 @@ export const V2_ROUTES: Record<string, unknown> = {
   ],
   "cli_command": "python3 ./.agent-spec/bin/graphify-cli.py query --file \"bin/agent-spec-backlog.py\" --depth 3",
   "token_proof": { "target_bytes": 7066, "blast_raw_bytes": 24845, "files_in_scope": 2, "graphify_bytes": 220, "naive_tokens_est": 6211, "graphify_tokens_est": 55, "reduction_pct": 99.1 }
- },
- "/api/skills": {
-  "skills": [
-   {
-    "id": "agent-spec-hub-runner",
-    "name": "agent-spec-hub-runner",
-    "description": "Run a workflow skill (agent-spec-wf-*) step by step with Cursor Task subagents, recording state through agent-spec-run.py. Resumable and idempotent.",
-    "category": "Workflows & Orchestration",
-    "tag": "workflow",
-    "uses": 0,
-    "is_workflow": true
-   },
-   {
-    "id": "agent-spec-wf-eval",
-    "name": "agent-spec-wf-eval",
-    "description": "Golden-ticket eval for the RCA workflow: score each RCA result strict or directional against a golden CSV and gate on the BugBot baseline. Run via /agent-spec-hub-runner.",
-    "category": "Workflows & Orchestration",
-    "tag": "workflow",
-    "uses": 0,
-    "is_workflow": true
-   },
-   {
-    "id": "agent-spec-wf-example",
-    "name": "agent-spec-wf-example",
-    "description": "Fixture workflow: gather -> analyze -> summarize, read-only. Run via /agent-spec-hub-runner to smoke-test run recording.",
-    "category": "Workflows & Orchestration",
-    "tag": "workflow",
-    "uses": 0,
-    "is_workflow": true
-   }
-  ],
-  "usage": []
  },
  "/api/memory": {
   "facts": [

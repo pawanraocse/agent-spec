@@ -1,4 +1,4 @@
-import { Bot, Combine, FileEdit, MessageSquare, MessageSquareReply, Minimize2, ShieldAlert, Sparkles, Workflow, Wrench, ListChecks } from "lucide-react";
+import { Bot, FileEdit, MessageSquare, MessageSquareReply, Minimize2, ShieldAlert, Sparkles, Workflow, Wrench, ListChecks } from "lucide-react";
 import type { SpanKind } from "../api/traces";
 
 export const KIND: Record<SpanKind, { label: string; icon: typeof Bot; color: string; bg: string; bar: string }> = {
@@ -13,8 +13,6 @@ export const KIND: Record<SpanKind, { label: string; icon: typeof Bot; color: st
   workflow: { label: "Workflow", icon: Workflow, color: "text-k-workflow", bg: "bg-k-workflow/10", bar: "bg-k-workflow" },
   run_step: { label: "Run step", icon: ListChecks, color: "text-k-workflow", bg: "bg-k-workflow/10", bar: "bg-k-workflow" },
 };
-
-export const GROUP_ICON = Combine;
 
 export function kindMeta(kind: string) {
   return KIND[kind as SpanKind] ?? KIND.tool;

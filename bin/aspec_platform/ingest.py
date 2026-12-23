@@ -292,11 +292,6 @@ def transcript_roots(project: str) -> list:
     return out
 
 
-def suggest_aliases(project: str) -> list:
-    """Kept for callers of the earlier API: name matches are now read automatically."""
-    return []
-
-
 def discover(root: str) -> list:
     """[(main_path, [subagent_paths])]: `<id>/<id>.jsonl` (+ `<id>/subagents/*.jsonl`) or flat `<id>.jsonl`."""
     out = []

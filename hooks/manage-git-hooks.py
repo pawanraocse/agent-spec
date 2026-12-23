@@ -19,8 +19,6 @@ import stat
 import subprocess
 import sys
 
-MARKER_START = "# >>> agent-spec auto-index >>>"
-MARKER_END = "# <<< agent-spec auto-index <<<"
 # Older releases wrote the same block with a prefix before "agent-spec"; match both.
 BLOCK_RE = re.compile(
     r"# >>> [\w.-]*agent-spec auto-index >>>.*?# <<< [\w.-]*agent-spec auto-index <<<",

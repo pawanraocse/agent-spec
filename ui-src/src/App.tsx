@@ -2,7 +2,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { Shell } from "./components/Shell";
 import { Space, type SpaceTab } from "./components/Space";
-import { TooltipProvider } from "./components/ui/tooltip";
 import { lazy, Suspense, type ReactNode } from "react";
 import { useInboxCounts } from "./api/inbox";
 import { Live } from "./pages/Live";
@@ -86,37 +85,35 @@ const MOVED: [string, string][] = [
 export default function App() {
   return (
     <QueryClientProvider client={client}>
-      <TooltipProvider>
-        <BrowserRouter>
-          <Routes>
-            <Route element={<Shell />}>
-              <Route index element={<L><Today /></L>} />
-              <Route path="impact" element={<Space tabs={IMPACT}><L><Showcase /></L></Space>} />
-              <Route path="coach" element={<Space tabs={IMPACT}><L><Coach /></L></Space>} />
-              <Route path="learning" element={<Space tabs={IMPACT}><L><Learning /></L></Space>} />
+      <BrowserRouter>
+        <Routes>
+          <Route element={<Shell />}>
+            <Route index element={<L><Today /></L>} />
+            <Route path="impact" element={<Space tabs={IMPACT}><L><Showcase /></L></Space>} />
+            <Route path="coach" element={<Space tabs={IMPACT}><L><Coach /></L></Space>} />
+            <Route path="learning" element={<Space tabs={IMPACT}><L><Learning /></L></Space>} />
 
-              <Route path="requests" element={<Space tabs={ACTIVITY} scroll={false}><Live /></Space>} />
-              <Route path="requests/:id" element={<Space tabs={ACTIVITY} scroll={false}><Live /></Space>} />
-              <Route path="chats" element={<Space tabs={ACTIVITY}><div className="p-6"><L><Sessions /></L></div></Space>} />
-              <Route path="chats/:id" element={<Space tabs={ACTIVITY}><div className="p-6"><L><SessionDetail /></L></div></Space>} />
-              <Route path="runs" element={<Space tabs={ACTIVITY}><div className="p-6"><L><Runs /></L></div></Space>} />
-              <Route path="runs/:id" element={<Space tabs={ACTIVITY}><div className="p-6"><L><RunDetail /></L></div></Space>} />
+            <Route path="requests" element={<Space tabs={ACTIVITY} scroll={false}><Live /></Space>} />
+            <Route path="requests/:id" element={<Space tabs={ACTIVITY} scroll={false}><Live /></Space>} />
+            <Route path="chats" element={<Space tabs={ACTIVITY}><div className="p-6"><L><Sessions /></L></div></Space>} />
+            <Route path="chats/:id" element={<Space tabs={ACTIVITY}><div className="p-6"><L><SessionDetail /></L></div></Space>} />
+            <Route path="runs" element={<Space tabs={ACTIVITY}><div className="p-6"><L><Runs /></L></div></Space>} />
+            <Route path="runs/:id" element={<Space tabs={ACTIVITY}><div className="p-6"><L><RunDetail /></L></div></Space>} />
 
-              <Route path="index" element={<Space tabs={INDEX} scroll={false}><L><KnowledgeGraph /></L></Space>} />
-              <Route path="ask" element={<AskRedirect />} />
-              <Route path="console" element={<Space tabs={INDEX}><L><Console /></L></Space>} />
+            <Route path="index" element={<Space tabs={INDEX} scroll={false}><L><KnowledgeGraph /></L></Space>} />
+            <Route path="ask" element={<AskRedirect />} />
+            <Route path="console" element={<Space tabs={INDEX}><L><Console /></L></Space>} />
 
-              <Route path="risk" element={<Inbox><Risk /></Inbox>} />
-              <Route path="proposals" element={<Inbox><Proposals /></Inbox>} />
-              <Route path="automations" element={<Inbox><Automations /></Inbox>} />
+            <Route path="risk" element={<Inbox><Risk /></Inbox>} />
+            <Route path="proposals" element={<Inbox><Proposals /></Inbox>} />
+            <Route path="automations" element={<Inbox><Automations /></Inbox>} />
 
-              <Route path="project/*" element={<L><Project /></L>} />
-              {MOVED.map(([from, to]) => <Route key={from} path={from} element={<Moved to={to} />} />)}
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Route>
-          </Routes>
-        </BrowserRouter>
-      </TooltipProvider>
+            <Route path="project/*" element={<L><Project /></L>} />
+            {MOVED.map(([from, to]) => <Route key={from} path={from} element={<Moved to={to} />} />)}
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Route>
+        </Routes>
+      </BrowserRouter>
     </QueryClientProvider>
   );
 }

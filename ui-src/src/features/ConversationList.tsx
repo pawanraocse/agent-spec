@@ -17,7 +17,7 @@ import { ContextChip } from "./ContextMeter";
 import { TranscriptSources } from "./TranscriptSources";
 import { Skeleton } from "../components/ui/skeleton";
 
-const SOURCE_LABEL: Record<string, string> = { hook: "Cursor", cursor_store: "Cursor history", run: "Workflow run", demo_seed: "Demo seed" };
+const SOURCE_LABEL: Record<string, string> = { hook: "Cursor", cursor_store: "Cursor history", run: "Workflow run" };
 
 type CursorSessionItem = {
   composerId: string;

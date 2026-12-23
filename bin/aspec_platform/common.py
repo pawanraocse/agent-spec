@@ -66,11 +66,6 @@ def sha256(data) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def canonical_json(obj) -> str:
-    """Stable serialization used for idempotency keys and content hashes."""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
-
-
 def atomic_write(path: str, text: str) -> None:
     """Write `text` to `path` so readers never see a partial file (tmp + os.replace)."""
     directory = os.path.dirname(os.path.abspath(path))

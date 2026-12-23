@@ -348,13 +348,7 @@ install_project() {
            "${project_root}/.agent-spec/memory/facts" "${project_root}/.agent-spec/memory/snapshots"
   # Preserve constitution / snapshot / debt unless --force
   if [ ! -f "${project_root}/.agent-spec/CONSTITUTION.md" ] || [ "$FORCE" = "true" ]; then
-    if [ ! -f "${project_root}/.agent-spec/CONSTITUTION.md" ] || [ "$FORCE" = "true" ]; then
-      [ -f "${project_root}/.agent-spec/CONSTITUTION.md" ] || \
-        cp "${REPO_DIR}/templates/project-constitution.md" "${project_root}/.agent-spec/CONSTITUTION.md"
-      if [ "$FORCE" = "true" ] && [ -f "${REPO_DIR}/templates/project-constitution.md" ]; then
-        cp "${REPO_DIR}/templates/project-constitution.md" "${project_root}/.agent-spec/CONSTITUTION.md"
-      fi
-    fi
+    cp "${REPO_DIR}/templates/project-constitution.md" "${project_root}/.agent-spec/CONSTITUTION.md"
   fi
 
   if [ ! -f "${project_root}/.agent-spec/TECH-DEBT-REGISTER.md" ]; then
@@ -460,13 +454,14 @@ EOF
   cp "${REPO_DIR}/bin/agent-spec-doctor.py" "${project_root}/.agent-spec/bin/agent-spec-doctor.py"
   cp "${REPO_DIR}/bin/agent-spec-receipt.py" "${project_root}/.agent-spec/bin/agent-spec-receipt.py"
   cp "${REPO_DIR}/bin/agent-spec-roi.py"     "${project_root}/.agent-spec/bin/agent-spec-roi.py"
-  # Phase 2 platform (stdlib only, DEC-12): backlog/blast-radius/run CLIs + data layer package.
+  # Phase 2 platform (stdlib only, DEC-12): blast-radius/run CLIs + data layer package.
   # The Ollama agent ships too: without it the dashboard Console has no free local backend in a
   # registered project (agent_exec.OLLAMA_AGENT resolves next to aspec_platform/).
-  for b in agent-spec-backlog.py agent-spec-blast-radius agent-spec-run.py agent-spec-platform.py agent-spec-mcp-filter.py agent-spec-risk.py agent-spec-recall.py \
+  for b in agent-spec-blast-radius agent-spec-run.py agent-spec-platform.py agent-spec-mcp-filter.py agent-spec-risk.py agent-spec-recall.py \
            agent-spec-phantoms.py agent-spec-ollama-agent.py agent-spec-bench.py agent-spec-live.py agent-spec-livetest.py; do
     cp "${REPO_DIR}/bin/${b}" "${project_root}/.agent-spec/bin/${b}"
   done
+  rm -f "${project_root}/.agent-spec/bin/agent-spec-backlog.py"  # shipped until 2.2.0; it reads only this repo's plan
   rm -rf "${project_root}/.agent-spec/bin/aspec_platform"
   cp -R "${REPO_DIR}/bin/aspec_platform" "${project_root}/.agent-spec/bin/aspec_platform"
   rm -rf "${project_root}/.agent-spec/bin/aspec_platform/__pycache__"
@@ -562,12 +557,8 @@ if [ "$SKIP_HARNESS" = "false" ]; then
       TARGETS+=("$(cd "$p" && pwd)")
     done
   else
-    # Default bare install + --register: harness this package (like lean → REPO_DIR)
+    # Bare install (--register sets DO_PROJECT, so it never gets here): harness this package (like lean → REPO_DIR)
     TARGETS+=("${REPO_DIR}")
-    for p in "${REGISTER_PROJECTS[@]+"${REGISTER_PROJECTS[@]}"}"; do
-      register_workspace "$p"
-      TARGETS+=("$(cd "$p" && pwd)")
-    done
     # Refresh every registered workspace (lean upgrade path)
     if [ -f "${PROJECTS_FILE}" ]; then
       while IFS= read -r registered || [ -n "$registered" ]; do

@@ -20,7 +20,7 @@ from . import common, traces
 
 SEVERITY = {"high": 3, "medium": 2, "low": 1}
 PANEL_TYPES = ("kpi", "table", "timeline")
-PROVENANCE = ("measured", "estimated", "ai_judged", "demo_seed")
+PROVENANCE = ("measured", "estimated", "ai_judged")
 _SLUG = re.compile(r"[^a-z0-9_]+")
 
 

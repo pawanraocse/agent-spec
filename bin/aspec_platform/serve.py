@@ -22,7 +22,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import agent_exec, automations, common, context_explorer_view, db, demo_seed, insights, llm, observe, platform_data, retrieval, savings, showcase, skill_savings, audit_export, cursor_sessions, health, livetest_view, memory_view, mesh_view, mission, proposals, risk_view, session_compare, skill_effect, traces, transcript_sources, views
+from . import agent_exec, automations, common, context_explorer_view, db, insights, observe, platform_data, retrieval, savings, showcase, skill_savings, audit_export, cursor_sessions, health, livetest_view, memory_view, mesh_view, mission, proposals, risk_view, session_compare, skill_effect, traces, transcript_sources, views
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(HERE, "ui")
@@ -156,7 +156,6 @@ PROJECT_ROUTES = {
     "/api/signals": lambda project, conn, q: _signals(project, conn, q),
     "/api/livetest": lambda project, conn, q: livetest_view.overview(project),
     "/api/graph": lambda project, conn, q: _graph_overview(project, conn, q),
-    "/api/graph/blast": lambda project, conn, q: _graph_blast(project, q),
     "/api/graph/search": lambda project, conn, q: _graph_search(project, q),
     "/api/graph/node": lambda project, conn, q: _graph_node(project, q),
     "/api/transcripts": lambda project, conn, q: transcript_sources.overview(project, conn),
@@ -180,10 +179,6 @@ def _graph_overview(project, conn, q):
     if inc not in ("imports", "all"):
         raise ApiError(400, "invalid include parameter")
     return platform_data.api_graph(project, conn, include=inc)
-
-
-def _graph_blast(project, q):
-    return platform_data.api_graph_blast(project, _first(q, "file") or "", _int_param(q, "depth", 2, 1, 10))
 
 
 def _graph_search(project, q):
@@ -240,10 +235,6 @@ def _signals(project, conn, q):
     if out is None:
         raise ApiError(404, "request not found")
     return out
-
-
-def _use_v2_ui() -> bool:
-    return True
 
 
 def _csp() -> str:
@@ -359,10 +350,6 @@ def api_session_detail(conn, session_id, project=None):
     return detail
 
 
-def api_skills(conn, params, project):
-    return insights.skills_catalog(conn, project)
-
-
 def api_compare(project, conn, params):
     """PI-010: two conversations side by side (session_compare.compare)."""
     a, b = _first(params, "a"), _first(params, "b")
@@ -372,10 +359,6 @@ def api_compare(project, conn, params):
         return session_compare.compare(project, conn, a, b)
     except LookupError as exc:
         raise ApiError(404, str(exc))
-
-
-def api_cursor_workspaces(conn, params, project=None):
-    return cursor_sessions.get_cursor_workspaces(project=project)
 
 
 def api_cursor_session(conn, composer_id, project=None):
@@ -389,7 +372,7 @@ def api_cursor_session(conn, composer_id, project=None):
 
 ROUTES = {"/api/health": api_health, "/api/runs": api_runs,
           "/api/savings": api_savings, "/api/sessions": api_sessions,
-          "/api/home": api_home, "/api/gaps": api_gaps, "/api/skills": None}
+          "/api/home": api_home, "/api/gaps": api_gaps}
 
 
 CONSOLE_HINT = ("No agent backend found: install cursor-agent (curl https://cursor.com/install -fsS | bash) "
@@ -474,7 +457,7 @@ def make_handler(project: str, token: str | None):
             self.send_header("Content-Security-Policy", _csp())
             self.end_headers()
 
-        ALLOW_POST = frozenset(("/api/agent/sessions", "/api/seed", "/api/automations", "/api/index-health", "/api/risk", "/api/risk/settings", "/api/proposals", "/api/mesh", "/api/livetest", "/api/memory", "/api/transcripts"))
+        ALLOW_POST = frozenset(("/api/agent/sessions", "/api/automations", "/api/index-health", "/api/risk", "/api/risk/settings", "/api/proposals", "/api/mesh", "/api/livetest", "/api/memory", "/api/transcripts"))
 
         def _read_body(self) -> bytes:
             length = int(self.headers.get("Content-Length") or "0")
@@ -515,7 +498,7 @@ def make_handler(project: str, token: str | None):
                     return self._json(exc.status, {"error": exc.message})
                 return self._json(400, {"error": "invalid json"})
             if path == "/api/automations":
-                # HA-006: the panel's switch. Same loopback, origin and token guards as /api/seed.
+                # HA-006: the panel's switch. Same loopback, origin and token guards as every POST.
                 if not isinstance(body.get("enabled"), bool):
                     return self._json(400, {"error": "enabled must be true or false"})
                 try:
@@ -601,10 +584,6 @@ def make_handler(project: str, token: str | None):
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
                 return self._json(200 if result.get("ok") else 409, dict(result, live=livetest_view.overview(project)))
-            if path == "/api/seed":
-                action = body.get("action", "seed")
-                payload = demo_seed.remove(project) if action == "remove" else demo_seed.seed(project)
-                return self._json(200, payload)
             if (ex := SESSION_EXPLAIN.match(path)):
                 sid = unquote(ex.group(1))
                 if not PATH_ID.match(sid):
@@ -784,16 +763,14 @@ def make_handler(project: str, token: str | None):
             run = RUN_ID.match(path)
             session = SESSION_ID.match(path)
             c_session = CURSOR_SESSION_ID.match(path)
-            if (handler is None and run is None and session is None and c_session is None and path != "/api/skills"
-                    and path not in ("/api/memory", "/api/experiences", "/api/gates", "/api/pricing", "/api/health/doctor", "/api/status_bar")
+            if (handler is None and run is None and session is None and c_session is None
+                    and path not in ("/api/memory", "/api/experiences", "/api/gates", "/api/health/doctor", "/api/status_bar")
                     and not RUN_EVENTS.match(path)):
                 return self._json(404, {"error": "not found"})
             try:
                 conn = self._open()
                 try:
-                    if path == "/api/skills":
-                        payload = api_skills(conn, query, project)
-                    elif path == "/api/status_bar":
+                    if path == "/api/status_bar":
                         payload = platform_data.api_status_bar(project, conn, job_registry.active_count())
                     elif path == "/api/memory":
                         payload = memory_view.overview(project, conn)
@@ -801,8 +778,6 @@ def make_handler(project: str, token: str | None):
                         payload = platform_data.api_experiences(conn)
                     elif path == "/api/gates":
                         payload = platform_data.api_gates(project)
-                    elif path == "/api/pricing":
-                        payload = platform_data.api_pricing(project)
                     elif path == "/api/health/doctor":
                         payload = platform_data.api_doctor(project)
                     elif (rev := RUN_EVENTS.match(path)):
@@ -995,11 +970,6 @@ def start_platform_sync(project: str, every: float = 60.0):
     t = threading.Thread(target=loop, name="platform-sync", daemon=True)
     t.start()
     return t
-
-
-def start_hook_log_backfill(project: str, every: float = 60.0):
-    """Alias for :func:`start_platform_sync` (hook backfill is one part of the loop)."""
-    return start_platform_sync(project, every)
 
 
 def ensure_db(project: str) -> None:

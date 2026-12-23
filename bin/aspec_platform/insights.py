@@ -10,14 +10,10 @@ import glob
 import json
 import os
 from datetime import datetime, timedelta, timezone
-from statistics import median
 
 from . import common, savings
 
 EDIT_TOOLS = ("StrReplace", "Write", "EditNotebook", "ApplyPatch", "Edit", "MultiEdit")
-SPIKE_FACTOR = 3
-SPIKE_MIN_OTHERS = 5
-SPIKE_FLOOR_TOKENS = 1000
 TOKENS = "(tokens_input + tokens_output + tokens_cache_read)"
 DEFAULT_WEIGHTS = {k: v[0] for k, v in savings.WEIGHTS.items()}
 
@@ -63,13 +59,7 @@ def home(conn, now=None) -> dict:
     for day in sorted(learning.values(), key=lambda d: d["day"])[-14:]:
         day["avg_tokens"] = day.pop("_tokens") // day["experiences"]
         trend.append(day)
-    try:
-        demo_n = conn.execute("SELECT COUNT(*) FROM requests WHERE source = 'demo_seed'").fetchone()[0]
-    except Exception:
-        demo_n = 0
     return {"now": now, "today": _window(conn, today), "last_7d": _window(conn, week), "graph": graph,
-            "seeded": demo_n > 0,
-            "demo_seed_count": demo_n,
             "saved_vs_baseline": {k: v for k, v in savings.savings(conn, DEFAULT_WEIGHTS).items()
                                   if k in ("estimate", "saved_tokens", "saved_usd", "naive_tokens", "graph_tokens")},
             "learning": trend}
@@ -264,38 +254,6 @@ def _skill_roots(project: str | None) -> list:
             if os.path.isdir(path):
                 roots.append(path)
     return roots
-
-
-def skills_catalog(conn, project: str | None = None) -> dict:
-    """Installed skills (from SKILL.md headers) plus usage counts and categorization."""
-    usage = [dict(r) for r in conn.execute(
-        "SELECT s.name, COUNT(*) AS uses, MAX(r.started) AS last_used FROM steps s "
-        "JOIN requests r ON r.request_id = s.request_id WHERE s.kind = 'skill' "
-        "GROUP BY s.name ORDER BY uses DESC LIMIT 200")]
-    usage_map = {u["name"]: u["uses"] for u in usage}
-    seen = {}
-    for root in _skill_roots(project):
-        pattern = os.path.join(root, "**", "SKILL.md")
-        for skill_md in glob.glob(pattern, recursive=True):
-            folder = os.path.basename(os.path.dirname(skill_md))
-            if folder in seen:
-                continue
-            meta = _skill_frontmatter(skill_md)
-            name = meta.get("name") or folder
-            desc = meta.get("description") or ""
-            if desc.lower().startswith("fixture") and not usage_map.get(name):
-                continue  # test fixtures (agent-spec-wf-example) are not product skills; show one only once it has run
-            cat, tag = _skill_category(name)
-            seen[folder] = {
-                "id": folder,
-                "name": name,
-                "description": desc,
-                "category": cat,
-                "tag": tag,
-                "uses": usage_map.get(name, 0),
-                "is_workflow": name.startswith("agent-spec-wf-") or name == "agent-spec-hub-runner",
-            }
-    return {"skills": sorted(seen.values(), key=lambda s: (not s["is_workflow"], s["category"], s["name"].lower())), "usage": usage}
 
 
 def session_detail(conn, session_id: str, project: str = None):

@@ -4,13 +4,11 @@ import { cn } from "../lib/utils";
 const LABEL: Record<Provenance, string> = {
   measured: "Measured",
   estimated: "Estimated",
-  demo_seed: "Demo seed",
   ai_judged: "AI-judged",
 };
 const TONE: Record<Provenance, string> = {
   measured: "text-success ring-success/30 bg-success/10",
   estimated: "text-warning ring-warning/30 bg-warning/10",
-  demo_seed: "text-muted-foreground ring-border bg-muted",
   ai_judged: "text-accent ring-accent/30 bg-accent/10",
 };
 
@@ -35,9 +33,8 @@ export function Prov({ p, className }: { p: Provenance; className?: string }) {
   );
 }
 
-/** Provenance of a v2 run or session row: demo seed rows say so, estimated token counts say so. */
-export function rowProv(r: { source?: string; tokens_estimated?: number | boolean } | null | undefined): Provenance {
-  if (r?.source === "demo_seed") return "demo_seed";
+/** Provenance of a v2 run or session row: estimated token counts say so. */
+export function rowProv(r: { tokens_estimated?: number | boolean } | null | undefined): Provenance {
   return r?.tokens_estimated ? "estimated" : "measured";
 }
 

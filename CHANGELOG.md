@@ -48,6 +48,9 @@ Fixes from a review of every automatic feature against a live run on this reposi
   `--unregister` removes what the installer wrote.
 - **The empty Backlog tab is gone.** Nothing ever filled it. The unread `AGENT_SPEC_INDEX` setting is no
   longer documented, and the doc-link check passes before the dashboard is built.
+- **Removed, unused:** the `seed` command, `/api/seed` and the demo rows (use `examples/mesh-demo/demo-setup.sh`;
+  `ingest --rebuild` clears rows an older version added), `/api/graph/blast`, `/api/pricing`, `/api/skills`, the
+  tooltip package, and `agent-spec-backlog.py` in projects, which only reads this repository's plan.
 
 ## 2.2.0
 

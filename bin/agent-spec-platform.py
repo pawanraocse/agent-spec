@@ -111,17 +111,6 @@ def cmd_export(args) -> int:
 
 
 
-def cmd_seed(args) -> int:
-    from aspec_platform import demo_seed
-    project = common.find_project(args.project)
-    if args.remove:
-        out = demo_seed.remove(project)
-    else:
-        out = demo_seed.seed(project)
-    print(json.dumps(out))
-    return 0
-
-
 def cmd_trace(args) -> int:
     """DV-040: the review skill's read tool. Prints traces as compact span trees (or JSON)."""
     from aspec_platform import traces
@@ -457,10 +446,6 @@ def main(argv=None) -> int:
     p.add_argument("--out", default="proof-pack")
     p.add_argument("--format", choices=("csv", "json"), default="csv")
     p.set_defaults(fn=cmd_export)
-    p = sub.add_parser("seed", help="add or remove demo_seed rows in platform.db")
-    p.add_argument("--project")
-    p.add_argument("--remove", action="store_true")
-    p.set_defaults(fn=cmd_seed)
     p = sub.add_parser("trace", help="print request traces as span trees (the review skill reads this)")
     p.add_argument("--project")
     p.add_argument("--session", help="every request of one conversation_id, in order")

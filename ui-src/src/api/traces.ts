@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiGet } from "./client";
 
 export type SpanKind = "prompt" | "skill" | "subagent" | "tool" | "guard" | "edit" | "response" | "compact" | "workflow" | "run_step";
-export type Source = "hook" | "cursor_store" | "run" | "demo_seed";
+export type Source = "hook" | "cursor_store" | "run";
 
 export interface Trace {
   trace_id: string;

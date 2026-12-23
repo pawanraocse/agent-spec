@@ -144,7 +144,7 @@ def overview(project: str, conn) -> dict:
     for s in all_s:
         by_trace[s["trace_id"]].append(s)
     # Same population as Today: no demo rows, no headless CLI runs (hook probes, benches).
-    real = [t for t in all_t if t.get("status") != "demo_seed" and t.get("origin") != "cli"]
+    real = [t for t in all_t if t.get("origin") != "cli"]
     recent = real[:RECENT]
     display_ids = {t["trace_id"] for t in traces.dedup_display_traces(recent)[:PROMPTS]}
 

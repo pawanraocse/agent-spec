@@ -227,8 +227,8 @@ def overview(project: str, conn, traces: list, spans: list, limit: int = 12) -> 
         by_trace[s["trace_id"]].append(s)
     chats = defaultdict(list)
     for t in traces:
-        # Same population as Today and Impact: scripted CLI probes and demo seeds are not usage.
-        if t.get("origin") == "cli" or t.get("status") == "demo_seed":
+        # Same population as Today and Impact: scripted CLI probes are not usage.
+        if t.get("origin") == "cli":
             continue
         if t.get("session_id"):
             chats[t["session_id"]].append(t)
@@ -318,7 +318,7 @@ def ledger(project: str, conn, traces: list, spans: list, top: int = 5) -> dict:
         by_trace[s["trace_id"]].append(s)
     chats = defaultdict(list)
     for t in traces:
-        if t.get("origin") == "cli" or t.get("status") == "demo_seed":
+        if t.get("origin") == "cli":
             continue
         if t.get("session_id"):
             chats[t["session_id"]].append(t)

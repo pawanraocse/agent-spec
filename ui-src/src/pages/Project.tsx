@@ -15,7 +15,7 @@ import { SkillEffectiveness } from "../features/SkillEffectiveness";
 import { Knowledge } from "./Knowledge";
 import { LiveTests } from "./LiveTests";
 
-type Panel = { skill: string; file: string; mtime: number; panel: { type: "kpi" | "table" | "timeline"; title: string; provenance: "measured" | "estimated" | "ai_judged" | "demo_seed"; value?: string | number; unit?: string; hint?: string; columns?: string[]; rows?: (string | number)[][]; events?: { ts: string; label: string; detail?: string }[] } };
+type Panel = { skill: string; file: string; mtime: number; panel: { type: "kpi" | "table" | "timeline"; title: string; provenance: "measured" | "estimated" | "ai_judged"; value?: string | number; unit?: string; hint?: string; columns?: string[]; rows?: (string | number)[][]; events?: { ts: string; label: string; detail?: string }[] } };
 
 function Catalog() {
   const q = useQuery({ queryKey: ["catalog"], queryFn: () => apiGet<{ skills: Skill[]; self_described: number }>("/api/catalog") });

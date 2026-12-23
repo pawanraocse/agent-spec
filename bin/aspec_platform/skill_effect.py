@@ -48,7 +48,7 @@ def _quality_by_trace(project: str) -> dict:
 
 def overview(project: str, conn=None) -> dict:
     all_t, all_s = tr.all_traces(project, conn)
-    all_t = [t for t in all_t if t.get("origin") != "cli" and t.get("source") != "demo_seed"]
+    all_t = [t for t in all_t if t.get("origin") != "cli"]
     by_trace, by_session = {}, {}
     for s in all_s:
         by_trace.setdefault(s["trace_id"], []).append(s)

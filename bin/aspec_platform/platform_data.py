@@ -7,7 +7,6 @@ import subprocess
 import sys
 import threading
 import time
-from collections import Counter
 from datetime import datetime, timezone
 
 from . import common, graph_view
@@ -39,10 +38,6 @@ def match_graph_node(graph: dict, file_arg: str) -> str | None:
 
 def api_graph(project: str, conn, include: str = "imports") -> dict:
     return graph_view.overview(project, conn, include=include)
-
-
-def api_graph_blast(project: str, file_arg: str, depth: int = 2) -> dict:
-    return graph_view.blast_radius(project, file_arg, depth=depth)
 
 
 def api_graph_search(project: str, query: str, kind: str = "all", mode: str = "find", limit: int = 30) -> dict:
@@ -132,26 +127,6 @@ def api_run_events(project: str, run_id: str) -> dict:
     return {"run_id": run_id, "events": events}
 
 
-def api_pricing(project: str) -> dict:
-    path = os.path.join(common.agent_spec_dir(project), "pricing.json")
-    data = common.read_json(path)
-    if not data:
-        data = {
-            "active_preset": "placeholder",
-            "as_of": "1970-01-01",
-            "source": "default",
-            "presets": {
-                "placeholder": {
-                    "input": 0,
-                    "cache_read": 0,
-                    "cache_write": 0,
-                    "output": 0,
-                }
-            },
-        }
-    return data
-
-
 def _run_doctor(project: str) -> dict:
     script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "agent-spec-doctor.py")
     if not os.path.isfile(script):
@@ -198,13 +173,6 @@ def api_doctor(project: str, ttl: float = 60.0, wait: bool = True) -> dict:
     with _doctor_lock:
         _doctor_cache[key] = (time.time(), out)
     return out
-
-
-def count_demo_seed(conn) -> int:
-    try:
-        return conn.execute("SELECT COUNT(*) FROM requests WHERE source = 'demo_seed'").fetchone()[0]
-    except Exception:
-        return 0
 
 
 _HOOK_COVERAGE_CACHE: dict = {}

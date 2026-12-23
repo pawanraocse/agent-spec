@@ -623,7 +623,7 @@ def hook_traces(project: str):
 
 
 def db_traces(conn, exclude_source: str = "hook"):
-    """Persisted traces/spans (cursor_store, run, demo_seed). Empty on a pre-v3 database."""
+    """Persisted traces/spans (cursor_store, run). Empty on a pre-v3 database."""
     try:
         traces = [dict(r) for r in conn.execute("SELECT * FROM traces WHERE source != ?", (exclude_source,))]
         spans = [dict(r) for r in conn.execute(

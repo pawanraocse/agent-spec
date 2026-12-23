@@ -139,7 +139,7 @@ def _attention(project, conn, errors, all_t) -> list:
     cutoff = (datetime.now(timezone.utc) - timedelta(days=UNREVIEWED_DAYS)).strftime("%Y-%m-%d")
     chats = defaultdict(lambda: {"n": 0, "last": "", "prompt": ""})
     for t in all_t:
-        if t.get("source") != "hook" or t.get("origin") == "cli" or not t.get("prompt") or t.get("status") == "demo_seed":
+        if t.get("source") != "hook" or t.get("origin") == "cli" or not t.get("prompt"):
             continue
         c = chats[t.get("session_id")]
         c["n"] += 1
@@ -199,7 +199,7 @@ def _pulse(all_t) -> list:
             for i in range(PULSE_DAYS - 1, -1, -1)}
     for t in all_t:
         d = days.get(_iso_day(t.get("start")) or "")
-        if d is None or t.get("status") == "demo_seed" or t.get("origin") == "cli":
+        if d is None or t.get("origin") == "cli":
             continue
         d["requests"] += 1
         d["tools"] += t.get("tool_count") or 0
@@ -216,7 +216,7 @@ def _value(project, conn, errors, all_t, all_s) -> dict:
     sv = _guard(errors, "skill-savings", lambda: skill_savings.ledger(project, conn, all_t, all_s), {}) or {}
     auto = _guard(errors, "automations", lambda: automations.overview(project), {}) or {}
     facts = _guard(errors, "memory", lambda: memory_view.facts(project, conn), []) or []
-    real = [t for t in all_t if t.get("status") != "demo_seed" and t.get("origin") != "cli"]
+    real = [t for t in all_t if t.get("origin") != "cli"]
     week = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d")
     totals = auto.get("totals") or {}
     titles = {a.get("id"): a.get("title") for a in auto.get("automations") or []}
@@ -314,7 +314,7 @@ def _autopilot(rows: list, titles: dict, limit: int = 6) -> list:
 
 def _recent(all_t) -> list:
     filtered = traces.dedup_display_traces(
-        [t for t in all_t if t.get("prompt") and t.get("status") != "demo_seed" and t.get("origin") != "cli"]
+        [t for t in all_t if t.get("prompt") and t.get("origin") != "cli"]
     )
     rows = sorted(filtered, key=lambda t: t.get("start") or "", reverse=True)[:RECENT]
     return [{"trace_id": t["trace_id"], "session_id": t.get("session_id"), "prompt": _short(traces.clean_prompt(t.get("prompt")), 140),
@@ -328,8 +328,6 @@ def _skills(all_t) -> list:
     c = Counter()
     last = {}
     for t in all_t:
-        if t.get("status") == "demo_seed":
-            continue
         for s in t.get("skills") or []:
             c[s] += 1
             last[s] = max(last.get(s, ""), t.get("start") or "")

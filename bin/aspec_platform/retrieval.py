@@ -23,7 +23,6 @@ from __future__ import annotations
 import array
 import fnmatch
 from collections import Counter
-import importlib.util
 import json
 import math
 import os
@@ -32,9 +31,6 @@ import struct
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 
 from . import common, llm, ollama, phantoms, redact
 
@@ -402,8 +398,6 @@ def index_traces(conn, project: str, stats: dict, now: str) -> None:
     here = os.path.realpath(project)
     all_t = [t for t in all_t if t.get("origin") != "cli"]  # CLI probes are not the user's history
     for t in all_t:
-        if t.get("source") == "demo_seed":
-            continue
         # Project isolation: Cursor's store holds every workspace's chats. Only this project's
         # (hook and run traces come from this project's own files) are indexed.
         if t.get("source") not in ("hook", "run") and os.path.realpath(t.get("workspace") or "/nonexistent") != here:
@@ -485,11 +479,6 @@ def ingest_index(conn, project: str) -> dict:
 
 class EmbedError(RuntimeError):
     pass
-
-
-def _loopback(url: str) -> bool:
-    """Loopback, or the Windows host from WSL (same machine); see ollama.is_local."""
-    return ollama.is_local(url)
 
 
 def _post_json(url: str, body: dict, timeout: float) -> dict:
@@ -887,12 +876,6 @@ def cursor_prompt(question: str, hits: list) -> str:
     lines = ["/agent-spec-ask %s" % question, "", "Sources the project index already retrieved (start here, cite as path:lines or request id):"]
     lines += ["- [%d] %s — %s" % (i, cite(h), h["title"][:100]) for i, h in enumerate(hits, 1)]
     return "\n".join(lines)
-
-
-def get_llm():
-    """(provider, model) when AGENT_SPEC_LLM pins a local Ollama model, else None (kept for callers)."""
-    provider, model = llm.spec()
-    return (provider, model) if provider == "ollama" and model else None
 
 
 def _trail(result: dict, graph: list, hits: list, started: float) -> dict:

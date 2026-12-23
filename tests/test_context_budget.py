@@ -51,13 +51,8 @@ class ArithmeticTest(unittest.TestCase):
         self.assertEqual(cb.fixed_tokens(bd), 18000)
         self.assertIsNone(cb.fixed_tokens({}))
 
-    def test_request_series_dedupes_and_never_reads_requests_as_context(self):
-        row = {"event": "afterAgentResponse", "conversation_id": "c", "generation_id": "g1", "ts": "2",
-               "input_tokens": 157633, "cache_read_tokens": 134144, "output_tokens": 10}
-        early = dict(row, generation_id="g0", ts="1", input_tokens=36176, cache_read_tokens=22016)
-        rows = [row, dict(row), early, dict(row, conversation_id="other")]
-        pts = cb.request_series(rows, "c")
-        self.assertEqual([p["input"] for p in pts], [36176, 157633])
+    def test_series_summary_totals_and_disjoint_buckets(self):
+        pts = [{"input": 36176, "cache_read": 22016}, {"input": 157633, "cache_read": 134144}]
         s = cb.series_summary(pts)
         self.assertEqual((s["requests"], s["input_total"], s["cache_read_share"]), (2, 193809, 0.806))
         self.assertEqual(cb.request_tokens({"input_tokens": 100, "cache_read_tokens": 500}), 600)  # disjoint buckets

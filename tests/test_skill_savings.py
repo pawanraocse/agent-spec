@@ -116,10 +116,9 @@ class SkillSavingsTest(unittest.TestCase):
         self.assertEqual(o["skill_chats"]["chats"], 1)
         self.assertEqual(o["skill_chats"]["unmeasured"], 1)
 
-    def test_overview_leaves_out_cli_probes_and_demo_seeds(self):
+    def test_overview_leaves_out_cli_probes(self):
         base = skill_savings.overview(self.project, None, self.traces, self.spans)
-        extra = [dict(t, session_id="probe-" + t["session_id"], origin="cli") for t in self.traces] + \
-                [dict(t, session_id="seed-" + t["session_id"], status="demo_seed") for t in self.traces]
+        extra = [dict(t, session_id="probe-" + t["session_id"], origin="cli") for t in self.traces]
         o = skill_savings.overview(self.project, None, self.traces + extra, self.spans)
         self.assertEqual((o["chats"], o["kept_out"]), (base["chats"], base["kept_out"]))
 

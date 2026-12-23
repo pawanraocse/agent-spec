@@ -48,27 +48,6 @@ def request_tokens(row):
     return inp if inp >= read else inp + read + write
 
 
-def request_series(rows, conversation_id):
-    """Per-request billed tokens for one conversation from events.jsonl rows, oldest first.
-    Deduplicated: the hook and Cursor's own hook log record the same generation twice."""
-    seen, out = set(), []
-    for row in rows:
-        if row.get("event") != "afterAgentResponse" or row.get("conversation_id") != conversation_id:
-            continue
-        tokens = request_tokens(row)
-        if tokens is None:
-            continue
-        key = (row.get("generation_id"), tokens, row.get("output_tokens"))
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append({"ts": row.get("ts"), "generation_id": row.get("generation_id"), "input": tokens,
-                    "cache_read": _int(row.get("cache_read_tokens")) or 0,
-                    "output": _int(row.get("output_tokens")) or 0})
-    out.sort(key=lambda p: p.get("ts") or "")
-    return out
-
-
 def series_summary(points):
     """Totals for a request series: billed input, cache-read share, values for a sparkline."""
     vals = [p["input"] for p in points if isinstance(p.get("input"), int)]

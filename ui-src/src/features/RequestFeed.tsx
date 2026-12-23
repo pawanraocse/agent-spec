@@ -5,7 +5,7 @@ import { Badge } from "../components/ui/badge";
 import { cn, fmtMs, relTime, pl } from "../lib/utils";
 import { statusTone } from "./kinds";
 
-const SOURCE_LABEL: Record<string, string> = { hook: "Live hook", cursor_store: "Cursor store", run: "Workflow", demo_seed: "Demo" };
+const SOURCE_LABEL: Record<string, string> = { hook: "Live hook", cursor_store: "Cursor store", run: "Workflow" };
 
 /** DV-030: live request list. Status, duration, skills, subagent count per row. */
 export function RequestFeed({ data, loading, filters, setFilters, selected, onSelect }: {
