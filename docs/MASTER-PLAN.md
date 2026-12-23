@@ -5,7 +5,7 @@
 
 | Current version | Architecture | IDE support |
 |-----------------|-------------|-------------|
-| **v1.1.0** | Client-side harness, local-first | Cursor only (Phase 1) |
+| **v2.2.1** (Phase 2; `VERSION` is the source) | Client-side harness and local dashboard, local-first | Cursor only |
 
 ---
 

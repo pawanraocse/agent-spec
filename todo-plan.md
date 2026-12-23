@@ -182,7 +182,7 @@ cut: the ledger's bars carry the flow.
 
 Waves run in order: hallucination quick wins (1.25d), then orchestration, the hackathon priority, then the rest. Rows inside a wave can run in parallel unless they name a dependency.
 
-**Wave 0 — P0.** Built and tested 2026-12-13, not yet committed. Before wave 1: commit it with the rebuilt `bin/aspec_platform/ui/dist/`, see CI green, and look at both UI halves in a browser.
+**Wave 0 — P0.** Built and tested 2026-12-13, committed 2026-12-14 (4746ed8).
 
 | Status | ID | Item | Acceptance | Est |
 |--------|----|------|------------|-----|
@@ -190,7 +190,7 @@ Waves run in order: hallucination quick wins (1.25d), then orchestration, the ha
 | `[x]` | H-061 | **One savings ledger** | `/api/savings/ledger` attributes every saving to a source (graphify, ranged reads, targeted edits, each subagent by name) and to the skills steering its request, each skill netted against its own size re-sent; rows list their top chats; total equals the Impact hero; Impact shows it with drill links. Code reason: exact. Done 2026-12-13: this repo 193,515 kept out and 2,764,616 re-sends avoided, the same as `/api/skill-savings`; `SavingsLedger.tsx`; ledger tests in `tests/test_skill_savings.py`. Browser check 2026-12-14 on this repo's data (251 chats): ledger card read, a source row opened, its chat link followed to chat savings and on to the request with breadcrumbs "Savings ledger › Chat savings › Request". Found and fixed there: rows overflowed the card at 1440 px (chevrons clipped), negative skill nets printed raw (`-14266`), "1 chats". | 1d |
 | `[x]` | H-062 | **Search and Ask across mesh repos** | `repos=all|<id>,…` on `/api/search` and `/api/ask`, `--repos` on the CLI: each repo is searched in its own index, rankings are merged by reciprocal rank, hits and citations carry `repo:`, and each source body is read from its own index; ids only, paths from `mesh.json`; `/api/search/repos`; Ask repository selector. Code reason: plumbing. Done 2026-12-13: `tests/test_multi_repo_search.py` (9 tests), including the `ask()` `TypeError` when the answer model fails. Browser check 2026-12-14 against `examples/mesh-demo` (4 member indexes plus hub): the selector lists "All 5 repos" and each repo with its index age; "how is money rounded" over all repos returns acme-common `money.py` first, then orders-api and orders-worker, each tagged. Found and fixed: the scope was not in the URL, so a reload or shared link dropped it (now `repos=`). | 1.5d |
 
-**Wave 1 — hallucination quick wins.** Built and tested 2026-12-13 on top of the uncommitted wave 0; commit them together.
+**Wave 1 — hallucination quick wins.** Built and tested 2026-12-13, committed 2026-12-14 (4746ed8).
 
 | Status | ID | Item | Acceptance | Est |
 |--------|----|------|------------|-----|
@@ -199,7 +199,7 @@ Waves run in order: hallucination quick wins (1.25d), then orchestration, the ha
 | `[x]` | H-066 | **Digest lines end on a clause** | Done 2026-12-13 · [evidence](docs/evidence/H-066.md) | 0.25d |
 | `[x]` | H-068 | **Graph view keeps `invokes` edges** | Done 2026-12-13 · [evidence](docs/evidence/H-068.md) | 0.25d |
 
-**Wave 2 — orchestration.** Built and tested 2026-12-13, uncommitted with waves 0 and 1.
+**Wave 2 — orchestration.** Built and tested 2026-12-13, committed 2026-12-14 (4746ed8).
 
 | Status | ID | Item | Acceptance | Est |
 |--------|----|------|------------|-----|
@@ -207,7 +207,7 @@ Waves run in order: hallucination quick wins (1.25d), then orchestration, the ha
 | `[x]` | H-071 | **Step `writes` from the blast radius** | Done 2026-12-13 · [evidence](docs/evidence/H-071.md) | 1.75d |
 | `[x]` | H-072 | **Model tier per step, cost per step** | Done 2026-12-13 · [evidence](docs/evidence/H-072.md) | 1d |
 
-**Wave 3 — token cost and agent replies.** Built and tested 2026-12-13, uncommitted with waves 0–2.
+**Wave 3 — token cost and agent replies.** Built and tested 2026-12-13, committed 2026-12-14 (4746ed8).
 
 | Status | ID | Item | Acceptance | Est |
 |--------|----|------|------------|-----|

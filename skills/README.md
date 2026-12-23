@@ -65,4 +65,4 @@ Gate skills: `/agent-spec-requirements` `/agent-spec-tech-spec` `/agent-spec-prd
 Skills live under `skills/<name>/SKILL.md`. `./install.sh` copies to `~/.cursor/skills/`.
 `--project-skills` also writes `<workspace>/.cursor/skills/`.
 
-See [docs/QUICKSTART.md](../docs/QUICKSTART.md) and [docs/QUICKSTART.md](../docs/QUICKSTART.md).
+See [docs/QUICKSTART.md](../docs/QUICKSTART.md) and [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md).
