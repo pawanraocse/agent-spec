@@ -330,6 +330,29 @@ def test_rotate_splits_dated_headings_and_merges_index():
         assert "Third section." in arch and "Fourth section." not in arch
 
 
+def test_archived_one_liners_end_at_a_word():
+    """Found 2026-12-25: index bullets were cut mid-word at 110 characters ("Not pu →")."""
+    with tempfile.TemporaryDirectory() as t:
+        spec = os.path.join(t, ".agent-spec")
+        os.makedirs(spec)
+        pad = "- filler line for size\n" * 150
+        summary = ("Committed everything as 02f0473 on the feature branch; main is untouched at 0e356c2 "
+                   "and nothing was pushed today")
+        text = ("## 2026-12-19 — first\n\n### Done\n- %s.\n%s\n## 2026-12-20 — second\n\n### Done\n- Second.\n%s"
+                % (summary, pad, pad))
+        live = os.path.join(spec, "SESSION-SNAPSHOT.md")
+        with open(live, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        out = run(t, "rotate")
+        assert out.returncode == 0, out.stdout + out.stderr
+        line = next(ln for ln in open(live, encoding="utf-8").read().splitlines()
+                    if ln.startswith("- **2026-12-19 — first**"))
+        shown = line.split("** — ", 1)[1].rsplit(" → ", 1)[0]
+        assert shown.endswith("…") and len(shown) <= 110, shown
+        prefix = shown[:-1]
+        assert summary.startswith(prefix) and summary[len(prefix)] == " ", shown
+
+
 def test_search_ranks_free_text_questions():
     """A question in the user's words finds the fact without its exact phrasing."""
     with tempfile.TemporaryDirectory() as t:

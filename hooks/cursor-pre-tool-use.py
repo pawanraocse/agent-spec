@@ -601,7 +601,7 @@ def mark_thread_caller(tool, args, session_id):
     """Before a shell call that writes a thread record (agent-spec-thread.py, or the handoff
     that folds into one), name the calling chat in .agent-spec/sessions/.caller.json. The CLI
     cannot see its chat id; without this, two chats open at once could write into each other's
-    threads. Same format as agent-spec-thread.py write_caller(); fail-open."""
+    threads. agent-spec-thread.py read_caller() reads it; fail-open."""
     try:
         if tool not in ("Shell", "run_terminal_cmd", "Bash") or not session_id or session_id == "none":
             return

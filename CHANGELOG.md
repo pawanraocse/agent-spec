@@ -4,6 +4,25 @@
 
 Fixes from a review of every automatic feature against a live run on this repository.
 
+- **A handoff keeps the session's main work.** The thread kept the last 8 Done bullets, while a handoff
+  lists the most important first, so a 10-bullet list lost its first two. It now keeps the first 8, and
+  the digest shows the first one.
+- **The digest says when git has moved past the last handoff.** A handoff now records the branch, HEAD
+  and the branches it names. The digest adds a `since its handoff:` line with the commits made since and
+  any named branch that is gone. On 2026-12-25 two chats were told to push a branch that had been merged
+  and deleted two days before.
+- **One line says what the session is for.** A `### Goal` line in the handoff becomes a `goal:` line in
+  the digest. An intent longer than its 700 characters also shows its end: the latest prompt, or the
+  question at the end of a pasted log.
+- **Corrections stay corrections.** They were filed as decisions. They now have their own list and
+  outrank the third and fourth next steps when the digest is full.
+- **A handoff goes to the right chat.** It took the chat of the newest `events.jsonl` row before the
+  preToolUse hook's marker, so with two chats open one could get the other's plan. The marker now
+  comes first, and it is trusted for 30 s and only for the command it was written for. Without a chat
+  id, a handoff no longer folds into "the newest thread". It reuses only the same chat's earlier
+  handoff (same branch, same first prompt). Two handoffs in the same second no longer share an id.
+- A snapshot intent over 8,000 characters keeps the rest in `history.jsonl`, where `show --all` finds
+  it, and archived snapshot one-liners end at a word.
 - **A merge can no longer lose a fact.** The check on a model's merge looked only at negations and
   `backticked` names, so a local 7B model could join two unrelated facts by repeating one and dropping
   the other. Each replaced fact must now keep at least 40% of its topic words (60% from a model that may

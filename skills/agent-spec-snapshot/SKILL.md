@@ -18,11 +18,14 @@ from it. Add only what you know, through that record.
    ```markdown
    ## YYYY-MM-DD — <one-line theme>
 
+   ### Goal
+   <the main task, one line, ≤ 200 chars: what the next chat carries on>
+
    ### Intent
    > <user's request verbatim; omit if the thread has it>
 
    ### Done
-   - <built, with commit hashes>
+   - <most important first, with commit hashes; the thread keeps the first 8>
 
    ### Corrections
    - <what went wrong, and the fix>

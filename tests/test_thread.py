@@ -730,3 +730,162 @@ def test_payloads_recorded_from_cursor_build_the_thread(project):
     block = "\n".join(thread_mod.digest_block(project))
     assert "subagent agent-spec-search: Locate hooks.json path` → fail" in block, block
     assert "Model unavailable" in block and ".agent-spec/metrics/hook-probe.txt" in block, block
+
+
+# ---------------------------------------------------------------- handoff fidelity (review 2026-12-25)
+
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
+
+def git(root, *args):
+    res = subprocess.run(["git", "-C", root, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args],
+                         capture_output=True, text=True, timeout=20, env=dict(os.environ, **GIT_ENV))
+    assert res.returncode == 0, res.stderr
+    return res.stdout.strip()
+
+
+def handoff(root, text):
+    """The real `agent-spec-memory.py handoff`, with no chat id in the environment: an editor
+    without hooks, or a chat whose id the CLI cannot see."""
+    with open(os.path.join(root, ".agent-spec", "HANDOFF.md"), "w", encoding="utf-8") as fh:
+        fh.write(text)
+    env = {k: v for k, v in os.environ.items() if k != "AGENT_SPEC_CONVERSATION_ID"}
+    res = subprocess.run([sys.executable, ".agent-spec/bin/agent-spec-memory.py", "handoff", "--promote", "none"],
+                         cwd=root, capture_output=True, text=True, timeout=30, env=env)
+    assert res.returncode == 0, res.stderr
+    return res
+
+
+def threads_in(root):
+    base = os.path.join(root, ".agent-spec", "sessions")
+    return sorted(n for n in os.listdir(base) if os.path.isfile(os.path.join(base, n, "thread.json")))
+
+
+def pre_tool(root, conv, command):
+    payload = {"hook_event_name": "preToolUse", "conversation_id": conv, "tool_name": "Shell",
+               "tool_input": {"command": command}, "workspace_roots": [root]}
+    res = subprocess.run([sys.executable, PRE_HOOK], input=json.dumps(payload), text=True,
+                         capture_output=True, cwd=root, timeout=20)
+    assert res.returncode == 0, res.stderr
+
+
+def test_handoff_keeps_its_first_done_items_and_the_digest_names_the_first(project):
+    """Found 2026-12-25: a 10-bullet Done list kept bullets 3-10; bullet 1, the session's main
+    work, was left only in history.jsonl. A handoff lists what matters most first."""
+    done = "".join("- DONE%02d %s\n" % (i, "main work: the watcher fix" if i == 1 else "detail") for i in range(1, 11))
+    handoff(project, "## 2026-12-25 — watcher fix\n\n### Done\n%s\n### Next\n- commit it\n" % done)
+    conv = threads_in(project)[0]
+    assert [d[:6] for d in thread(project, conv)["consolidated"]["done"]] == ["DONE%02d" % i for i in range(1, 9)]
+    left = [h["item"][:6] for h in thread_mod.history(project, conv) if h["kind"] == "done"]
+    assert left == ["DONE09", "DONE10"], left
+    assert "  done: DONE01 main work: the watcher fix" in digest(project).splitlines()
+
+
+def test_corrections_are_kept_apart_from_decisions_and_shown_before_extra_steps(project):
+    """A correction is filed as one, not as a decision, and it outranks the third and fourth
+    next steps when the block is full."""
+    nexts = "".join("- NEXT%02d %s\n" % (i, "n" * 200) for i in range(1, 5))
+    handoff(project, "## 2026-12-25 — release check\n\n### Intent\n> %s\n\n### Corrections\n"
+            "- The digest said 2.2.1 waited on a branch; it was already on main.\n\n### Decisions\n"
+            "- keep the pptx\n\n### Next\n%s" % ("Make the release reliable. " * 30, nexts))
+    conv = threads_in(project)[0]
+    c = thread(project, conv)["consolidated"]
+    assert c["corrected"] == ["The digest said 2.2.1 waited on a branch; it was already on main."], c
+    assert c["decided"] == ["keep the pptx"], c
+    with open(os.path.join(project, ".agent-spec", "sessions", conv, "thread.md"), encoding="utf-8") as fh:
+        assert "## Corrections\n\n- The digest said 2.2.1" in fh.read()
+    block = thread_mod.digest_block(project)
+    assert any(ln.startswith("  correction: The digest said 2.2.1") for ln in block), block
+    assert sum(len(ln.encode()) + 1 for ln in block) <= thread_mod.DIGEST_CAP
+
+
+def test_handoff_records_branch_and_head_and_the_digest_says_what_moved(project):
+    """Found 2026-12-25: two chats were told to push release-2.2.1-cleanup after it had been
+    merged and deleted. The record carries HEAD and the branches it names; the digest checks them."""
+    git(project, "init", "-q", "-b", "main")
+    git(project, "commit", "-q", "--allow-empty", "-m", "one")
+    git(project, "branch", "release-x")
+    handoff(project, "## 2026-12-23 — release\n\n### Next\n- ask whether to push `release-x` to origin\n")
+    t = thread(project, threads_in(project)[0])
+    assert t["branch"] == "main" and t["head"] == git(project, "rev-parse", "HEAD"), t
+    assert t["named_branches"] == ["release-x"], t
+    assert not any("since its handoff" in ln for ln in thread_mod.digest_block(project))
+    git(project, "commit", "-q", "--allow-empty", "-m", "two")
+    git(project, "commit", "-q", "--allow-empty", "-m", "three")
+    git(project, "branch", "-D", "release-x")
+    since = [ln for ln in thread_mod.digest_block(project) if "since its handoff" in ln]
+    assert since and "2 commits on main" in since[0] and "`release-x` is no longer a branch" in since[0], since
+
+
+def test_goal_line_and_the_latest_prompt_survive_a_long_intent(project):
+    prompts = "".join("> PROMPT%02d %s\n" % (i, "please look at the dashboard watcher again " * 2) for i in range(1, 16))
+    handoff(project, "## 2026-12-25 — watcher\n\n### Goal\nMake the dashboard watcher see every ingest input.\n\n"
+            "### Intent\n%s\n### Next\n- run check-all\n" % prompts)
+    block = thread_mod.digest_block(project)
+    text = "\n".join(block)
+    assert "  goal: Make the dashboard watcher see every ingest input." in block, block
+    assert "PROMPT01" in text and "PROMPT15" in text, text
+    assert sum(len(ln.encode()) + 1 for ln in block) <= thread_mod.DIGEST_CAP
+
+
+def test_a_long_pasted_prompt_shows_its_closing_ask(project):
+    hook(project, "chat-paste", "beforeSubmitPrompt",
+         prompt="Traceback line\n" * 300 + "Why does the parser drop the last row?")
+    block = thread_mod.digest_block(project)
+    assert any("Why does the parser drop the last row?" in ln for ln in block), block
+
+
+def test_handoff_goes_to_the_chat_the_pre_tool_hook_named(project):
+    """Found 2026-12-25: the handoff took the chat of the newest events.jsonl row, so with two
+    chats open the other one's thread got this chat's plan."""
+    for conv in ("chat-a", "chat-b"):
+        hook(project, conv, "beforeSubmitPrompt", prompt="task for %s" % conv)
+    pre_tool(project, "chat-a", "./.agent-spec/bin/agent-spec-memory.py handoff --promote none")
+    shell(project, "chat-b", "ls", 0)  # chat-b now has the newest event
+    handoff(project, "## 2026-12-25 — a's work\n\n### Next\n- CHAT-A-NEXT deploy\n")
+    assert thread(project, "chat-a")["consolidated"]["next"] == ["CHAT-A-NEXT deploy"]
+    assert thread(project, "chat-b")["consolidated"]["next"] == []
+    with open(os.path.join(project, ".agent-spec", "SESSION-SNAPSHOT.md"), encoding="utf-8") as fh:
+        assert "<!-- conversation: chat-a -->" in fh.read()
+
+
+def test_a_marker_written_for_another_command_is_not_trusted(project):
+    hook(project, "chat-p", "beforeSubmitPrompt", prompt="task p")
+    pre_tool(project, "chat-p", "./.agent-spec/bin/agent-spec-thread.py show")
+    hook(project, "chat-p", "stop", status="completed")
+    hook(project, "chat-q", "beforeSubmitPrompt", prompt="task q")  # mid-turn; its call wrote no marker
+    note = subprocess.run([sys.executable, ".agent-spec/bin/agent-spec-thread.py", "note", "--next", "Q-NEXT"],
+                          cwd=project, capture_output=True, text=True, timeout=20)
+    assert note.returncode == 0, note.stderr
+    assert thread(project, "chat-q")["consolidated"]["next"] == ["Q-NEXT"]
+    assert thread(project, "chat-p")["consolidated"]["next"] == []
+
+
+def test_handoffs_from_two_chats_without_ids_keep_separate_threads(project):
+    """Found 2026-12-25: a second handoff within 15 minutes folded into the newest thread, whatever
+    its chat. Without an id, only the same chat's earlier handoff (same first prompt) is reused."""
+    checkout(project, "main")
+    handoff(project, "## 2026-12-25 — main work\n\n### Intent\n> MAIN-ASK fix the login redirect\n\n### Next\n- MAIN-NEXT\n")
+    checkout(project, "feature")
+    handoff(project, "## 2026-12-25 — feature work\n\n### Intent\n> FEATURE-ASK finish the export\n\n"
+            "### Next\n- FEATURE-NEXT\n")
+    assert len(threads_in(project)) == 2
+    assert "FEATURE-ASK" in "\n".join(thread_mod.digest_block(project))
+    checkout(project, "main")
+    block = "\n".join(thread_mod.digest_block(project)).split("other open threads")[0]
+    assert "MAIN-ASK" in block and "  next: MAIN-NEXT" in block and "FEATURE" not in block, block
+    handoff(project, "## 2026-12-25 — main work, later\n\n### Intent\n> MAIN-ASK fix the login redirect\n"
+            "> and the logout one\n\n### Next\n- MAIN-NEXT-2\n")
+    assert len(threads_in(project)) == 2, "the same chat's second handoff folds into its own thread"
+    main = next(thread(project, c) for c in threads_in(project) if thread(project, c)["branch"] == "main")
+    assert main["consolidated"]["next"] == ["MAIN-NEXT-2"]
+    assert main["intent"].endswith("and the logout one"), "the newer, longer intent of the same chat wins"
+
+
+def test_a_snapshot_intent_over_the_cap_keeps_the_rest_in_the_history(project):
+    handoff(project, "## 2026-12-25 — long ask\n\n### Intent\n> %sTHE-END\n\n### Next\n- read it\n" % ("word " * 2000))
+    conv = threads_in(project)[0]
+    assert len(thread(project, conv)["intent"]) <= thread_mod.INTENT_MAX
+    full = [h["item"] for h in thread_mod.history(project, conv) if h["kind"] == "intent"]
+    assert full and full[0].endswith("THE-END"), full

@@ -73,6 +73,17 @@ def _sections(text):
     return [sec.partition("\n")[::2] for sec in _split_snapshot(text)[1]]
 
 
+def _clip_words(text, cap):
+    """`text` within `cap` chars, cut at a word end and marked with an ellipsis: an index line
+    once read "Not pu →" (review 2026-12-25)."""
+    if len(text) <= cap:
+        return text
+    cut = text[:cap - 1]
+    if text[cap - 1] != " " and " " in cut:
+        cut = cut[:cut.rfind(" ")]
+    return cut.rstrip(" ,;:—-") + "…"
+
+
 def _summary_line(body):
     """The first real sentence of a section, for an index line.
 
@@ -278,12 +289,22 @@ CONV_RECENT_S = 900
 
 
 def current_conversation():
-    """The chat running this command: $AGENT_SPEC_CONVERSATION_ID, else the conversation of the
-    newest event in events.jsonl when that event is under 15 minutes old (the hook logs the shell
-    call that runs handoff before it runs). None when neither holds: no stamp beats a wrong one."""
+    """The chat running this command: $AGENT_SPEC_CONVERSATION_ID; else the chat the preToolUse
+    hook named for this very call (`.agent-spec/sessions/.caller.json`, read by the thread
+    module's read_caller); else the conversation of the newest event in events.jsonl when that
+    event is under 15 minutes old, right when one chat is open. The marker comes first: with two
+    chats open the newest event is often the other one's, which once sent this chat's plan into
+    its thread (review 2026-12-25). None when nothing holds: no stamp beats a wrong one."""
     env = (os.environ.get("AGENT_SPEC_CONVERSATION_ID") or "").strip()
     if env:
         return env[:128] if CONV_MARK.fullmatch("<!-- conversation: %s -->" % env[:128]) else None
+    mod = _thread_module()
+    try:
+        marker = mod.read_caller(ROOT) if mod else None
+    except Exception:
+        marker = None
+    if marker and CONV_MARK.fullmatch("<!-- conversation: %s -->" % marker[:128]):
+        return marker[:128]
     newest, conv = "", None
     for row in _jsonl(os.path.join(METRICS, "events.jsonl")):
         ts, cid = str(row.get("ts") or ""), str(row.get("conversation_id") or "")
@@ -510,7 +531,7 @@ def cmd_rotate(args):
         for sec in archived:
             h, _, body = sec.partition("\n")
             new_lines.append("- **%s** — %s → `%s`" % (_heading_name(h),
-                                                       (_summary_line(body) or "no summary")[:110],
+                                                       _clip_words(_summary_line(body) or "no summary", 110),
                                                        os.path.basename(target)))
     lines = old_index + new_lines
     bullet_at = [i for i, l in enumerate(lines) if l.startswith("- ")]

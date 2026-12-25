@@ -130,7 +130,7 @@ kept per-turn state, and the digest clipped the resume block to 600 B with items
 | `tried` (shell command or edited file → `ok` / `fail (exit N)` / `ran`), `errors` (verbatim), `files` | Same | `postToolUse` (shell, edit, delete, Task only), `postToolUseFailure` (any tool), `afterFileEdit` |
 | `next`, `open`, `decided` | Same, from the reply's `Next:` / `Blocker:` / `Decision:` / `Cause:` / `Rejected:` lines, outside code fences; `next` and `open` come only from their last cluster of lines, so a `Next:` mentioned earlier in the reply does not replace the plan | `afterAgentResponse` |
 | Turn result and stop status | Same | `afterAgentResponse`, `stop` |
-| Done, corrections, open, next, load, verbatim intent if missing | `agent-spec-memory.py handoff` (`fold_section`) and `agent-spec-thread.py note` | `/agent-spec-snapshot`, `/agent-spec-compact` |
+| Goal, done (most important first: the first 8 are kept), corrections, open, next, load, verbatim intent if missing (a later handoff of the same chat with a longer intent replaces it); branch, HEAD and the branches the section names | `agent-spec-memory.py handoff` (`fold_section`) and `agent-spec-thread.py note` | `/agent-spec-snapshot`, `/agent-spec-compact` |
 
 Every turn updates the record, so a chat that crashes leaves its state: a last turn with a prompt
 and no reply or stop is shown as "got no reply". Each list has a cap, only the last six turns keep
@@ -139,16 +139,27 @@ questions). Writes are atomic under a per-thread `flock`. The hook loads the mod
 isolates it in its own `try`, and `AGENT_SPEC_THREAD=0` turns it off.
 
 `note` and `handoff` run as shell commands and cannot see their chat's id. Before such a call the
-preToolUse hook writes the chat's id to `sessions/.caller.json`, and the CLI trusts it for 120 s.
-Without it, the CLI picks the only recently updated thread with a turn in progress (preferring
-the current branch), then the newest one. So two chats open at once never write into each other's
-threads.
+preToolUse hook writes the chat's id and the command to `sessions/.caller.json`. The CLI trusts it
+for 30 s, and only when the command names the CLI and its sub-command. `handoff` reads it before
+the newest `events.jsonl` row. Without a marker, the CLI picks the only recently updated thread
+with a turn in progress, preferring the current branch. After that, `note` falls back to the
+newest thread. A handoff does not: it reuses an open thread on this branch from the last 12 hours
+whose intent opens with the same first prompt (the same chat's earlier handoff), and otherwise
+starts a new `manual-` thread. So two chats open at once never write into each other's threads.
 
 The digest calls `digest_block()` first: the newest open thread on the checked-out branch (else on
-any branch, with the head line naming both branches) that is not a one-turn question,
-with its intent verbatim (up to 700 chars, then a pointer to `agent-spec-thread.py show`), state,
-next, open, latest ask, last two errors, recent attempts, decisions and files, laid out by
-priority in whole lines within 1,300 B. It sits before the cut, so `[truncated]` never reaches it.
+any branch, with the head line naming both branches) that is not a one-turn question. It shows,
+laid out by priority in whole lines within 1,300 B:
+
+- A `since its handoff:` line, when HEAD has moved past the one the last handoff recorded or a
+  branch it named is gone.
+- The goal.
+- The intent, verbatim. Up to 700 chars; a longer one shows its start, a pointer to
+  `agent-spec-thread.py show`, and its last prompt or closing question.
+- State, next and open.
+- The latest ask and the last two errors.
+- Corrections and decisions, then the other next and open items.
+- Recent attempts, the first Done item, and files. It sits before the cut, so `[truncated]` never reaches it.
 With no thread (hooks off, older install) the digest falls back to the newest snapshot section.
 `SESSION-SNAPSHOT.md` remains the human history; resume state lives only in the thread.
 

@@ -46,6 +46,7 @@ import calendar
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -59,10 +60,13 @@ PROMPT_MAX = 2000          # chars of each later prompt kept, verbatim
 ERROR_MAX = 400            # chars of one error string, verbatim
 WHAT_MAX = 200             # chars of one "tried" description
 ITEM_MAX = 300             # chars of one decided / next / open item
-CAPS = {"tried": 12, "errors": 5, "files": 15, "decided": 8, "next": 4, "open": 6, "done": 8, "asks": 6}
+CAPS = {"tried": 12, "errors": 5, "files": 15, "decided": 8, "corrected": 4, "next": 4, "open": 6, "done": 8,
+        "asks": 6}
 TURN_TRIED_MAX = 10
 RECENT_S = 900             # a CLI call with no --id picks the thread updated this recently
-CALLER_S = 120             # the preToolUse hook's caller marker is trusted this long
+CALLER_S = 30              # the preToolUse hook's caller marker is trusted this long, for its own command
+GOAL_MAX = 200             # chars of a handoff's `### Goal` line
+NAMED_BRANCHES_MAX = 5     # branches a handoff names that the digest checks still exist
 CALLER_FILE = ".caller.json"
 HISTORY_FILE = "history.jsonl"
 ARCHIVE_FILE = "archive.jsonl"
@@ -177,6 +181,59 @@ def git_branch(root: str) -> str | None:
     if head.startswith("ref: refs/heads/"):
         return head[len("ref: refs/heads/"):][:120] or None
     return "detached@" + head[:8] if re.fullmatch(r"[0-9a-f]{40,64}", head) else None
+
+
+def _git(root: str, *args) -> str | None:
+    """stdout of one git command, or None when git is missing, fails or is slow. Only the
+    handoff and the digest call it (once each), never the per-prompt hook path."""
+    try:
+        res = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return res.stdout.strip() if res.returncode == 0 else None
+
+
+def git_head(root: str) -> str | None:
+    head = _git(root, "rev-parse", "--verify", "-q", "HEAD")
+    return head if head and re.fullmatch(r"[0-9a-f]{40,64}", head) else None
+
+
+def local_branches(root: str) -> set | None:
+    out = _git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+    return None if out is None else {b for b in out.splitlines() if b}
+
+
+def named_branches(root: str, text: str) -> list:
+    """The local branches, other than the checked-out one, that `text` names as a whole word.
+    A handoff that says "push release-x" is stale once release-x is merged and deleted, and the
+    digest can only say so if the record kept the name while it was a branch."""
+    branches = local_branches(root) or set()
+    current = git_branch(root)
+    found = [b for b in sorted(branches) if b != current
+             and re.search(r"(?<![\w./-])%s(?![\w/-])" % re.escape(b), text or "")]
+    return found[:NAMED_BRANCHES_MAX]
+
+
+def moved_line(root: str, t: dict) -> str:
+    """What changed in git since the record was written: commits on top of the HEAD it saw, and
+    branches it named that are gone. "" when nothing moved or git cannot answer. Found
+    2026-12-25: a record two days old told two chats to push a branch already merged."""
+    parts = []
+    then = t.get("head")
+    now = git_head(root) if then else None
+    if then and now and then != now:
+        if _git(root, "merge-base", "--is-ancestor", then, now) is not None:
+            n = _git(root, "rev-list", "--count", "%s..%s" % (then, now))
+            if n and n.isdigit():
+                parts.append("%s commit%s on %s (%s → %s)" % (n, "" if n == "1" else "s",
+                                                             git_branch(root) or "HEAD", then[:7], now[:7]))
+        else:
+            parts.append("HEAD moved from %s to %s, which does not contain it" % (then[:7], now[:7]))
+    names = t.get("named_branches") or []
+    branches = local_branches(root) if names else None
+    if branches is not None:
+        parts += ["`%s` is no longer a branch" % b for b in names if b not in branches]
+    return "  since its handoff: %s; re-check its next and open items" % "; ".join(parts) if parts else ""
 
 
 def _safe_id(conv) -> str:
@@ -326,8 +383,8 @@ def trivial(t: dict) -> bool:
     was answered, with nothing to resume."""
     c = t.get("consolidated") or {}
     return (int(t.get("turn_count") or 0) <= 1 and not c.get("tried") and not c.get("errors")
-            and not c.get("decided") and not c.get("next") and not c.get("open")
-            and not c.get("done") and not t.get("status_note"))
+            and not c.get("decided") and not c.get("corrected") and not c.get("next") and not c.get("open")
+            and not c.get("done") and not t.get("status_note") and not t.get("goal"))
 
 
 def prune(root: str, keep: int | None = None, protect: str | None = None) -> int:
@@ -381,6 +438,21 @@ def _keep(thread: dict, kind: str, item, key=None) -> None:
     for lost in _push(thread["consolidated"][kind], item, CAPS[kind], key=key):
         if kind not in ("asks", "files"):  # every ask is logged on arrival; files are in git
             _spill(thread, kind, lost)
+
+
+def _put_first(thread: dict, kind: str, items) -> None:
+    """A handoff's list, in its own order, ahead of what the record already had. A handoff puts
+    what matters most first, so past the cap the tail leaves for the history, never the head:
+    _keep's newest-last order once kept bullets 3-10 of a Done list and dropped the session's
+    main work (review 2026-12-25). An empty or "none" list changes nothing."""
+    c = thread["consolidated"]
+    new = list(dict.fromkeys(_clip(i, ITEM_MAX) for i in _real(items)))
+    if not new:
+        return
+    kept = new + [x for x in c.get(kind) or [] if x not in new]
+    c[kind] = kept[:CAPS[kind]]
+    for x in kept[CAPS[kind]:]:
+        _spill(thread, kind, x)
 
 
 NONE_RE = re.compile(r"(?i)^\W*(?:none|nothing(?: (?:open|left|pending|else))?|n/?a|no (?:open items|blockers))\W*$")
@@ -584,6 +656,10 @@ def _set_intent(root: str, thread: dict, prompt: str, source: str) -> None:
     thread["intent"] = _clip(prompt, INTENT_MAX)
     thread["intent_chars"] = len(prompt)
     thread["intent_source"] = source
+    if len(prompt) > INTENT_MAX and source != "prompt":
+        # A prompt is logged in full on arrival ("ask"); a handoff's or a note's intent only here,
+        # so `show --all` really has the rest that thread.md points to.
+        _spill(thread, "intent", _clip(prompt, HISTORY_PROMPT_MAX))
     if source not in ("prompt", "note", "snapshot"):
         return
     branch = thread.get("branch") or git_branch(root)
@@ -659,9 +735,13 @@ def _link_parent(root: str, thread: dict, parent: dict, reason: str) -> None:
         older = [dict(x, turn=x["turn"] if "#" in str(x.get("turn")) else "%s#%s" % (plabel, x.get("turn")))
                  for x in pc.get(key) or [] if isinstance(x, dict)]
         c[key] = (older + list(c.get(key) or []))[-CAPS[key]:]
-    for key in ("decided", "files", "done"):
+    for key in ("decided", "files"):
         own = list(c.get(key) or [])
         c[key] = ([x for x in pc.get(key) or [] if x not in own] + own)[-CAPS[key]:]
+    for key in ("done", "corrected"):  # most important first (_put_first): this chat's, then the parent's
+        own = list(c.get(key) or [])
+        c[key] = (own + [x for x in pc.get(key) or [] if x not in own])[:CAPS[key]]
+    thread["goal"] = thread.get("goal") or parent.get("goal")
     for key in ("next", "open"):
         if not c.get(key):
             c[key] = list(pc.get(key) or [])
@@ -777,7 +857,8 @@ def apply_event(root: str, row: dict, data: dict, redact_fn=None) -> dict | None
 
 # ---------------------------------------------------------------- agent notes
 
-SECTION_KIND = {"intent": "intent", "original intent": "intent", "done": "done", "corrections": "decided",
+SECTION_KIND = {"intent": "intent", "original intent": "intent", "goal": "goal", "done": "done",
+                "corrections": "corrected", "correction": "corrected",
                 "decisions": "decided", "decided": "decided", "open": "open", "open items": "open",
                 "still open": "open", "next": "next", "next step": "next", "next steps": "next",
                 "plan": "next", "load next session": "load", "files to load": "load", "load": "load",
@@ -819,7 +900,7 @@ def parse_section(text: str) -> dict:
 
 
 def apply_note(thread: dict, *, tried=None, result=None, decided=(), next_=(), open_=(), done=(),
-               load=None, status=None, intent=None) -> dict:
+               load=None, status=None, intent=None, corrected=(), goal=None) -> dict:
     c = thread.setdefault("consolidated", {k: [] for k in CAPS})
     for k in CAPS:
         c.setdefault(k, [])
@@ -828,14 +909,18 @@ def apply_note(thread: dict, *, tried=None, result=None, decided=(), next_=(), o
         thread["intent"] = _clip(intent, INTENT_MAX)
         thread["intent_chars"] = len(intent)
         thread["intent_source"] = "note"
+        if len(intent) > INTENT_MAX:  # so `show --all` has the rest thread.md points to
+            _spill(thread, "intent", _clip(intent, HISTORY_PROMPT_MAX))
     if tried:
         res = (result or "noted").strip()
         _record_try(thread, tried, "fail" if res.lower().startswith(("fail", "error")) else res,
                     res if res.lower().startswith(("fail", "error")) else "")
     for item in _real(decided):
         _keep(thread, "decided", _clip(item, ITEM_MAX))
-    for item in _real(done):
-        _keep(thread, "done", _clip(item, ITEM_MAX))
+    _put_first(thread, "corrected", corrected)
+    _put_first(thread, "done", done)
+    if goal:
+        thread["goal"] = _clip(" ".join(str(goal).split()), GOAL_MAX)
     if done and not open_:  # with an Open list the section itself says what is left
         _close_open(thread, done)
     if next_:
@@ -852,33 +937,47 @@ def apply_note(thread: dict, *, tried=None, result=None, decided=(), next_=(), o
 def fold_section(root: str, section: str, conv: str | None = None) -> dict | None:
     """Fold a snapshot section (the /agent-spec-snapshot format) into the thread it describes, so
     the snapshot skill and the hooks write one record. A section with no known chat gets a
-    `manual-` thread: the digest still finds it."""
+    `manual-` thread: the digest still finds it. The record keeps the branch, the HEAD and the
+    branches the section names, so a later digest can say when git has moved past it."""
     parts = parse_section(section)
-    if not any(k in parts for k in ("done", "decided", "open", "next", "load", "intent", "status", "tried")):
+    if not any(k in parts for k in ("done", "decided", "corrected", "open", "next", "load", "intent", "status",
+                                    "tried", "goal")):
         return None
-    conv = conv or resolve(root)
+    # Redacted like `note`: a handoff section is agent-written, but it may quote a command or
+    # an error that carried a secret.
+    red = {k: [redact(x) for x in v] for k, v in parts.items() if k != "heading"}
+    intent = (red.get("intent") or [None])[0]
+    conv = conv or resolve_section(root, intent)
     created = False
     if not conv:
-        conv, created = "manual-" + time.strftime("%Y%m%d-%H%M%S", time.gmtime()), True
+        conv, created = _manual_id(root), True
+    branch, head, named = git_branch(root), git_head(root), named_branches(root, section)
     with _Lock(root, conv):
         thread = load(root, conv) or new_thread(conv)
         heading = (parts.get("heading") or [""])[0]
-        if not thread.get("intent") and parts.get("intent"):
-            _set_intent(root, thread, redact(parts["intent"][0]), "snapshot")  # links a parent, as a prompt would
-        if not thread.get("intent") and not parts.get("intent") and heading:
+        if intent and not thread.get("intent"):
+            _set_intent(root, thread, intent, "snapshot")  # links a parent, as a prompt would
+        elif intent and thread.get("intent_source") == "snapshot" and _first_prompt(intent) == \
+                _first_prompt(thread["intent"]) and len(intent) > int(thread.get("intent_chars") or 0):
+            # The same chat's later handoff: its verbatim intent carries the prompts since the last one.
+            thread["intent"], thread["intent_chars"] = _clip(intent, INTENT_MAX), len(intent)
+            if len(intent) > INTENT_MAX:
+                _spill(thread, "intent", _clip(intent, HISTORY_PROMPT_MAX))
+        if not thread.get("intent") and not intent and heading:
             thread["intent"] = heading
             thread["intent_source"] = "snapshot heading (not verbatim)"
-        # Redacted like `note`: a handoff section is agent-written, but it may quote a command or
-        # an error that carried a secret.
-        red = {k: [redact(x) for x in v] for k, v in parts.items() if k != "heading"}
-        apply_note(thread, decided=red.get("decided", ()), next_=red.get("next", ()),
-                   open_=red.get("open", ()), done=red.get("done", ()),
+        apply_note(thread, decided=red.get("decided", ()), corrected=red.get("corrected", ()),
+                   next_=red.get("next", ()), open_=red.get("open", ()), done=red.get("done", ()),
                    load=" ".join(red.get("load", [])) or None,
                    status=" ".join(red.get("status", [])) or None,
-                   intent=(red.get("intent") or [None])[0])
+                   goal=" ".join(red.get("goal", [])) or None, intent=intent)
         for item in red.get("tried", ()):
             what, _, res = item.partition(" → ")
             _record_try(thread, what, (res or "noted").strip())
+        thread["branch"] = branch or thread.get("branch")
+        if head:
+            thread["head"] = head
+        thread["named_branches"] = named
         thread["snapshot"] = {"ts": thread["updated"], "heading": _clip(heading, 200)}
         save(root, thread)
     if created:
@@ -886,15 +985,53 @@ def fold_section(root: str, section: str, conv: str | None = None) -> dict | Non
     return thread
 
 
-def resolve(root: str, explicit: str | None = None) -> str | None:
+def _manual_id(root: str) -> str:
+    """A new `manual-<UTC time>` id; two handoffs in the same second get `-2`, `-3`, not one thread."""
+    base = "manual-" + time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    n, conv = 1, base
+    while os.path.exists(os.path.dirname(thread_path(root, conv))):
+        n += 1
+        conv = "%s-%d" % (base, n)
+    return conv
+
+
+def _first_prompt(text) -> str:
+    """The first non-blank line of an intent, whitespace collapsed: in a handoff's verbatim intent
+    it is the chat's first prompt, whatever came after."""
+    return next((" ".join(ln.split()) for ln in str(text or "").splitlines() if ln.strip()), "")
+
+
+def resolve_section(root: str, intent: str | None) -> str | None:
+    """The thread a handoff with no chat id folds into. Steps 1-3 of resolve(), never its
+    "newest thread" guess: where every thread is a handoff (an editor without hooks), the newest
+    is often another chat's, and one chat's handoff once folded into another's (review
+    2026-12-25). Then the same chat's earlier handoff: an open thread on this branch, updated in
+    the last LINK_S, whose intent opens with the same first prompt. None means a new thread."""
+    conv = resolve(root, newest=False)
+    if conv:
+        return conv
+    first = _first_prompt(intent)
+    if len(first) < 20 or refers_back(first):  # "continue" opens many chats; it names no one
+        return None
+    branch = git_branch(root)
+    for t in all_threads(root):  # newest first
+        age = _age(t.get("updated"))
+        if age is None or age > LINK_S:
+            return None
+        if t.get("status") == "open" and t.get("branch") in (None, branch) and _first_prompt(t.get("intent")) == first:
+            return t["conversation_id"]
+    return None
+
+
+def resolve(root: str, explicit: str | None = None, newest: bool = True) -> str | None:
     """The chat a CLI call belongs to, so `note` and `handoff` never write into another chat's
     thread when two run at once:
 
       1. --id, then $AGENT_SPEC_CONVERSATION_ID;
-      2. the caller marker the preToolUse hook wrote for this very shell call (under CALLER_S old);
+      2. the caller marker the preToolUse hook wrote for this very command (read_caller);
       3. among threads updated in the last RECENT_S, the only one with a turn in progress (the
          calling chat is mid-turn: its prompt is recorded, its stop is not), preferring this branch;
-      4. else the newest thread updated in the last RECENT_S."""
+      4. with `newest`, the newest thread updated in the last RECENT_S."""
     for cand in (explicit, os.environ.get("AGENT_SPEC_CONVERSATION_ID")):
         if cand and _safe_id(cand):
             return str(cand)[:128]
@@ -910,7 +1047,7 @@ def resolve(root: str, explicit: str | None = None) -> str | None:
         busy = [t for t in busy if t.get("branch") in (None, branch)] or busy
     if len(busy) == 1:
         return busy[0]["conversation_id"]
-    return recent[0]["conversation_id"]
+    return recent[0]["conversation_id"] if newest else None
 
 
 def _in_progress(t: dict) -> bool:
@@ -922,23 +1059,18 @@ def caller_path(root: str) -> str:
     return os.path.join(sessions_dir(root), CALLER_FILE)
 
 
-def write_caller(root: str, conv, command) -> None:
-    """Called by the preToolUse hook for a shell call that runs this script or the handoff: names
-    the chat that is about to call, so resolve() needs no guess. Fail-open."""
-    if not conv or not _safe_id(conv):
-        return
-    try:
-        os.makedirs(sessions_dir(root), exist_ok=True)
-        tmp = caller_path(root) + ".%d.tmp" % os.getpid()
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"conversation_id": str(conv)[:128], "ts": time.time(),
-                       "command": str(command or "")[:200]}, fh)
-        os.replace(tmp, caller_path(root))
-    except OSError:
-        pass
+def _own_command() -> list:
+    """The words a caller marker must carry to be this process's: the script's file name and its
+    sub-command (`agent-spec-thread.py note`, `agent-spec-memory.py handoff`)."""
+    argv = sys.argv or [""]
+    return [w for w in (os.path.basename(argv[0]), argv[1] if len(argv) > 1 else "") if w]
 
 
 def read_caller(root: str) -> str | None:
+    """The chat the preToolUse hook named for this shell call: written under CALLER_S ago, and for
+    this command. A marker written for another call (`show`, in another chat) is not this call's:
+    trusting it once sent one chat's `note` into another's thread (review 2026-12-25). A marker
+    with no command (an older hook) is judged by its age alone."""
     try:
         with open(caller_path(root), encoding="utf-8") as fh:
             data = json.load(fh)
@@ -946,6 +1078,9 @@ def read_caller(root: str) -> str | None:
     except (OSError, ValueError, TypeError, AttributeError):
         return None
     conv = data.get("conversation_id")
+    command = data.get("command")
+    if command is not None and not all(w in str(command) for w in _own_command()):
+        return None
     return str(conv) if conv and _safe_id(conv) and 0 <= age <= CALLER_S else None
 
 
@@ -1000,6 +1135,11 @@ def render(t: dict) -> str:
                " | branch %s" % t["branch"] if t.get("branch") else ""), ""]
     if t.get("parent") and t.get("link_reason"):
         out += ["Continues chat %s: %s." % (t["parent"], t["link_reason"]), ""]
+    if t.get("goal"):
+        out += ["Goal: %s" % t["goal"], ""]
+    if t.get("head"):
+        out += ["Recorded at %s%s." % (t["head"][:12], "; branches it names: " + ", ".join(
+            "`%s`" % b for b in t["named_branches"]) if t.get("named_branches") else ""), ""]
     if t.get("root_intent") and t.get("root_intent") != t.get("intent"):
         out += ["## Original intent (from %s, chat %s)" % (t.get("root_started"), t.get("parent")), ""]
         out += _quote(t["root_intent"], "> ") + [""]
@@ -1009,7 +1149,8 @@ def render(t: dict) -> str:
         out += ["(first %d of %d chars; `agent-spec-thread.py show --all` has the rest)"
                 % (len(t["intent"]), t["intent_chars"]), ""]
     out += ["## State", "", state_line(t), ""]
-    for title, key in (("Next", "next"), ("Open", "open"), ("Decided", "decided"), ("Done", "done")):
+    for title, key in (("Next", "next"), ("Open", "open"), ("Corrections", "corrected"), ("Decided", "decided"),
+                       ("Done", "done")):
         if c.get(key):
             out += ["## " + title, ""] + ["- " + i for i in c[key]] + [""]
     if t.get("load"):
@@ -1048,6 +1189,8 @@ ROOT_INTENT_CAP = 300 # the first chat's intent, when the resumed chat has a lon
 INTENT_STATE = 400    # the intent's shown part gives way to errors and decisions down to this
 STATE_BYTES = 360     # room kept for them
 INTENT_MIN = 200      # the intent shrinks to this before the top next / open item is dropped
+INTENT_TAIL = 200     # chars of a cut intent's end that stay shown: its latest prompt, or the question
+                      # a pasted log ends with
 
 
 def _bytes(lines: list) -> int:
@@ -1072,12 +1215,25 @@ def _fit(lines: list, cap: int) -> tuple:
 
 
 def _intent_lines(text: str, label: str, limit: int = INTENT_CAP) -> list:
+    """The intent, verbatim, within `limit` chars. A longer one shows its start and its end: a
+    handoff's intent lists the chat's prompts oldest first, and a pasted log ends with the actual
+    question, so the start alone hid the latest direction (review 2026-12-25)."""
     text = str(text or "")
-    shown = text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0]
-    lines = ["  %s:" % label] + _quote(shown, "    > ")
-    if len(shown) < len(text):
-        lines.append("    [+%d chars: agent-spec-thread.py show]" % (len(text) - len(shown)))
-    return lines
+    if len(text) <= limit:
+        return ["  %s:" % label] + _quote(text, "    > ")
+    body = text.rstrip()
+    rows = body.splitlines()
+    tail_cap = max(40, min(INTENT_TAIL, limit // 3))
+    tail = _clip(rows[-1].strip(), tail_cap) if len(rows) > 1 else ""
+    if not tail or body.rfind(rows[-1]) < limit - len(tail):  # one long prompt, or a last line already shown
+        end = body[-tail_cap:]
+        tail = "…" + (end.split(" ", 1)[1] if " " in end.strip() else end).strip()
+    cut = text[:max(0, limit - len(tail))]
+    space = max(cut.rfind(" "), cut.rfind("\n"))
+    head = cut[:space] if space >= len(cut) - 40 else cut  # a word end, unless a long token follows it
+    hidden = max(0, len(text) - len(head) - len(tail))
+    return (["  %s:" % label] + _quote(head, "    > ")
+            + ["    [+%d chars: agent-spec-thread.py show]" % hidden] + _quote(tail, "    > "))
 
 
 INTENT_LABELS = {"prompt": "intent (verbatim)", "snapshot": "intent (verbatim, from the snapshot)",
@@ -1142,20 +1298,25 @@ def digest_block(root: str, cap: int = DIGEST_CAP) -> list:
     if later:
         head += "\n  newer chat, finished %s (chat %s): %s" % (
             str(later["updated"])[:10], _label(later), _clip(" ".join(str(later.get("intent") or "?").split()), 100))
-    must = [head] + intent_block(limit)
-    # What failed and what was decided stop the next chat from repeating work, so a long intent
-    # gives up some of its shown part for them, down to INTENT_STATE chars. The rest is in `show`.
+    # Before the intent, and never dropped: whether git moved past the record (its next step may
+    # already be done or moot), and the main task in one line.
+    lead = [head] + [ln for ln in (moved_line(root, t), "  goal: " + _clip(t["goal"], LINE_CAP)
+                                   if t.get("goal") else "") if ln]
+    must = lead + intent_block(limit)
+    # What failed, was corrected or was decided stops the next chat from repeating work, so a long
+    # intent gives up some of its shown part for it, down to INTENT_STATE chars. The rest is in `show`.
     state = min(STATE_BYTES, 120 * len((c.get("errors") or [])[-1:] + (c.get("tried") or [])[-1:]
-                                       + (c.get("decided") or [])[-2:]))
+                                       + (c.get("corrected") or [])[:1] + (c.get("decided") or [])[-2:]))
     while limit > INTENT_STATE and _bytes(must + top) + reserve + state > cap:
         limit = max(INTENT_STATE, limit - 100)
-        must = [head] + intent_block(limit)
+        must = lead + intent_block(limit)
     while _bytes(must + top) + reserve > cap and limit > INTENT_MIN:
         limit = max(INTENT_MIN, limit - 100)
-        must = [head] + intent_block(limit)
+        must = lead + intent_block(limit)
     top_fit, _ = _fit([("top%d" % i, ln) for i, ln in enumerate(top)], max(0, cap - reserve - _bytes(must)))
 
-    rest = [("next", ln) for ln in nexts[1:]] + [("open", ln) for ln in opens[1:]]
+    # Priority order: a correction outranks the third next step (review 2026-12-25).
+    rest = []
     if c.get("asks"):
         a = c["asks"][-1]
         more = ", %d earlier in `show`" % (len(c["asks"]) - 1) if len(c["asks"]) > 1 else ""
@@ -1165,12 +1326,17 @@ def digest_block(root: str, cap: int = DIGEST_CAP) -> list:
         rest.append(("error", "  error (turn %s, `%s`): %s" % (
             e.get("turn"), _clip(e.get("what"), 60),
             _clip(" | ".join(ln.strip() for ln in str(e.get("error")).splitlines() if ln.strip()), LINE_CAP))))
+    for item in (c.get("corrected") or [])[:2]:  # most important first
+        rest.append(("corrected", "  correction: " + _clip(item, LINE_CAP)))
+    for item in (c.get("decided") or [])[-3:][::-1]:  # newest first
+        rest.append(("decided", "  decided: " + _clip(item, LINE_CAP)))
+    rest += [("next", ln) for ln in nexts[1:]] + [("open", ln) for ln in opens[1:]]
     tried = c.get("tried") or []
     if tried:
         rest.append(("tried", "  tried: " + _clip("; ".join("`%s` → %s" % (_clip(x["what"], 70), x["result"])
                                                           for x in reversed(tried[-5:])), LINE_CAP + 120)))
-    for item in (c.get("decided") or [])[-3:][::-1]:  # newest first
-        rest.append(("decided", "  decided: " + _clip(item, LINE_CAP)))
+    if c.get("done"):  # the first is the session's main work (_put_first)
+        rest.append(("done", "  done: " + _clip(c["done"][0], LINE_CAP)))
     if t.get("load"):
         rest.append(("load", "  load: " + _clip(t["load"], LINE_CAP)))
     elif c.get("files"):
@@ -1196,8 +1362,10 @@ def _texts(t: dict, hist: list):
     yield "intent", str(t.get("intent") or "")
     if t.get("root_intent"):
         yield "original intent", str(t["root_intent"])
+    if t.get("goal"):
+        yield "goal", str(t["goal"])
     c = t.get("consolidated") or {}
-    for kind in ("next", "open", "decided", "done", "errors", "tried", "files"):
+    for kind in ("next", "open", "corrected", "decided", "done", "errors", "tried", "files"):
         for x in c.get(kind) or []:
             yield kind, " ".join(str(v) for v in x.values()) if isinstance(x, dict) else str(x)
     for h in hist:

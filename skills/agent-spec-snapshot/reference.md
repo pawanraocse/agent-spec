@@ -44,9 +44,10 @@ gotcha, never for a constraint); pass `--expires-days 0` only for something that
 rendered view. The Cursor hooks write it every turn: the first prompt verbatim as the intent,
 each later prompt verbatim, shell commands and edits with their result, failed tool calls with
 the error string verbatim, the reply's `Next:` / `Decision:` / `Blocker:` lines, and how the
-turn stopped. `handoff` folds the section's `### Intent`, `### Done`, `### Corrections`,
-`### Open`, `### Next` and `### Load next session` into the same record. `SESSION-SNAPSHOT.md`
-stays the human history; the digest resumes from the thread.
+turn stopped. `handoff` folds the section's `### Goal`, `### Intent`, `### Done`, `### Corrections`,
+`### Open`, `### Next` and `### Load next session` into the same record, with the branch and HEAD,
+so the next digest can say when git has moved past it. `SESSION-SNAPSHOT.md` stays the human
+history; the digest resumes from the thread.
 
 Without `HANDOFF.md`, one call does the same for a single item:
 
