@@ -23,7 +23,6 @@ On-demand workflows installed to `~/.cursor/skills/<name>/SKILL.md`. Standing ru
 | `/agent-spec-onboard` | Once per new project |
 | `/agent-spec-index-project` | After structural moves |
 | `/agent-spec-remember` | Durable facts |
-| `/agent-spec-curate-learning` | Curate snapshots, memory, arch briefs & indexes |
 | `/agent-spec-verbose` | Exit terse modes |
 
 ## SDLC pipeline

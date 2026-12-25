@@ -465,29 +465,55 @@ def resolve(token, importer, by_path, by_dotted):
     return ambiguous
 
 
-def find_cycles(adjacency, limit=20):
-    """Depth-first cycle detection over the resolved graph."""
-    cycles, state, stack = [], {}, []
+def find_cycles(adjacency):
+    """The import cycles as clusters: each strongly connected component of two or more files,
+    or one file that imports itself, as a sorted list of paths, largest first.
 
-    def walk(node):
-        if len(cycles) >= limit:
-            return
-        state[node] = 1
-        stack.append(node)
-        for nxt in adjacency.get(node, ()):
-            if state.get(nxt) == 1:
-                cycles.append(stack[stack.index(nxt):] + [nxt])
-                if len(cycles) >= limit:
+    Tarjan's algorithm, iterative and in sorted order. The depth-first back-edge count it
+    replaces stopped near 20 and walked in set order, so one tree gave 17 to 23 "cycles" from
+    one build to the next while it had 2 cyclic clusters (review 2026-12-25)."""
+    index, low, on_stack, stack, clusters = {}, {}, set(), [], []
+    counter = 0
+    nodes = sorted(set(adjacency) | {t for ts in adjacency.values() for t in ts})
+    for root in nodes:
+        if root in index:
+            continue
+        work = [(root, iter(sorted(adjacency.get(root, ()))))]
+        index[root] = low[root] = counter
+        counter += 1
+        stack.append(root)
+        on_stack.add(root)
+        while work:
+            node, children = work[-1]
+            advanced = False
+            for nxt in children:
+                if nxt not in index:
+                    index[nxt] = low[nxt] = counter
+                    counter += 1
+                    stack.append(nxt)
+                    on_stack.add(nxt)
+                    work.append((nxt, iter(sorted(adjacency.get(nxt, ())))))
+                    advanced = True
                     break
-            elif state.get(nxt, 0) == 0:
-                walk(nxt)
-        stack.pop()
-        state[node] = 2
-
-    for node in adjacency:
-        if state.get(node, 0) == 0:
-            walk(node)
-    return cycles
+                if nxt in on_stack:
+                    low[node] = min(low[node], index[nxt])
+            if advanced:
+                continue
+            work.pop()
+            if work:
+                parent = work[-1][0]
+                low[parent] = min(low[parent], low[node])
+            if low[node] == index[node]:
+                members = []
+                while True:
+                    m = stack.pop()
+                    on_stack.discard(m)
+                    members.append(m)
+                    if m == node:
+                        break
+                if len(members) > 1 or node in adjacency.get(node, ()):
+                    clusters.append(sorted(members))
+    return sorted(clusters, key=lambda c: (-len(c), c))
 
 
 def top_modules(files, depth=2):
@@ -1382,7 +1408,72 @@ def write_conventions(conventions, services, endpoints, violations, path, style=
     print("Wrote CONVENTIONS.md")
 
 
+INDEX_START = "<!-- agent-spec:graphify:start — rewritten by every build; edit outside these markers -->"
+INDEX_END = "<!-- agent-spec:graphify:end -->"
+
+
+def project_index_block(stack, modules, stats):
+    """The machine part of PROJECT-INDEX.md, between INDEX_START and INDEX_END. It holds no
+    date, so a build that changes nothing structural leaves the file alone."""
+    mods = ", ".join("`%s/` %d" % (m, n) for m, n in modules.most_common(25)) or "none detected"
+    dep = ", ".join("`%s` %d" % (f, n) for f, n in stats.get("most_depended") or []) or "none"
+    ext = ", ".join("`%s` %d" % (name, n) for name, n in stats.get("top_external") or [] if name) or "none"
+    return "\n".join([
+        INDEX_START,
+        "## Current shape (Graphify)",
+        "",
+        "**Stack**: %s" % stack,
+        "",
+        "| Metric | Value |",
+        "|--------|-------|",
+        "| Source files | %s |" % stats["files"],
+        "| Internal dependencies | %s |" % stats["internal_edges"],
+        "| External packages | %s |" % stats["external_packages"],
+        "| Test files | %s |" % stats["test_files"],
+        "| Import cycles | %s clusters, %s files |" % (stats["cycles"], stats.get("cycle_files", "?")),
+        "",
+        "**Modules (files)**: %s" % mods,
+        "",
+        "**Most depended on (dependents)**: %s" % dep,
+        "",
+        "**Top external packages (imports)**: %s" % ext,
+        INDEX_END,
+    ])
+
+
+def merge_project_index(text, block):
+    """`text` with its machine block replaced by `block`, the rest kept as written.
+
+    A file from before the markers gets the block above its first `## ` heading, and loses the
+    `## Scale` sections earlier builds wrote: those numbers went stale while every build left the
+    file alone "to preserve human notes" (review 2026-12-25)."""
+    if INDEX_START.split(" —")[0] in text and INDEX_END in text:
+        head = text[:text.index(INDEX_START.split(" —")[0])]
+        tail = text[text.index(INDEX_END) + len(INDEX_END):]
+        return head + block + tail
+    kept, skip = [], False
+    for line in text.splitlines(keepends=True):
+        if line.startswith("## "):
+            skip = line[3:].strip().lower().startswith("scale")
+        if not skip:
+            kept.append(line)
+    text = "".join(kept)
+    at = text.find("\n## ")
+    if at < 0:
+        return text.rstrip("\n") + "\n\n" + block + "\n"
+    return text[:at + 1] + block + "\n\n" + text[at + 1:]
+
+
 def write_project_index(stack, modules, stats, path):
+    block = project_index_block(stack, modules, stats)
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        merged = merge_project_index(text, block)
+        if merged != text:
+            write_text_if_changed(path, merged)
+            print("Updated the Graphify block of PROJECT-INDEX.md (notes outside it kept).")
+        return
     rows = "".join(
         f"| `{mod}/` | [TODO] | `{mod}` | {count} files |\n"
         for mod, count in modules.most_common(25)
@@ -1399,14 +1490,7 @@ def write_project_index(stack, modules, stats, path):
 **Tech Stack**: {stack}
 **Status**: active
 
-## Scale
-| Metric | Value |
-|--------|-------|
-| Source files | {stats['files']} |
-| Internal dependencies | {stats['internal_edges']} |
-| External packages | {stats['external_packages']} |
-| Test files | {stats['test_files']} |
-| Import cycles | {stats['cycles']} |
+{block}
 
 ## Modules / Services
 | Module | Responsibility | Path | Size |
@@ -1418,12 +1502,7 @@ def write_project_index(stack, modules, stats, path):
 ## Known Technical Debt
 - [TODO: see .agent-spec/TECH-DEBT-REGISTER.md]
 
-## External Dependencies
-{chr(10).join(f'- `{name}` ({count} imports)' for name, count in stats['top_external']) or '- [TODO]'}
 """
-    if os.path.exists(path):
-        print("PROJECT-INDEX.md exists — left alone to preserve human notes.")
-        return
     write_text_if_changed(path, content)
     print("Wrote PROJECT-INDEX.md")
 
@@ -1431,7 +1510,8 @@ def write_project_index(stack, modules, stats, path):
 def write_graph_md(stack, stats, hot, cycles, path):
     lines = [f'  "{a.split("/")[-1]}" --> "{b.split("/")[-1]}"' for a, b in hot[:25]]
     cycle_block = "\n".join(
-        "- " + " → ".join(os.path.basename(n) for n in c) for c in cycles[:5]
+        "- %d files: %s" % (len(c), ", ".join("`%s`" % n for n in c[:8]) + (" and %d more" % (len(c) - 8) if len(c) > 8 else ""))
+        for c in cycles[:5]
     ) or "- none detected"
     content = f"""# Knowledge Graph
 
@@ -1847,6 +1927,7 @@ def main():
         "external_packages": len(external),
         "test_files": test_files,
         "cycles": len(cycles),
+        "cycle_files": sum(len(c) for c in cycles),
         "services": len(set(service_roots.values())),
         "endpoints": sum(len(e) for _, e in endpoint_index),
         "topics": len(topics),

@@ -43,3 +43,68 @@ the digest says `memory consolidation due`, which means no model was reachable.
    `.cursor/rules/agent-spec-learned.mdc` and retires the facts
    (`agent-spec-memory.py rule-remove <id>` reverses it). New workflow skills still come only
    from the `propose` mode above.
+
+## health
+
+Folded in from the former curate-learning skill (2026-12-25), which repeated hygiene and
+`consolidate`.
+
+1. `./.agent-spec/bin/agent-spec-memory.py health --json`. Report the top 3 actions it implies.
+   No `.agent-spec/ARCHITECT-CONTEXT.md`: `agent-spec-memory.py arch-init`.
+2. `staged.actionable > 0`: run `distill`. `consolidation.due` or `facts.over_cap`: run
+   `consolidate`. `rule_ready` singletons become `rule` proposals.
+3. `agent-spec-memory.py arch-check` names stale briefs and the backticked paths in
+   `ARCHITECT-CONTEXT.md` and `CONSTITUTION.md` that no longer exist. Fix those lines only.
+   Active facts win on conflict. Each brief stays at or under 3 KB.
+4. `agent-spec-memory.py index` and `links`. `PROJECT-INDEX.md`'s Graphify block is rewritten by
+   every graph build; edit only outside its markers.
+
+`handoff` vs `hygiene`: `hygiene` (at `sessionEnd`) salvages an orphan `HANDOFF.md` after 120 s
+(`HANDOFF_SALVAGE_S`) with `--promote none`, and re-checks staged rows against the current
+guards. `staged.actionable` counts corrections plus friction rows with `count >= 2`.
+
+### Brief templates
+
+#### Master hub: `.agent-spec/ARCHITECT-CONTEXT.md` (<= 3 KB)
+
+```markdown
+# Architect Context
+
+> AI-maintained master brief (<= 3 KB). Structure: `.agent-spec/PROJECT-INDEX.md`;
+> hard rules: `.agent-spec/CONSTITUTION.md`. Active facts win on conflict.
+> Curated: YYYY-MM-DD via `/agent-spec-learn health`.
+
+## Cross-cutting invariants
+- <System-wide constraint or boundary, with fact id if backed>
+
+## Feature & task briefs (`.agent-spec/arch/`)
+| Brief | Scope / modules | When to read |
+|---|---|---|
+| [memory-loop](arch/memory-loop.md) | `bin/aspec_memory` | Memory, snapshots, consolidation, or rules |
+```
+
+#### Spoke brief: `.agent-spec/arch/<slug>.md` (<= 3 KB each)
+
+```markdown
+---
+topic: short-human-topic
+modules: [path/to/module]
+files: [path/to/module/core.py]
+facts: [20261214-subject-hash]
+updated: YYYY-MM-DD
+---
+# <Feature / Subsystem Title>
+
+## Mental model & boundaries
+- <How components fit, ownership boundaries, key invariants>
+
+## Key decisions & why
+- <Choice and rationale; cite fact id where applicable>
+
+## Gotchas & dead ends (do not repeat)
+- <Pitfalls, superseded approaches, edge-case constraints>
+```
+
+- Split by **feature, subsystem, or recurring task** once a brief approaches 3 KB.
+- Graphify (`graphify-build.py` + `graphify-cli.py context` / `query`) reads frontmatter `modules` and `files` to surface the matching `arch/<slug>.md` automatically; `links.py` records `kind: "arch"` edges in `links.json`; platform retrieval (`retrieval.py`) indexes `.agent-spec/ARCHITECT-CONTEXT.md`, `.agent-spec/arch/*.md`, and `.agent-spec/memory/snapshots/LEARNINGS.md` as `"doc"` for `/agent-spec-ask`.
+- **Conflict rule:** If an `arch/*.md` statement conflicts with an active fact in `.agent-spec/memory/facts/` or cites a retired fact (`superseded`, `.agent-spec/memory/archived/`, `.agent-spec/memory/forgotten/`), **the active fact wins** (`arch-check` flags retired fact citations).

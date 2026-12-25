@@ -231,32 +231,57 @@ def cmd_stats(graph, args):
     return 0
 
 
+def _clusters(adjacency):
+    """Strongly connected components with a cycle, sorted, largest first (Tarjan, iterative)."""
+    index, low, on_stack, stack, clusters, counter = {}, {}, set(), [], [], 0
+    for root in sorted(set(adjacency) | {t for ts in adjacency.values() for t in ts}):
+        if root in index:
+            continue
+        index[root] = low[root] = counter
+        counter += 1
+        stack.append(root)
+        on_stack.add(root)
+        work = [(root, iter(sorted(adjacency.get(root, ()))))]
+        while work:
+            node, children = work[-1]
+            for nxt in children:
+                if nxt not in index:
+                    index[nxt] = low[nxt] = counter
+                    counter += 1
+                    stack.append(nxt)
+                    on_stack.add(nxt)
+                    work.append((nxt, iter(sorted(adjacency.get(nxt, ())))))
+                    break
+                if nxt in on_stack:
+                    low[node] = min(low[node], index[nxt])
+            else:
+                work.pop()
+                if work:
+                    low[work[-1][0]] = min(low[work[-1][0]], low[node])
+                if low[node] == index[node]:
+                    members = []
+                    while True:
+                        m = stack.pop()
+                        on_stack.discard(m)
+                        members.append(m)
+                        if m == node:
+                            break
+                    if len(members) > 1 or node in adjacency.get(node, ()):
+                        clusters.append(sorted(members))
+    return sorted(clusters, key=lambda c: (-len(c), c))
+
+
 def cmd_cycles(graph, args):
-    """Import cycles, recomputed from the resolved edges."""
+    """Import cycles, recomputed from the resolved edges, as clusters of files that import one
+    another (strongly connected components; the same as graphify-build.py find_cycles)."""
     adjacency = defaultdict(set)
     for e in graph.get("edges", []):
         if e.get("type", "imports") == "imports":
             adjacency[e["source"]].add(e["target"])
-    cycles, state, stack = [], {}, []
-
-    def walk(node):
-        state[node] = 1
-        stack.append(node)
-        for nxt in adjacency.get(node, ()):
-            if state.get(nxt) == 1:
-                cycles.append(stack[stack.index(nxt):] + [nxt])
-            elif state.get(nxt, 0) == 0:
-                walk(nxt)
-        stack.pop()
-        state[node] = 2
-
-    for node in list(adjacency):
-        if state.get(node, 0) == 0:
-            walk(node)
-
-    print(f"=== {len(cycles)} import cycles ===")
+    cycles = _clusters(adjacency)
+    print(f"=== {len(cycles)} import cycles ({sum(len(c) for c in cycles)} files) ===")
     for c in cycles[:20]:
-        print("  " + " -> ".join(os.path.basename(x) for x in c))
+        print("  %d files: %s" % (len(c), ", ".join(c)))
     if not cycles:
         print("  (none)")
     return 0

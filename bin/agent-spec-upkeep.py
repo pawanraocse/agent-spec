@@ -163,12 +163,15 @@ def run(root, steps, session=None):
                 res = subprocess.run([sys.executable, path] + argv + extra, cwd=root, stdin=subprocess.DEVNULL,
                                      capture_output=True, text=True, timeout=limit)
                 lines = (res.stdout if res.returncode == 0 else res.stderr or res.stdout or "").strip().splitlines()
-                broken = [ln.split()[0] for ln in lines if step == "ingest" and "errors=" in ln and "errors=0" not in ln]
+                # The whole line: its first word alone ("errors in index") once left a failure that
+                # could not be diagnosed (review 2026-12-25).
+                broken = [" ".join(ln.split()) for ln in lines
+                          if step == "ingest" and "errors=" in ln and "errors=0" not in ln]
                 ok = res.returncode == 0 and not broken
-                why = "errors in " + ", ".join(broken) if broken else (lines[-1:] or ["exit %d" % res.returncode])[0]
+                why = "errors in " + "; ".join(broken) if broken else (lines[-1:] or ["exit %d" % res.returncode])[0]
             except (OSError, subprocess.SubprocessError) as exc:
                 ok, why = False, type(exc).__name__
-            results[step] = "ok" if ok else "failed: " + why[:200]
+            results[step] = "ok" if ok else "failed: " + why[:600]
             row = _did(step, res.stdout) if ok else why
             if row:
                 _log(root, switch, "ok" if ok else "failed", row, int((time.time() - started) * 1000), session)

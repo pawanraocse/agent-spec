@@ -31,7 +31,7 @@ from it. Add only what you know, through that record.
    - <what went wrong, and the fix>
 
    ### Remember
-   - <decision|gotcha|constraint|reference>: <what a later chat would get wrong without it; often nothing>
+   - <decision|gotcha|constraint|reference>: <the rule first, ≤ 160 chars, with its never/not/only; then why. Often nothing>
 
    ### Open
    - <top unfinished item first>

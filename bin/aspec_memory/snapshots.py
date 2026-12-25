@@ -856,6 +856,11 @@ def cmd_hygiene(args):
             learned = learn(mod, ROOT) if mod is not None and hasattr(mod, "history") else []
             if learned:
                 parts.append("learned %d standing instruction(s)" % len(learned))
+        from .consolidate import recheck_staged  # deferred: consolidate imports this module
+        rechecked = recheck_staged()
+        if rechecked:
+            parts.append("re-checked staged candidates: %s" % ", ".join(
+                "%d %s" % (n, k) for k, n in sorted(rechecked.items())))
         doomed = archive_retired()
         if doomed:
             parts.append("archived %d retired fact(s)" % len(doomed))

@@ -51,7 +51,7 @@ def test_graph_freshness_incremental_then_fresh():
         first = digest(t)
         assert "graph: incremental (" in first, first
         second = digest(t)
-        assert "graph: fresh" in second, second
+        assert "graph: incremental" not in second and "graph: fresh" not in second, second  # nothing to act on
         with open(os.path.join(t, "app.py"), "a") as fh:
             fh.write("\n# touched\n")
         third = digest(t)
@@ -183,7 +183,12 @@ def test_doctor_line_present():
     t = make_project()
     try:
         out = digest(t)
-        assert "doctor:" in out, out
+        doctor = subprocess.run([sys.executable, os.path.join(t, ".agent-spec", "bin", "agent-spec-doctor.py"), "--line"],
+                                cwd=t, capture_output=True, text=True).stdout.strip()
+        if doctor.startswith("doctor: OK"):
+            assert "doctor:" not in out, out  # an OK line asks nothing of the chat
+        else:
+            assert doctor[:60] in out, (doctor, out)
     finally:
         shutil.rmtree(t)
 

@@ -18,6 +18,7 @@ are by order/time (see `_link_children`).
 """
 from __future__ import annotations
 
+import collections
 import glob
 import hashlib
 import json
@@ -40,6 +41,7 @@ SKILL_TOOLS = ("Skill", "skill")
 PROMPT_CAP = 2000
 VALUE_CAP = 300
 # "traces" precedes "memory": memory joins injected facts to the traces of each conversation.
+GRAPH_STATS_KEEP = 200  # rows of graph_stats kept; retention.py trims to the same number
 ALL = ("events", "transcripts", "gates", "traces", "memory", "graph", "quarantine", "runs", "experiences", "index")
 
 _USER_QUERY = re.compile(r"<user_query>\s*(.*?)\s*</user_query>", re.S)
@@ -772,12 +774,14 @@ def _ingest_injections(conn, spec, rows) -> int:
 
 # ---- graph + quarantine (append-only JSONL, UNIQUE keys make re-reads idempotent) -------------
 
-def _ingest_jsonl(conn, path, sql, build) -> dict:
+def _ingest_jsonl(conn, path, sql, build, tail: int | None = None) -> dict:
+    """Load each line of `path` with `sql`; with `tail`, only its last `tail` lines."""
     stats = {"added": 0, "skipped": 0, "errors": 0}
     if not os.path.isfile(path):
         return stats
     with open(path, encoding="utf-8", errors="replace") as fh:
-        for line in fh:
+        lines = collections.deque(fh, maxlen=tail) if tail else fh
+        for line in lines:
             if not line.strip():
                 continue
             try:
@@ -794,7 +798,10 @@ def ingest_graph(conn, project) -> dict:
         conn, os.path.join(common.agent_spec_dir(project), "graph", "stats-history.jsonl"),
         "INSERT OR IGNORE INTO graph_stats (ts, files, edges, symbols, cycles, sha, age_s) VALUES (?,?,?,?,?,?,?)",
         lambda d: (_to_utc(d["ts"]), int(d.get("files", 0)), int(d.get("edges", 0)), int(d.get("symbols", 0)),
-                   int(d.get("cycles", 0)), str(d.get("sha") or ""), int(d.get("age_s", 0))))
+                   int(d.get("cycles", 0)), str(d.get("sha") or ""), int(d.get("age_s", 0))),
+        # Only the rows retention keeps: loading all 5,000 lines again undid its trim to 200 on every
+        # ingest (777 → 200 → 783, review 2026-12-25).
+        tail=GRAPH_STATS_KEEP)
 
 
 def ingest_quarantine(conn, project) -> dict:

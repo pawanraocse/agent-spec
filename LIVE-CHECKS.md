@@ -182,12 +182,12 @@ model (for example `grok-4.7-medium`).
 `subagent_model` as a fast model, not the chat's own. **Fail:** Cursor rejected or ignored the
 field. Say which in `RESULT.md`; the row then reverts both files to `model: inherit` and records why.
 
-## 7. Curate-learning & Graphify arch briefs
+## 7. Learn health & Graphify arch briefs
 
 1. On a registered repo (without re-onboarding), run `agent-spec-memory.py arch-init` — confirms
    `.agent-spec/ARCHITECT-CONTEXT.md` and `.agent-spec/arch/` exist.
 2. With a pending `.agent-spec/HANDOFF.md`, staged candidate, and active facts, run
-   `/agent-spec-curate-learning`. Confirm snapshot/handoff consolidation, at least one scoped
+   `/agent-spec-learn health`. Confirm snapshot/handoff consolidation, at least one scoped
    `.agent-spec/arch/<slug>.md` linked from `ARCHITECT-CONTEXT.md`, and `agent-spec-memory.py arch-check`
    passing (`<= 3072 B` per file).
 3. Rebuild graph (`./.agent-spec/bin/agent-spec-index`) and run

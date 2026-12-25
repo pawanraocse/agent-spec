@@ -688,7 +688,10 @@ def read_overhead(path):
                 name = os.path.basename(str(f.get("path", "?")).replace("\\", "/"))
                 add("instructions:%s" % name, at, len(f.get("content", "") or ""))
             continue
-        add(overhead_key(att), at, len(json.dumps(att)))
+        # A hook's text reaches the model once, as `content`; `stdout` repeats it, so sizing the
+        # whole attachment counted the digest twice (6,936 B reported, 3,257 B seen; review 2026-12-25).
+        content = att.get("content")
+        add(overhead_key(att), at, len(content) if isinstance(content, str) else len(json.dumps(att)))
     return turn, rows
 
 

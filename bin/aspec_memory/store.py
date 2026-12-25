@@ -65,6 +65,76 @@ def rule_line(body):
     return cut.rstrip(" ,;:—-") + "…"
 
 
+# A sentence that states a rule: a modal or a "never / only", "X, not Y", or an imperative opening.
+_RULE_WORD = re.compile(r"(?i)\b(?:never|must|should|always|only|do not|don't|cannot|can't|avoid|instead of|"
+                        r"rather than)\b|, not\b")
+_IMPERATIVE = re.compile(r"^(?:Use|Keep|Run|Call|Prefer|Put|Write|Check|Pass|Ask|Avoid|Insert|Rank|Query|"
+                         r"Treat|Leave|Make|Give|Quote|Skip|Don't|Do not|Never|Only|Always)\b")
+_CONNECTIVE = re.compile(r"^(?:So|Because|Since|Which|Then|That|Thus|Hence|Otherwise|This|It|Here|Also|And|But)\b")
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z`*\"(\[])")
+_CLAUSE_END = re.compile(r"(?:;|:| —)\s+")
+
+
+def _units(paragraph):
+    """Sentences of a paragraph, and the clauses (split at `;`, `:` or ` —`) of any sentence over
+    RULE_CHARS, in order."""
+    out = []
+    for sent in _SENTENCE_END.split(paragraph.strip()):
+        if len(sent) <= RULE_CHARS:
+            out.append(sent)
+        else:
+            out += [c for c in _CLAUSE_END.split(sent) if c.strip()]
+    return [u.strip() for u in out if u.strip()]
+
+
+def _as_sentence(text):
+    """Trailing separators trimmed and a full stop added; the case is never changed, since a fact
+    often opens with a file or a command (`npm`, `traces.py`)."""
+    text = text.strip().rstrip(" ,;:—-")
+    return text if text.endswith((".", "!", "?", "`", ")")) else text + "."
+
+
+def _states_rule(unit):
+    if unit.count("(") != unit.count(")") or unit.count("`") % 2:
+        return False  # a cut through a parenthesis or a code span is not a sentence
+    return bool(_RULE_WORD.search(unit) or _IMPERATIVE.match(unit))
+
+
+def crux_reshape(body):
+    """`body` with its rule first, by moving text and never rewording it (no model).
+
+    A body whose first line fits RULE_CHARS is left alone. Otherwise the rule is the first
+    sentence or clause that fits and states one (*must, never, only, X not Y*, or an imperative
+    opening): the opening one when it does, else the first later one that does not start with a
+    connective (*So, Because…*). It becomes line 1, the rest of the paragraph follows under
+    **Why:**, and later paragraphs are kept as they are. No such sentence: the body is returned
+    unchanged, and rule_line() cuts it as before. Found 2026-12-25: rule_line() kept the first
+    sentence, most facts open with background, and 20 of 68 injected lines lost a negation."""
+    body = (body or "").strip()
+    first, _, later = body.partition("\n")
+    if len(first.strip()) <= RULE_CHARS:
+        return body
+    units = [u for u in _units(first) if len(_as_sentence(u)) <= RULE_CHARS and len(u) >= 30]
+    if not units:
+        return body
+    opening = _units(first)[0]
+    if units[0] == opening and _states_rule(opening):
+        pick = opening
+    else:
+        pick = next((u for u in units if _states_rule(u) and not _CONNECTIVE.match(u)), None)
+    if pick is None:
+        return body
+    at = first.find(pick)
+    rest = (first[:at] + " " + first[at + len(pick):]).strip()
+    rest = re.sub(r"\s+([.,;:])", r"\1", re.sub(r"\s{2,}", " ", rest)).strip(" ,;:—-")
+    out = _as_sentence(pick)
+    if rest:
+        out += "\n\n**Why:** " + _as_sentence(rest)
+    if later.strip():
+        out += "\n\n" + later.strip()
+    return out
+
+
 def crux_issues(body):
     """Why a body is outside the crux format; [] when it is inside."""
     body = (body or "").strip()
@@ -187,6 +257,33 @@ def write_index():
         fh.write(index_text(load_facts()))
 
 
+def cmd_reshape(args):
+    """Put the rule first in existing facts (crux_reshape), once; `--apply` writes, else a dry run."""
+    changed = 0
+    for f in load_facts():
+        if not is_active(f) or not f.get("path"):
+            continue
+        new = crux_reshape(f.get("body") or "")
+        if new == (f.get("body") or "").strip():
+            continue
+        changed += 1
+        print("%s\n  was: %s\n  now: %s" % (f.get("id"), rule_line(f.get("body")), rule_line(new)))
+        if args.apply:
+            with open(f["path"], encoding="utf-8") as fh:
+                raw = fh.read()
+            head, mark, _ = raw.partition("\n---\n")
+            if not mark:
+                continue
+            tmp = f["path"] + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(head + mark + new + "\n")
+            os.replace(tmp, f["path"])
+    print("%d fact(s) %s" % (changed, "reshaped" if args.apply else "would be reshaped (--apply writes)"))
+    if args.apply and changed:
+        write_index()
+    return 0
+
+
 def cmd_index(args):
     if args.check:
         facts = load_facts()
@@ -243,6 +340,7 @@ def cmd_add(args):
         print("type must be one of: %s" % ", ".join(TYPES), file=sys.stderr)
         return 2
     text = " ".join(args.text).strip()
+    shaped = crux_reshape(text)
     if len(text) < 10:
         print("A fact needs to be a sentence. Too short to be worth remembering.", file=sys.stderr)
         return 2
@@ -275,10 +373,11 @@ def cmd_add(args):
 
     for f in existing:
         # An edit (--supersedes) may keep the text and change only the subject or type.
-        if f["body"].strip().lower() == text.lower() and f.get("id") not in replaced:
+        if f["body"].strip().lower() in (text.lower(), shaped.lower()) and f.get("id") not in replaced:
             print("Already recorded as %s — not duplicated." % f.get("id"))
             return 0
     old = olds[0] if olds else None
+    text = shaped  # the rule first, so the digest line keeps it (and its negation)
 
     os.makedirs(FACTS, exist_ok=True)
     fid = fact_id(args.subject, text)

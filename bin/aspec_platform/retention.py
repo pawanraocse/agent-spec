@@ -30,11 +30,16 @@ from . import common
 
 DEFAULTS = {"days": 90, "max_bytes": 5 * 1024 * 1024}
 JSONL = ("metrics/events.jsonl", "metrics/automation.jsonl", "metrics/injections.jsonl",
-         "metrics/daily.jsonl")
-DIRS = ("metrics/hook-payloads", "metrics/receipts")
+         "metrics/daily.jsonl", "memory/consolidation-runs.jsonl")
+DIRS = ("metrics/hook-payloads", "metrics/receipts", "metrics/context-checked")
+# Markdown indexes that only grow: the oldest lines past the cap move to an archive file next to
+# them (nothing is deleted). Review 2026-12-25 found these, consolidation-runs.jsonl and
+# context-checked/ with no bound at all.
+CAPPED_MD = {"memory/snapshots/ARCHIVE-INDEX.md": 300, "memory/snapshots/LEARNINGS.md": 400}
+FTS_OPTIMIZE_DAYS = 7
 HISTORY = "graph/stats-history.jsonl"
 MAX_HISTORY = 5000
-GRAPH_STATS_KEEP = 200
+GRAPH_STATS_KEEP = 200  # ingest.GRAPH_STATS_KEEP loads the same number (a test checks they match)
 VACUUM_FREE = 0.25
 
 
@@ -172,6 +177,10 @@ def _run(project: str, dry_run: bool) -> list:
                 os.makedirs(target, exist_ok=True)
                 os.replace(p, os.path.join(target, name))
         actions.append({"file": rel, "archived_files": len(stale)})
+    for rel, cap in CAPPED_MD.items():
+        moved = cap_markdown(os.path.join(spec, rel), cap, dry_run)
+        if moved:
+            actions.append({"file": rel, "archived_lines": moved, "kept_lines": cap})
     db_action = compact_db(project, dry_run)
     if db_action:
         actions.append(db_action)
@@ -191,6 +200,42 @@ def _run(project: str, dry_run: bool) -> list:
                 _rewrite(hist, lines[-MAX_HISTORY:], upto)
             actions.append({"file": HISTORY, "archived_rows": len(drop), "kept_rows": MAX_HISTORY})
     return actions
+
+
+def cap_markdown(path: str, cap: int, dry_run: bool) -> int:
+    """Keep the header and the newest `cap` lines of an append-only markdown index; the older lines
+    are appended to `archive/<name>` beside it. A `## ` heading whose lines straddle the cut is
+    repeated above the kept ones. Returns the number of lines moved (0 when under the cap)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines(keepends=True)
+    except OSError:
+        return 0
+    start = next((i for i, ln in enumerate(lines) if ln.startswith(("## ", "- "))), len(lines))
+    header, body = lines[:start], lines[start:]
+    if len(body) <= cap:
+        return 0
+    drop, keep = body[:-cap], body[-cap:]
+    heading = next((ln for ln in reversed(drop) if ln.startswith("## ")), None)
+    if heading and not keep[0].startswith("## "):
+        keep = [heading] + keep
+    if not dry_run:
+        target = os.path.join(os.path.dirname(path), "archive", os.path.basename(path))
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "a", encoding="utf-8") as fh:
+            fh.writelines(drop)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".cap-")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.writelines(header + keep)
+        os.replace(tmp, path)
+    return len(drop)
+
+
+def _fts_optimize_due(spec: str) -> bool:
+    try:
+        return time.time() - os.path.getmtime(os.path.join(spec, "platform", ".fts-optimized")) > FTS_OPTIMIZE_DAYS * 86400
+    except OSError:
+        return True
 
 
 def _active_facts(spec: str) -> int:
@@ -230,11 +275,13 @@ def compact_db(project: str, dry_run: bool) -> dict | None:
         free = conn.execute("PRAGMA freelist_count").fetchone()[0]
         extra = max(0, conn.execute("SELECT COUNT(*) FROM graph_stats").fetchone()[0] - GRAPH_STATS_KEEP)
         wide = conn.execute("SELECT COUNT(*) FROM chunk_vectors WHERE length(vec) = dim * 4").fetchone()[0]
+        optimize = _fts_optimize_due(spec)
         if dry_run:
-            if not (extra or wide or free / pages > VACUUM_FREE):
+            if not (extra or wide or optimize or free / pages > VACUUM_FREE):
                 return None
             return {"file": "platform/platform.db", "bytes": os.path.getsize(path), "graph_stats_trim": extra,
-                    "vectors_to_float16": wide, "free_pages_pct": round(100.0 * free / pages, 1)}
+                    "vectors_to_float16": wide, "free_pages_pct": round(100.0 * free / pages, 1),
+                    "fts_optimize": optimize}
         before = os.path.getsize(path)
         with conn:
             compacted = ingest.compact(conn)
@@ -247,13 +294,27 @@ def compact_db(project: str, dry_run: bool) -> dict | None:
                 shrunk += n
                 if not n:
                     break
+        optimized = False
+        if optimize:
+            # Weekly: merge the search index's segments. Index churn grew the file from 22.1 to
+            # 25.1 MB in two weeks with the chunk count flat; optimize plus VACUUM gave 19.2 MB
+            # (review 2026-12-25). VACUUM alone never ran, with 0.8% of pages free.
+            try:
+                with conn:
+                    conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize')")
+                optimized = True
+                stamp = os.path.join(spec, "platform", ".fts-optimized")
+                with open(stamp, "w", encoding="utf-8") as fh:
+                    fh.write(datetime.now().isoformat(timespec="seconds") + "\n")
+            except Exception:  # noqa: BLE001 — no FTS table (older schema) or a busy file; retried next pass
+                optimized = False
         pages = conn.execute("PRAGMA page_count").fetchone()[0] or 1
         free = conn.execute("PRAGMA freelist_count").fetchone()[0]
         vacuumed = False
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         # Shrinking a vector in place leaves its page partly empty without freeing it, so the
         # one-time float16 rewrite is followed by a VACUUM whatever the free-page count says.
-        if free / pages > VACUUM_FREE or shrunk:
+        if free / pages > VACUUM_FREE or shrunk or optimized:
             try:
                 conn.execute("VACUUM")
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # in WAL mode the file shrinks only here
@@ -270,10 +331,11 @@ def compact_db(project: str, dry_run: bool) -> dict | None:
                           _active_facts(spec), after, doc, total))
             conn.execute("DELETE FROM footprint_history WHERE ts NOT IN (SELECT ts FROM footprint_history "
                          "ORDER BY ts DESC LIMIT 400)")
-        if not (compacted or extra or shrunk or vacuumed):
+        if not (compacted or extra or shrunk or vacuumed or optimized):
             return None
         return {"file": "platform/platform.db", "bytes": before, "bytes_after": after, "requests_compacted": compacted,
                 "graph_stats_trimmed": extra, "vectors_to_float16": shrunk, "vacuumed": vacuumed,
+                "fts_optimized": optimized,
                 "archived_rows": extra + compacted}
     finally:
         conn.close()

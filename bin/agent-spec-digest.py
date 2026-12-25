@@ -186,6 +186,9 @@ def last_snapshot_summary():
     return " ".join(lines)[:240]
 
 
+NO_PIPELINE = "no SDLC pipeline in flight"
+
+
 def gate():
     state = load_json(os.path.join(SPEC, "sdlc", "STATE.json"))
     if state:
@@ -198,7 +201,7 @@ def gate():
     for line in text.split("\n"):
         if line.startswith("Gate "):
             return line.strip()
-    return "no SDLC pipeline in flight"
+    return NO_PIPELINE
 
 
 def graph_line():
@@ -207,12 +210,8 @@ def graph_line():
         return "graph: not built — run ./.agent-spec/bin/agent-spec-index"
     stats = graph.get("stats", {})
     hot = ", ".join(n for n, _ in stats.get("most_depended", [])[:3])
-    line = "stack: %s | %s files, %s internal edges, %s cycles" % (
-        graph.get("stack", "unknown"),
-        stats.get("files", len(graph.get("nodes", []))),
-        stats.get("internal_edges", "?"),
-        stats.get("cycles", "?"),
-    )
+    # Edge and cycle counts change no next step; `graphify-cli.py stats` and `cycles` have them.
+    line = "stack: %s | %s files" % (graph.get("stack", "unknown"), stats.get("files", len(graph.get("nodes", []))))
     line += "\nmost depended on: " + hot if hot else ""
     status = load_json(os.path.join(SPEC, "graph", ".status.json")) or {}
     # The last build's git state lives in .status.json; the committed graph keeps the git
@@ -518,7 +517,7 @@ def build_digest():
     if style:  # its bytes are added to the cap, so it never pushes a fact out
         out.append(style)
         cap += len(style) + 1
-    if graph_status:
+    if graph_status and graph_status != "fresh":  # "fresh" asks nothing of the chat
         out.append("graph: " + graph_status)
     mesh = mesh_line()
     if mesh:
@@ -526,13 +525,15 @@ def build_digest():
     drift = onboard_drift_line()
     if drift:
         out.append(drift)
-    out.append("pipeline: " + gate())
+    pipeline = gate()
+    if pipeline != NO_PIPELINE:
+        out.append("pipeline: " + pipeline)
 
     team = team_line()
     if team:
         out.append(team)
     doctor = doctor_line()
-    if doctor:
+    if doctor and not doctor.startswith("doctor: OK"):  # only a warning is worth a line
         out.append(doctor)
 
     resume = [] if thread else resume_lines()
@@ -562,7 +563,7 @@ def build_digest():
         "`callers --symbol <name>` | `query --file <path>`, then a ranged Read."
     )
     out.append(
-        "Do NOT open PROJECT-INDEX.md or KNOWLEDGE-GRAPH.md (summarized here). An earlier chat: "
+        "Do NOT open PROJECT-INDEX.md or KNOWLEDGE-GRAPH.md: the stack line above is their numbers. An earlier chat: "
         "`./.agent-spec/bin/agent-spec-memory.py search <words>`, then only the newest `## ` section "
         "of .agent-spec/SESSION-SNAPSHOT.md."
     )

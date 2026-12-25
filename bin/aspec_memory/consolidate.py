@@ -15,6 +15,7 @@ from .common import (
     BIN_DIR,
     FACTS,
     FACT_CAP,
+    ROOT,
     SPEC,
     STAGED,
     TYPES,
@@ -92,6 +93,7 @@ MAX_ACTIONS = 12
 CLUSTER_MIN, CLUSTER_MAX = 3, 8
 AUTO_OPS = ("merge", "rewrite")
 PROPOSAL_OPS = ("conflict", "retire", "remember", "rule")
+NO_EFFECT_RUNS = 3         # a model whose last 3 runs left nothing that lasted is not asked again
 _BACKTICK = re.compile(r"`([^`\n]{1,80})`")
 
 CONSOLIDATE_SYSTEM = """You consolidate a software project's memory facts. Facts are injected into every new
@@ -103,7 +105,8 @@ coding-agent chat, so fewer, sharper facts are better. Return ONLY a JSON object
   {"op":"conflict","ids":["id1","id2"],"note":"..."}         two facts disagree; the newer one is kept and the older retired
   {"op":"retire","id":"id","reason":"..."}                    stale, history, covered by another fact (name its id), or unused;
      the reason says why in a full sentence and gives the id of the fact that covers it. Never retire a fact you also merge in this answer
-  {"op":"remember","type":"...","subject":"...","text":"...","addresses":"category","evidence":"..."}  a new fact from a staged correction or repeated friction
+  {"op":"remember","staged":N,"type":"...","subject":"...","text":"...","addresses":"category","evidence":"..."}  a new fact from staged candidate N
+  {"op":"skip","staged":[N,...]}  staged candidates a later chat does not need (each one you leave unnamed is shown again)
   {"op":"rule","ids":["id1",...],"text":"..."}  facts that are a standing rule of this project, to move into
      the learned rules file (a person approves it). Only facts observed in 3+ sessions (see "sessions" below);
      one or two lines, no longer than the digest lines of the facts it replaces
@@ -192,8 +195,12 @@ def _covered_by(fact, reason, active):
 
 
 def already_said(text, facts):
-    """Whether an active fact already says nearly all of `text`, so saving it again adds only tokens."""
-    return any(is_active(f) and _keeps(text, f, SAID_SHARE) for f in facts)
+    """Whether an active fact already says nearly all of `text`, so saving it again adds only tokens.
+    Only a fact of the same polarity counts: "Push to main directly" reverses "Never push to main
+    directly", it does not repeat it (review 2026-12-25; directives._same checks the same)."""
+    neg = _is_negative(text)
+    return any(is_active(f) and _is_negative("%s %s" % (f.get("subject") or "", f.get("body") or "")) == neg
+               and _keeps(text, f, SAID_SHARE) for f in facts)
 
 
 def settle_waiting():
@@ -476,7 +483,8 @@ def staged_prompt(cands):
     over the cap would never learn from a correction again."""
     if not cands["staged"]:
         return None
-    return ("Only decide the staged candidates below: \"remember\" the ones a later chat needs, skip the rest. "
+    return ("Only decide the staged candidates below: \"remember\" the ones a later chat needs (give its number as "
+            "\"staged\"), and \"skip\" the rest by number. "
             "Leave the facts alone; they are listed so you do not repeat one.\n"
             + consolidation_prompt(dict(cands, pairs=[], dup_prefix=[], clusters=[], crux=[], ineffective=[])))
 
@@ -618,9 +626,11 @@ def _trusted_to_retire(model):
     return str(model or "").startswith(TRUSTED_RETIRE) or os.environ.get("AGENT_SPEC_TRUST_LOCAL_MODEL") == "1"
 
 
-def apply_actions(actions, model="in-chat", staged=(), retire_budget=None):
+def apply_actions(actions, model="in-chat", staged=(), retire_budget=None, named_only=False):
     """Validate and apply. Returns the run record written to consolidation-runs.jsonl.
-    `staged` is the staged candidates the prompt showed: only those become `reviewed`."""
+    `staged` is the staged candidates the prompt showed: only those become `reviewed`. With
+    `named_only` (a background model run), only the ones an action names ("staged": N on a
+    remember, or a skip) do: a 7B model that answered nothing once marked every row it saw."""
     import contextlib
     import io
     active = {f["id"]: f for f in load_facts() if is_active(f)}
@@ -642,8 +652,16 @@ def apply_actions(actions, model="in-chat", staged=(), retire_budget=None):
     def reject(a, why):
         run["rejected"].append({"op": str(a.get("op"))[:20], "ids": a.get("ids") or [a.get("id")], "why": why})
 
+    named_staged = set()
     for a in (actions or [])[:MAX_ACTIONS * 2]:
         op = a.get("op")
+        if op in ("remember", "skip"):
+            raw = a.get("staged")
+            for n in (raw if isinstance(raw, list) else [raw]):
+                if isinstance(n, int) or (isinstance(n, str) and n.isdigit()):
+                    named_staged.add(int(n))
+        if op == "skip":
+            continue
         if op not in AUTO_OPS + PROPOSAL_OPS:
             reject(a, "unknown op %r" % str(op)[:20])
             continue
@@ -791,8 +809,51 @@ def apply_actions(actions, model="in-chat", staged=(), retire_budget=None):
     os.makedirs(os.path.dirname(CONSOLIDATION_RUNS), exist_ok=True)
     with open(CONSOLIDATION_RUNS, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(run, ensure_ascii=False) + "\n")
+    staged = list(staged or [])
+    if named_only:
+        staged = [s for i, s in enumerate(staged) if i in named_staged]
     run["staged_reviewed"] = _mark_staged_reviewed(staged)
     return run
+
+
+STAGED_SINGLE_DAYS = 30   # a friction row seen in one session only expires after this many days
+
+
+def recheck_staged():
+    """Retire pending staged rows the current guards would refuse, so the backlog is not stale
+    forever. Found 2026-12-25: 14 of 20 rows came from one pass before the guard in
+    agent-spec-receipt.py friction(), 12 named files that exist nowhere, and 7 one-session rows
+    could never reach the two sessions friction needs. Returns {status: count}."""
+    try:
+        with open(STAGED, encoding="utf-8") as fh:
+            rows = [json.loads(line) for line in fh if line.strip()]
+    except (OSError, ValueError):
+        return {}
+    cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - STAGED_SINGLE_DAYS * 86400))
+    changed = {}
+    for r in rows:
+        if not isinstance(r, dict) or r.get("status") != "pending":
+            continue
+        why = None
+        key = str(r.get("key") or "")
+        if r.get("kind") == "missing_path" and key.startswith("missing:"):
+            rel = key[len("missing:"):]
+            named = [p for p in re.findall(r"`([^`]+)`", str(r.get("candidate") or "")) if p != rel]
+            if os.path.exists(os.path.join(ROOT, rel)):
+                why = "stale: the path exists now"
+            elif not named:
+                why = "stale: says where to look nowhere (staged before the guard)"
+            elif not any(os.path.exists(os.path.join(ROOT, p)) for p in named):
+                why = "stale: the files it points to are gone"
+        elif key and int(r.get("count") or 1) < 2 and str(r.get("first_ts") or r.get("ts") or "") < cutoff:
+            why = "expired: seen in one session only, over %d days ago" % STAGED_SINGLE_DAYS
+        if why:
+            status = why.split(":")[0]
+            r["status"], r["reviewed"], r["why"] = status, _today(), why
+            changed[status] = changed.get(status, 0) + 1
+    if changed:
+        _write_atomic(STAGED, "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
+    return changed
 
 
 def _mark_staged_reviewed(staged):
@@ -878,6 +939,54 @@ def _log_automation(name, status, reason, started, session=None):
         pass
 
 
+def _lasting(entry, active_ids):
+    """Whether one applied action still holds: a retirement or archive whose fact is still out, or
+    a merge / rewrite whose new fact is still active (an undo moves it out)."""
+    if entry.get("op") in ("retire", "archive"):
+        return not any(i in active_ids for i in entry.get("replaced") or [])
+    return entry.get("new_id") in active_ids
+
+
+def no_lasting_effect(model, runs=NO_EFFECT_RUNS):
+    """True when `model`'s last `runs` runs all left nothing that lasted. Measured 2026-12-25:
+    qwen2.5-coder:7b ran 23 times (29.4 minutes of model time), and all 16 actions it applied
+    were later undone, while the in-chat path that works was never offered."""
+    if not model or model in ("in-chat", "cap", "waiting proposals"):
+        return False
+    rows = []
+    try:
+        with open(CONSOLIDATION_RUNS, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("model") == model:
+                    rows.append(row)
+    except OSError:
+        return False
+    if len(rows) < runs:
+        return False
+    active_ids = {f.get("id") for f in load_facts() if is_active(f)}
+    return not any(_lasting(e, active_ids) for row in rows[-runs:] for e in row.get("applied") or []
+                   if isinstance(e, dict))
+
+
+def _next_model():
+    """The model llm.complete() would use, without calling it, when that is a local Ollama model;
+    None when cursor-agent goes first (its model is named only in its answer) or it is unknown."""
+    try:
+        if BIN_DIR not in sys.path:
+            sys.path.insert(0, BIN_DIR)
+        import importlib
+        st = importlib.import_module("aspec_platform.llm").status()
+    except Exception:
+        return None
+    if st.get("provider") == "none" or (st.get("cursor") and not st.get("cursor_down")):
+        return None
+    return st.get("ollama")
+
+
 def consolidate_run(force=False, log=False, session=None):
     """One P2 run when due (or forced): returns the line it prints."""
     started = datetime.now()
@@ -909,6 +1018,16 @@ def consolidate_run(force=False, log=False, session=None):
                 prompts.insert(0, (staged_prompt(cands), shown))
             totals, answered, model, status = [0, 0, 0], 0, None, "ok"
             budget = [0]
+            weak = None if force else _next_model()
+            if weak and no_lasting_effect(weak):
+                _update_state(needs_chat=True, due_reason=reason)
+                line = ("%s left nothing that lasted in its last %d runs; not asked. The digest will ask once "
+                        "for /agent-spec-learn consolidate" % (weak, NO_EFFECT_RUNS))
+                if backlog:
+                    line += "; trimmed %d" % len(archive_overflow(force=True))
+                if log:
+                    _log_automation("learn-consolidate", "skipped", line, started, session)
+                return line
             for n, (prompt, staged) in enumerate(prompts):
                 try:
                     text, model = _ask_model(CONSOLIDATE_SYSTEM, prompt)
@@ -929,7 +1048,7 @@ def consolidate_run(force=False, log=False, session=None):
                 answered += 1
                 if backlog and staged:  # this pass was told to leave the facts alone
                     actions = [a for a in actions if a.get("op") == "remember"]
-                run = apply_actions(actions, model, staged=staged, retire_budget=budget)
+                run = apply_actions(actions, model, staged=staged, retire_budget=budget, named_only=True)
                 for i, k in enumerate(("applied", "proposed", "rejected")):
                     totals[i] += len(run[k])
                 if backlog and active_count() <= FACT_CAP:

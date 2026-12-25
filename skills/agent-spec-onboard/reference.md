@@ -46,7 +46,7 @@ returns the file list directly, and costs a few hundred tokens.
 Add one bullet under `PROJECT-INDEX.md`:
 
 ```markdown
-- **AI Architect brief:** `.agent-spec/ARCHITECT-CONTEXT.md` (feature briefs in `.agent-spec/arch/`) — curate with `/agent-spec-curate-learning`
+- **AI Architect brief:** `.agent-spec/ARCHITECT-CONTEXT.md` (feature briefs in `.agent-spec/arch/`) — curate with `/agent-spec-learn health`
 ```
 
 And initialize the stub without re-writing existing briefs:

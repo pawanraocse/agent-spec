@@ -624,7 +624,9 @@ def test_backlog_over_the_cap_runs_one_pass_per_type_until_under_it():
         assert "the 12 decision facts" in second and "id=g02" not in second
         assert "30 too many" in first and "Do not \"rewrite\"" in first
         assert all(o.get("num_ctx", 0) >= 4096 for o in _MergeFirstTwo.options), _MergeFirstTwo.options
-        assert '"status": "reviewed"' in read(spec(t, "memory", "staged-candidates.jsonl"))
+        # The fake model named no staged row ("staged": N or a skip), so the row stays pending for a
+        # later pass instead of being marked reviewed unread (review 2026-12-25).
+        assert '"status": "pending"' in read(spec(t, "memory", "staged-candidates.jsonl"))
         again = run(t, "consolidate", "--run", env={"AGENT_SPEC_LLM": "none"})
         assert "not due" in again.stdout, again.stdout  # under the cap and counters reset
 

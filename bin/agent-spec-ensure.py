@@ -228,6 +228,56 @@ def session_digest(root):
         return ""
 
 
+ONBOARD_DOCS = ("PROJECT-INDEX.md", "CONSTITUTION.md", "ARCHITECT-CONTEXT.md")
+_SHA_IN_HEADER = re.compile(r"@ `?([0-9a-f]{7,40})\b")
+
+
+def _git_out(root, *args):
+    try:
+        res = subprocess.run(["git", "-C", root] + list(args), capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return res.stdout.strip() if res.returncode == 0 else None
+
+
+def backfill_onboard_stamp(root, check_only):
+    """Write `.agent-spec/.onboarded.json` for a project onboarded before the stamp existed, so the
+    digest's drift line can fire. The commit is the one PROJECT-INDEX.md's header names
+    ("against main @ ab16298"), else the last commit before the oldest onboarding document was
+    written. Returns the stamp written, or None. Found 2026-12-25: this repo had no stamp, so 456
+    changed files since onboarding raised no alarm."""
+    spec = os.path.join(root, ".agent-spec")
+    stamp_path = os.path.join(spec, ".onboarded.json")
+    docs = [os.path.join(spec, d) for d in ONBOARD_DOCS if os.path.isfile(os.path.join(spec, d))]
+    if (check_only or os.path.exists(stamp_path) or not docs
+            or os.path.exists(os.path.join(spec, ".onboarding-needed"))):
+        return None
+    sha = None
+    try:
+        with open(os.path.join(spec, "PROJECT-INDEX.md"), encoding="utf-8") as fh:
+            header = "".join(fh.readline() for _ in range(12))
+        for cand in _SHA_IN_HEADER.findall(header):
+            sha = _git_out(root, "rev-parse", "--verify", "-q", cand + "^{commit}")
+            if sha:
+                break
+    except OSError:
+        pass
+    if not sha:
+        oldest = min(os.path.getmtime(d) for d in docs)
+        sha = _git_out(root, "rev-list", "-1", "--before=%d" % int(oldest), "HEAD")
+    if not sha:
+        return None
+    branch = _git_out(root, "symbolic-ref", "--short", "-q", "HEAD") or "(detached)"
+    stamp = {"branch": branch, "head_sha": sha, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "backfilled": True}
+    try:
+        with open(stamp_path + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump(stamp, fh)
+        os.replace(stamp_path + ".tmp", stamp_path)
+    except OSError:
+        return None
+    return stamp
+
+
 def ensure(root, check_only):
     out = {"root": root, "registered": "ok", "skills": "ok", "graph": "ok", "onboard": "done", "next": None}
     home = os.path.realpath(os.path.expanduser("~"))
@@ -309,6 +359,9 @@ def ensure(root, check_only):
                              "duration_ms": int((time.time() - started) * 1000)})
 
     out["database"] = first_load(root, check_only)
+    stamp = backfill_onboard_stamp(root, check_only)
+    if stamp:
+        out["onboard_stamp"] = "backfilled at %s" % stamp["head_sha"][:7]
     if os.path.exists(os.path.join(root, ".agent-spec", ".onboarding-needed")):
         out["onboard"] = "needed"
         out["next"] = "/agent-spec-onboard"

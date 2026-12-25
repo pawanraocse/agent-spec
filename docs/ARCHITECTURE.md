@@ -198,7 +198,12 @@ also obeys its switch on the Automations page. `--status` prints the last pass.
   not an import. `query --file` counts these callers in the blast radius and marks them
   "runs it by path". They stay out of import stats, cycles and layer checks. A bare common
   name such as `routes.py` does not resolve by name alone.
-- A human summary, `KNOWLEDGE-GRAPH.md`, plus `PROJECT-INDEX.md`.
+- A human summary, `KNOWLEDGE-GRAPH.md`, plus `PROJECT-INDEX.md`. Every build that changes the
+  stack, scale, modules or most-depended files rewrites the Graphify block between the markers in
+  `PROJECT-INDEX.md` and keeps the notes outside them. A file from before the markers gets the
+  block above its first heading and loses its old `## Scale` section.
+- Import cycles as clusters: each strongly connected component of files (Tarjan, sorted order),
+  so the count is the same on every build.
 
 Builds are incremental. Only changed files are reparsed, keyed on the git `HEAD` and index.
 
@@ -272,8 +277,13 @@ The rule itself, on one line, at most 160 characters.
 
 The body is at most 400 B (600 characters is the hard refusal). `[[fact-id]]` links one fact to
 another. The digest injects only the rule line (`rule_line()` cuts at a sentence or word end), so
-the memory block holds about 5 facts instead of 2. `agent-spec-memory.py lint --format` lists
-facts outside the format; consolidation rewrites up to 12 per run.
+the memory block holds about 5 facts instead of 2. `add`, and `promote`, which calls it, put the
+rule first: when the opening line is over 160 characters, the first sentence or clause that states
+a rule (*must, never, only, X not Y*, or an imperative) moves to line 1 and the rest of the
+paragraph follows under **Why:**. Text is moved, never reworded, and no model is used.
+`agent-spec-memory.py reshape --apply` does the same once for stored facts.
+`agent-spec-memory.py lint --format` lists facts outside the format; consolidation rewrites up to
+12 per run.
 
 ### 6.3 The loop
 
@@ -285,7 +295,13 @@ facts outside the format; consolidation rewrites up to 12 per run.
 
 If no model is reachable, nothing applies: the digest shows one latched line asking the
 developer to run `/agent-spec-learn consolidate` in chat, where the chat model plays the
-P2 role. Every run is logged to `.agent-spec/memory/consolidation-runs.jsonl` and `metrics/automation.jsonl`
+P2 role. The same happens, without calling it, when the local model's last 3 runs left nothing
+that lasted (every change undone or none applied). A background run marks a staged candidate
+reviewed only when an action names it (`"staged": N` on a remember, or a `skip`); the rest are
+shown again. Hygiene re-checks pending staged rows against the current guards: a missing-path
+row whose path exists or that points nowhere becomes `stale`, and a one-session friction row
+`expired` after 30 days. A new fact that reverses an active one ("Push to main" against "Never
+push to main") is not counted as already said. Every run is logged to `.agent-spec/memory/consolidation-runs.jsonl` and `metrics/automation.jsonl`
 (`learn-consolidate`). `consolidate --undo <new-id>` restores what a change replaced.
 
 ### 6.4 Positive learning: reinforcement and decay
@@ -404,9 +420,15 @@ version 6. Its main tables:
 1. Trim `graph_stats` to 200 rows.
 2. Drop vectors from other embedding models.
 3. Shrink vectors to float16.
-4. Checkpoint the WAL.
-5. VACUUM when more than 25% of pages are free, or after a shrink.
-6. Write one footprint row per day.
+4. Once a week, merge the search index's segments (`chunks_fts` `optimize`).
+5. Checkpoint the WAL.
+6. VACUUM when more than 25% of pages are free, after a shrink, or after the optimize.
+7. Write one footprint row per day.
+
+Ingest loads only the last 200 lines of `graph/stats-history.jsonl`, so it does not undo step 1.
+The same pass caps `.agent-spec/memory/consolidation-runs.jsonl` like the metrics logs, archives
+`metrics/context-checked/` files after 90 days, and keeps the newest 300 lines of
+`ARCHIVE-INDEX.md` and 400 of `LEARNINGS.md`, appending older lines to `archive/` beside them.
 
 It never creates a database. On this repository it took the file from 34.8 MB to 22.1 MB.
 
@@ -613,7 +635,9 @@ counts of `tight` and `lite` are targets that give way to it.
 Always-on context has three parts:
 
 - **Rule.** `agent-spec.mdc`, under 3,200 B (`<= 2,400 B` target).
-- **Digest.** Cap 2,600 B; 2,493 B here.
+- **Digest.** Cap 2,600 B for facts and status, plus what the resume block uses past its 600 B;
+  about 3,300 B here on 2026-12-25. Lines with nothing to act on (`graph: fresh`, `doctor: OK`, no
+  pipeline) are left out.
 - **Skill descriptions.** One crisp line each (`<= 80 B`).
 
 `agent-spec-tokens.py` measures it, and also measures Cursor transcripts (track A), the harness

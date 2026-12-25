@@ -59,7 +59,7 @@ security self-review snapshot solid-check tech-spec testing trim-noise dense ver
 validation writer debt agent-spec-dense agent-spec-trim-noise \
 agent-spec-doc-coauthoring agent-spec-mcp-builder agent-spec-skill-creator \
 agent-spec-webapp-testing agent-spec-solid-check agent-spec-prompt-audit \
-agent-spec-ai-architect agent-spec-synthesize-routine"
+agent-spec-ai-architect agent-spec-synthesize-routine agent-spec-curate-learning"
 
 usage() {
   sed -n '3,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'

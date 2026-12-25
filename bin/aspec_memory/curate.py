@@ -1,6 +1,6 @@
 """Curation health checks and hub-and-spoke architecture briefs (.agent-spec/ARCHITECT-CONTEXT.md + arch/*.md).
 
-Thin deterministic plumbing only; synthesis belongs to /agent-spec-curate-learning."""
+Thin deterministic plumbing only; synthesis belongs to `/agent-spec-learn health`."""
 import json
 import os
 import re
@@ -45,10 +45,10 @@ ARCH_MASTER_STUB = """# Architect Context
 
 > AI-maintained master brief (keep <= 3 KB). Structure & commands live in `.agent-spec/PROJECT-INDEX.md`;
 > hard project rules live in `.agent-spec/CONSTITUTION.md`. Active facts always win on conflict.
-> Curate with `/agent-spec-curate-learning`.
+> Curate with `/agent-spec-learn health`.
 
 ## Cross-cutting invariants
-- (Run `/agent-spec-curate-learning` to synthesize cross-cutting invariants from memory facts and snapshots.)
+- (Run `/agent-spec-learn health` to synthesize cross-cutting invariants from memory facts and snapshots.)
 
 ## Feature & task briefs (`.agent-spec/arch/`)
 | Brief | Scope / modules | When to read |
@@ -242,6 +242,42 @@ def _file_mtime_date(rel):
         return ""
 
 
+CONSTITUTION = os.path.join(SPEC, "CONSTITUTION.md")
+_BACKTICK = re.compile(r"`([^`\n]+)`")
+_PATHLIKE = re.compile(r"^(?:\./)?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*/?$")
+_FILE_EXT = re.compile(r"\.(?:py|sh|ps1|md|mdc|json|jsonl|toml|ya?ml|ts|tsx|js|sql|txt|cfg|ini)$")
+
+
+def doc_missing_paths(path, repo_files=None):
+    """Backticked repository paths in one onboarding document that no longer exist.
+
+    A token counts as a path when it has a `/` or a file extension, and no spaces, globs or
+    placeholders. A bare file name passes when any repository file has that name. Runtime paths
+    under `.agent-spec/` are skipped: they are made on use and may not exist yet. Found 2026-12-25:
+    CONSTITUTION.md cited three files that were gone and nothing checked it."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return []
+    if repo_files is None:
+        repo_files, _ = _repo_files()
+    bases = {os.path.basename(p) for p in repo_files}
+    missing = []
+    for token in _BACKTICK.findall(text):
+        rel = re.sub(r":\d[\d,-]*$", "", token.strip())
+        if not _PATHLIKE.match(rel) or rel.startswith((".agent-spec/", "~", "/")) or rel in missing:
+            continue
+        rel = rel[2:] if rel.startswith("./") else rel
+        if "/" not in rel.rstrip("/"):
+            if not _FILE_EXT.search(rel) or rel in bases or os.path.exists(os.path.join(ROOT, rel)):
+                continue
+        elif _repo_path_exists(rel.rstrip("/"), repo_files) or any(p.startswith(rel.rstrip("/") + "/") for p in repo_files):
+            continue
+        missing.append(rel)
+    return missing
+
+
 def _arch_check_data(facts=None, links_data=None):
     all_facts = load_facts() if facts is None else facts
     active_by_id = {f["id"]: f for f in all_facts if is_active(f) and f.get("id")}
@@ -274,6 +310,15 @@ def _arch_check_data(facts=None, links_data=None):
     if missing_master_links:
         errors.append("ARCHITECT-CONTEXT.md links missing brief(s): %s"
                       % ", ".join("arch/%s.md" % s for s in missing_master_links))
+
+    stale_paths = {}
+    for doc in (ARCH_MASTER, CONSTITUTION):
+        gone = doc_missing_paths(doc, repo_files) if os.path.isfile(doc) else []
+        if gone:
+            stale_paths[os.path.basename(doc)] = gone
+            errors.append("%s names path(s) that no longer exist: %s"
+                          % (os.path.basename(doc), ", ".join(gone[:10]) + (" and %d more" % (len(gone) - 10)
+                                                                             if len(gone) > 10 else "")))
 
     for brief in iter_arch_briefs():
         rel_path = os.path.relpath(brief["path"], ROOT)
@@ -341,6 +386,7 @@ def _arch_check_data(facts=None, links_data=None):
         "master_bytes": master_bytes,
         "master_over_cap": master_bytes > ARCH_MAX_BYTES,
         "missing_master_links": missing_master_links,
+        "stale_doc_paths": stale_paths,
         "briefs": briefs,
         "errors": errors,
     }

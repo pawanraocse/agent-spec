@@ -4,6 +4,42 @@
 
 Fixes from a review of every automatic feature against a live run on this repository.
 
+- **The project index stays current.** `PROJECT-INDEX.md` was written once and every later build left it
+  alone, so it still said 235 files and version 2.1.0. Each build now rewrites a marked Graphify block
+  (stack, scale, modules, most-depended files) and keeps the notes around it. Import cycles are
+  reported as clusters of files that import one another, so the count no longer moves between 17
+  and 23 on the same tree; this repository has 2 clusters covering 15 files.
+- **The onboarding drift line fires.** A project onboarded before `.onboarded.json` existed had no
+  stamp, so 537 changed files raised no alarm. `agent-spec-ensure.py` now backfills it from the
+  commit `PROJECT-INDEX.md` names, else the last commit before the onboarding documents were written.
+- **arch-check reads `CONSTITUTION.md`.** It names backticked paths in it and in
+  `ARCHITECT-CONTEXT.md` that no longer exist; the doctor shows them. This repository's rule 1 said
+  core scripts never import the platform, which six of them do lazily, and raised false review
+  blockers.
+- **Facts lead with their rule.** A fact over 160 characters on its first line gets the sentence that
+  states its rule, with its *never* or *only*, moved to line 1 and the rest under **Why:**. Text is
+  moved, not reworded. 53 of 68 injected lines here ended in "…" and 20 lost a negation;
+  `agent-spec-memory.py reshape --apply` fixed 29 stored facts.
+- **A model that changes nothing lasting is not asked again.** After 3 runs whose changes were all
+  undone, the background job skips the local model and the digest asks once for
+  `/agent-spec-learn consolidate`. A background run marks a staged candidate reviewed only when an
+  action names it (`"staged": N`, or the new `skip`).
+- **Stale staged rows are retired.** Hygiene marks a missing-path row `stale` when the path exists or
+  it points nowhere, and a one-session friction row `expired` after 30 days.
+- **A reversed rule is no longer a duplicate.** "Push to main directly" was dropped as already said by
+  "Never push to main directly".
+- **`/agent-spec-curate-learning` is gone.** Its health report and brief templates are
+  `/agent-spec-learn health`; the installer removes the old copy.
+- **The database stops growing from search-index churn.** Retention merges the FTS index once a week
+  and then vacuums: on a copy, 25.1 MB became 19.2 MB. Ingest no longer reloads every `graph_stats` row
+  after retention trimmed it to 200.
+- **Bounds for the stores that had none:** `consolidation-runs.jsonl`, `metrics/context-checked/`,
+  `ARCHIVE-INDEX.md` (300 lines) and `LEARNINGS.md` (400 lines). Older lines move to `archive/`.
+- **Upkeep logs the whole ingest error line**, not its first word.
+- **Smaller always-on text.** The digest leaves out `graph: fresh`, `doctor: OK`, the no-pipeline line
+  and the edge and cycle counts. `AGENTS.md` points to `docs/QUICKSTART.md` for install, coexistence
+  and uninstall (1,521 B to 852 B). `agent-spec-tokens.py` counted a hook's text twice and now counts
+  it once.
 - **A handoff keeps the session's main work.** The thread kept the last 8 Done bullets, while a handoff
   lists the most important first, so a 10-bullet list lost its first two. It now keeps the first 8, and
   the digest shows the first one.

@@ -5,7 +5,7 @@ import argparse
 import sys
 
 from .common import SUPERSEDED_GRACE_DAYS, TYPES
-from .store import cmd_add, cmd_index, cmd_lint, cmd_list, cmd_propose, cmd_search, cmd_show
+from .store import cmd_add, cmd_index, cmd_lint, cmd_list, cmd_propose, cmd_reshape, cmd_search, cmd_show
 from .links import (
     cmd_archive_retired,
     cmd_digest,
@@ -93,6 +93,11 @@ def main():
     p = sub.add_parser("show")
     p.add_argument("id")
     p.set_defaults(func=cmd_show)
+
+    p = sub.add_parser("reshape", help="put each fact's rule (and its negation) on line 1, the rest under "
+                       "**Why:**; moves text, never rewords it")
+    p.add_argument("--apply", action="store_true", help="write the changes (default: dry run)")
+    p.set_defaults(func=cmd_reshape)
 
     p = sub.add_parser("lint", help="flag duplicate keys, near-identical bodies, opposing constraints")
     p.add_argument("--format", action="store_true",
