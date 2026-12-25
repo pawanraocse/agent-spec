@@ -511,11 +511,10 @@ def _build_tree_turns(conv_nodes: list[dict]) -> list[dict]:
     """Reconstruct Turn 1..N + tool_call_pair hierarchy from `promptContextUsageTree.nodes`."""
     children_by_parent: dict[str, list[dict]] = {}
     top_seq: list[dict] = []
-    for idx, n in enumerate(conv_nodes):
+    for n in conv_nodes:
         if not isinstance(n, dict):
             continue
         pid = n.get("parentId") or ""
-        node_rec = (idx, n)
         if pid.startswith("tool_call_pair:"):
             children_by_parent.setdefault(pid, []).append(n)
         else:

@@ -139,7 +139,7 @@ def candidates(repo_id, path, want, local):
     for exp_id, (n, row) in latest.items():
         if decided.get(exp_id) == "deprecated":
             continue
-        failed, worked = row.get("failed") or {}, row.get("worked") or {}
+        failed = row.get("failed") or {}
         # H-075: a fail-then-fix line also matches on what failed, so the same error is found again.
         hit = want & (words(row.get("task")) | words("%s %s" % (failed.get("target") or "", failed.get("error") or "")))
         if len(hit) < min_overlap(want):

@@ -84,7 +84,7 @@ def cmd_status(args):
 
     if getattr(args, "output_json", False):
         artifacts = []
-        for i, (gname, gskill, produced, _) in enumerate(GATES):
+        for i, (gname, _skill, produced, _) in enumerate(GATES):
             if produced is None:
                 status = "n/a (code)"
             else:
@@ -104,7 +104,7 @@ def cmd_status(args):
     print("gate:    %d %s   next command: %s" % (gate, name, skill))
     print("")
     print("artifact                 gate  status")
-    for i, (gname, gskill, produced, _) in enumerate(GATES):
+    for i, (gname, _skill, produced, _) in enumerate(GATES):
         if produced is None:
             mark = "n/a (code)"
         else:

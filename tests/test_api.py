@@ -248,6 +248,44 @@ class ApiTest(ApiCase):
         self.assertIn("http://127.0.0.1:8765/", buf.getvalue())
         self.assertNotIn("?token=", buf.getvalue())
 
+    def test_source_fingerprint_covers_every_fast_source(self):
+        # One path per input each FAST_LIVE source reads in ingest.py, written out by hand so a
+        # watch list that drifts from ingest fails here.
+        reads = {
+            "events": ["metrics/events.jsonl"],
+            "memory": ["memory/facts/f1.md", "team-facts/t1.md", "metrics/receipts/r1.json",
+                       "metrics/injections.jsonl", "memory/links.json"],
+            "graph": ["graph/stats-history.jsonl"],
+            "gates": ["sdlc/STATE.json", "pipeline/p1/STATE.json"],
+            "runs": ["runs/r1/run.json", "runs/r1/result.json", "runs/r1/events.jsonl"],
+            "experiences": ["experience.jsonl"],
+            "quarantine": ["metrics/quarantine.jsonl"],
+        }
+        self.assertEqual(sorted(reads), sorted(self.serve.FAST_LIVE))
+        spec = os.path.join(self.project, ".agent-spec")
+        self.assertEqual(self.serve._source_fingerprint(self.project), self.serve._source_fingerprint(self.project))
+        for source, rels in reads.items():
+            for rel in rels:
+                path = os.path.join(spec, *rel.split("/"))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                for content in ("{}\n", '{"changed": true}\n'):  # create, then rewrite in place
+                    with self.subTest(source=source, path=rel, content=content):
+                        before = self.serve._source_fingerprint(self.project)
+                        with open(path, "w", encoding="utf-8") as fh:
+                            fh.write(content)
+                        self.assertNotEqual(before, self.serve._source_fingerprint(self.project))
+
+    def test_ingest_failsoft_logs_source_error_once(self):
+        import io
+        from unittest import mock
+        from aspec_platform import ingest
+        self.serve._SYNC_WARNED.clear()
+        err = io.StringIO()
+        with mock.patch.object(ingest, "run", side_effect=[{"memory": {"errors": 2}}, {"memory": {"errors": 3}}]), \
+             mock.patch("sys.stderr", err):
+            self.serve._ingest_failsoft(self.project, ["memory"])
+            self.serve._ingest_failsoft(self.project, ["memory"])
+        self.assertEqual(err.getvalue().count("dashboard sync memory reported"), 1)
 
 
 if __name__ == "__main__":

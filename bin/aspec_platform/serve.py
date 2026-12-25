@@ -8,6 +8,7 @@ thread runs incremental ingest (see `start_platform_sync`).
 """
 from __future__ import annotations
 
+import glob
 import hmac
 import html
 import mimetypes
@@ -915,20 +916,65 @@ def make_server(project: str, host: str = "127.0.0.1", port: int = 8765, token=N
     return server, token
 
 
+# Inputs each fast source reads, as globs under `.agent-spec/` (keep in step with ingest.py).
+# A change to any match, or a match appearing or vanishing, re-ingests the fast sources.
+_LIVE_INPUTS = {
+    "events": ("metrics/events.jsonl",),
+    "memory": ("memory/facts/*.md", "memory/facts/facts/*.md", "team-facts/*.md", "team-facts/facts/*.md",
+               "metrics/receipts/*.json", "metrics/injections.jsonl", "memory/links.json"),
+    "graph": ("graph/stats-history.jsonl",),
+    "gates": ("sdlc/STATE.json", "pipeline/*/STATE.json"),
+    "runs": ("runs/*/run.json", "runs/*/result.json", "runs/*/events.jsonl"),
+    "experiences": ("experience.jsonl",),
+    "quarantine": ("metrics/quarantine.jsonl",),
+}
+FAST_LIVE = list(_LIVE_INPUTS)
+_SYNC_WARNED: set[str] = set()
+
+
+def _source_fingerprint(project: str) -> tuple:
+    """Stat-only snapshot of every fast-source input (`_LIVE_INPUTS`); reads no file contents."""
+    spec = common.agent_spec_dir(project)
+    parts = []
+    for patterns in _LIVE_INPUTS.values():
+        for pattern in patterns:
+            entries = []
+            for path in sorted(glob.glob(os.path.join(spec, *pattern.split("/")))):
+                try:
+                    st = os.stat(path)
+                except OSError:
+                    continue
+                entries.append((os.path.relpath(path, spec), st.st_mtime_ns, st.st_size))
+            parts.append((pattern, tuple(entries)))
+    return tuple(parts)
+
+
+def _warn_once(key: str, message: str) -> None:
+    if key not in _SYNC_WARNED:
+        _SYNC_WARNED.add(key)
+        print("warning: " + message, file=sys.stderr)
+
+
 def _ingest_failsoft(project: str, what: list[str]) -> None:
-    """Incremental ingest for the dashboard; errors must not stop the server."""
+    """Incremental ingest for the dashboard. Errors never stop the server; each source warns once."""
     try:
         from . import ingest
-        ingest.run(project, what)
-    except Exception:  # noqa: BLE001 — unreadable files or a busy db must never stop the server
-        pass
+        for name, res in ingest.run(project, what).items():
+            if res.get("errors"):
+                _warn_once(name, "dashboard sync %s reported %s error(s)" % (name, res["errors"]))
+    except Exception as exc:  # noqa: BLE001 — unreadable files or a busy db must never stop the server
+        _warn_once(type(exc).__name__, "dashboard sync failed (%s): %s" % (type(exc).__name__, exc))
 
 
 def start_platform_sync(project: str, every: float = 60.0):
-    """Background loop: hook-log backfill + full incremental ingest (`ingest all`).
+    """Background loop: watch `.agent-spec/` for live changes and run incremental ingest.
 
-    Live traces still tail `events.jsonl` over SSE; ingest persists the same data for SQL views
-    (memory, graph, Today, and so on) without a manual `agent-spec-platform.py ingest`.
+    Fast project sources (`FAST_LIVE`, ~100 ms) re-ingest within `AGENT_SPEC_SERVE_WATCH_S` s
+    (default 5) of a change to an input on disk, and on every `every` s pass as a fallback, so the
+    SQLite DB shows new facts, events, receipts, graph stats, runs and gates almost at once. Slower
+    sources run on calmer cadences so idle repos do not thrash CPU or hold SQLite write locks:
+    `traces` and `transcripts` every `every` s, `index` after a fast-source change or every
+    5 x `every` s.
     `AGENT_SPEC_SERVE_INGEST=0` skips ingest (hook backfill only).
     `AGENT_SPEC_HOOK_LOG_BACKFILL=0` skips hook backfill."""
     import threading
@@ -938,34 +984,60 @@ def start_platform_sync(project: str, every: float = 60.0):
     ingest_on = os.environ.get("AGENT_SPEC_SERVE_INGEST", "1") != "0"
     if not hook_on and not ingest_on:
         return None
+    try:
+        watch_every = max(0.5, float(os.environ.get("AGENT_SPEC_SERVE_WATCH_S", "5")))
+    except ValueError:
+        watch_every = 5.0
 
     package = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     events = os.path.join(common.agent_spec_dir(project), "metrics", "events.jsonl")
 
     def loop():
         hook = hook_logs.load_hook(project, package) if hook_on else None
-        first_pass = True
-        while True:
-            if first_pass and ingest_on:
-                # Populate traces + memory immediately on bind so Today, Impact, and Chats
-                # show token savings and conversations before slower hook-log parsing & index.
-                _ingest_failsoft(project, ["traces", "memory", "events", "runs"])
-            # Warm doctor right away in its own thread; warm hook coverage right after backfill
-            # so hook_logs._PARSE_CACHE is populated once instead of parsed by two threads.
-            if first_pass:
-                platform_data.api_doctor(project, wait=False)
+
+        def backfill():
             if hook:
                 try:
                     hook_logs.backfill(hook_logs.harvest(project), events, hook)
                 except Exception:  # noqa: BLE001 — a log we cannot parse must never stop the server
                     pass
-            if first_pass:
-                platform_data.warm_status(project)
-            first_pass = False
+
+        # Taken before the first ingest: whatever backfill appends is caught on the first tick.
+        last_fp = _source_fingerprint(project) if ingest_on else None
+        dirty = False
+        if ingest_on:
+            # Populate fast live views + traces immediately on bind before slower index/transcripts.
+            _ingest_failsoft(project, FAST_LIVE + ["traces"])
+        # Warm doctor right away in its own thread; warm hook coverage right after backfill
+        # so hook_logs._PARSE_CACHE is populated once instead of parsed by two threads.
+        platform_data.api_doctor(project, wait=False)
+        backfill()
+        platform_data.warm_status(project)
+        if ingest_on:
+            _ingest_failsoft(project, ["transcripts", "index"])
+        last_full = last_index = time.monotonic()
+        while True:
+            time.sleep(min(watch_every, every))
+            now = time.monotonic()
+            full = now - last_full >= every
             if ingest_on:
-                # Incremental only; `ingest --rebuild` stays an explicit CLI step (DEC-04).
-                _ingest_failsoft(project, ["all"])
-            time.sleep(every)
+                fp = _source_fingerprint(project)
+                changed, last_fp = fp != last_fp, fp
+                dirty = dirty or changed
+                if changed and not full:
+                    _ingest_failsoft(project, FAST_LIVE)
+            if not full:
+                continue
+            backfill()
+            if ingest_on:
+                # Fast sources run on every full pass too, so an input `_LIVE_INPUTS` misses still
+                # lands within `every` s, as it did before the watcher.
+                todo = FAST_LIVE + ["traces", "transcripts"]
+                if dirty or now - last_index >= 5 * every:
+                    todo.append("index")
+                    last_index, dirty = now, False
+                _ingest_failsoft(project, todo)
+            last_full = now
 
     t = threading.Thread(target=loop, name="platform-sync", daemon=True)
     t.start()

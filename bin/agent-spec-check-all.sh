@@ -37,7 +37,7 @@ echo "== agent-spec check-all"
 step "pytest"        python3 -m pytest ${CI:+-v} -q -o faulthandler_timeout=300 tests
 step "selftest"      bash bin/agent-spec-selftest.sh
 step "lint-refs"     python3 bin/agent-spec-lint-refs.py --strict
-step "project copy"  bash -c 'diff -rq --exclude=__pycache__ bin/aspec_platform .agent-spec/bin/aspec_platform 2>/dev/null || [ ! -d .agent-spec/bin/aspec_platform ]'
+step "project copy"  bash -c 'rc=0; for p in aspec_platform aspec_memory graphify-cli.py; do [ ! -e ".agent-spec/bin/$p" ] || diff -rq --exclude=__pycache__ --exclude=.ui-src-tree "bin/$p" ".agent-spec/bin/$p" || rc=1; done; exit $rc'
 if [ "${SKIP_UI:-0}" != "1" ]; then
   if [ ! -d ui-src/node_modules ]; then
     step "npm ci"    bash -c 'cd ui-src && npm ci --no-audit --no-fund'

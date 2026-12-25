@@ -38,7 +38,8 @@ describe("run page cost and critical path (H-072)", () => {
     const { getByTestId, getByRole } = mount();
     await waitFor(() => expect(getByTestId("critical-path")).toBeTruthy());
     fireEvent.click(getByRole("button", { name: "agent-spec-search, on the critical path" }));
-    expect(getByTestId("step-writes").textContent).toContain("blast radius of src/y.py");
+    // The step detail renders after the click resolves; wait for it instead of racing it.
+    await waitFor(() => expect(getByTestId("step-writes").textContent).toContain("blast radius of src/y.py"));
     expect(getByTestId("step-waited").textContent).toMatch(/Read\s*shares src\/y\.py/);
   });
 });

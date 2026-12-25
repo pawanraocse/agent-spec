@@ -673,7 +673,7 @@ def _session_detail(composer_id, project: str | None = None):
                 # Extract subagent prompt and response from cursorDiskKV
                 s_prompt = ""
                 s_response = ""
-                for bk, bv in [r for r in _bubble_rows(c, sub_cid) if r[1] and "text" in str(r[1])]:
+                for _key, bv in [r for r in _bubble_rows(c, sub_cid) if r[1] and "text" in str(r[1])]:
                     try:
                         bd = json.loads(bv)
                         if bd.get("type") == 1 and not s_prompt:
