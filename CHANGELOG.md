@@ -4,6 +4,26 @@
 
 Fixes from a review of every automatic feature against a live run on this repository.
 
+- **Claude Code chats feed the memory loop.** Only Cursor hooks wrote the rows that reinforcement,
+  standing instructions and friction read, so no Claude Code chat taught the project anything:
+  the last injection row was from 2026-12-14. A new upkeep step, `agent-spec-claude-ingest.py`
+  (switch `claude-ingest`), reads the new part of each Claude Code transcript of the project
+  and writes the digest's facts, the typed prompts, and each tool call with its outcome, in the
+  Cursor hooks' row shapes. Harness text (system reminders, slash-command wrappers, compaction
+  summaries) and our own hook's nudges are skipped. On this repository's 4 transcripts it found
+  16 prompts, 602 tool events, 8 failures and 10 digest injections.
+- **`./install.sh` links Claude Code to this clone** when `~/.claude` exists (`--no-claude-code` skips it). `~/.claude/hooks` held a
+  hand-edited copy of a hook deleted in November, with no secret-path check, so `cat .env` reached
+  the model. Install now links the hooks, the output style and the skills instead of copying them,
+  drops the Cursor-only skills and dead links, and replaces only our entries in
+  `~/.claude/settings.json`. The output style now sets `keep-coding-instructions: true`.
+- **The session-start hook answers Claude Code.** It returns `hookSpecificOutput.additionalContext`
+  for Claude Code and nothing on `source: "resume"`, since a resumed chat already holds its digest
+  (about 3.3 KB a resume). The preToolUse hook now gives Claude Code its own answer shape outside
+  a project too.
+- **`AGENTS.md` names when to delegate:** a sweep of 3 or more files to `agent-spec-search`, a
+  suite or build to `agent-spec-verify`.
+
 - **The project index stays current.** `PROJECT-INDEX.md` was written once and every later build left it
   alone, so it still said 235 files and version 2.1.0. Each build now rewrites a marked Graphify block
   (stack, scale, modules, most-depended files) and keeps the notes around it. Import cycles are

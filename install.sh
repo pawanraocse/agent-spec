@@ -15,6 +15,8 @@
 #   ./install.sh --project-skills        # also copy skills into <workspace>/.cursor/skills
 #   ./install.sh --copy-framework-docs   # copy personas/standards/templates into .agent-spec/
 #                                        #   instead of linking them to this clone
+#   ./install.sh --no-claude-code        # skip linking ~/.claude hooks, output style and skills
+#                                        #   to this clone (done by default when ~/.claude exists)
 #
 # Upgrade vs preserve: docs/QUICKSTART.md.
 # Never modifies .env or secrets. No git init.
@@ -47,6 +49,10 @@ PROJECT_SKILLS="false"
 LEAN="false"
 WITH_INTERNAL="false"
 FORCE="false"
+CLAUDE_CODE="auto"
+CLAUDE_HOME="${HOME}/.claude"
+# Cursor-only skills: they drive Cursor's own chat or hooks, so Claude Code gets no link to them.
+CLAUDE_SKIP_SKILLS="agent-spec-compact agent-spec-hook-probe"
 FORCE_REINDEX="false"
 SKILLS_ONLY="false"
 declare -a REGISTER_PROJECTS=()
@@ -62,7 +68,7 @@ agent-spec-webapp-testing agent-spec-solid-check agent-spec-prompt-audit \
 agent-spec-ai-architect agent-spec-synthesize-routine agent-spec-curate-learning"
 
 usage() {
-  sed -n '3,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '3,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
@@ -75,6 +81,8 @@ while [ $# -gt 0 ]; do
     --with-internal)  WITH_INTERNAL="true"; shift ;;
     --force)          FORCE="true"; shift ;;
     --force-reindex)  FORCE_REINDEX="true"; shift ;;
+    --claude-code)    CLAUDE_CODE="true"; shift ;;
+    --no-claude-code) CLAUDE_CODE="false"; shift ;;
     --register)
       shift
       [ $# -gt 0 ] || { echo "ERROR: --register requires a workspace path" >&2; exit 1; }
@@ -455,6 +463,7 @@ EOF
   cp "${REPO_DIR}/bin/agent-spec-doctor.py" "${project_root}/.agent-spec/bin/agent-spec-doctor.py"
   cp "${REPO_DIR}/bin/agent-spec-receipt.py" "${project_root}/.agent-spec/bin/agent-spec-receipt.py"
   cp "${REPO_DIR}/bin/agent-spec-roi.py"     "${project_root}/.agent-spec/bin/agent-spec-roi.py"
+  cp "${REPO_DIR}/bin/agent-spec-claude-ingest.py" "${project_root}/.agent-spec/bin/agent-spec-claude-ingest.py"
   # Phase 2 platform (stdlib only, DEC-12): blast-radius/run CLIs + data layer package.
   # The Ollama agent ships too: without it the dashboard Console has no free local backend in a
   # registered project (agent_exec.OLLAMA_AGENT resolves next to aspec_platform/).
@@ -604,6 +613,59 @@ if [ "$SKIP_HARNESS" = "false" ] && [ -n "${PYTHON}" ]; then
     ( cd "$p" && "${PYTHON}" ./.agent-spec/bin/agent-spec-doctor.py --project "$p" ) || true
     echo ""
   done
+fi
+
+# ---------------------------------------------------------------------------
+# 3. Claude Code (on when ~/.claude exists; --no-claude-code skips): links, never copies. A copy is what went stale before: the
+#    ~/.claude hook was a hand-edited copy of one deleted in 2026-11 (review 2026-12-25).
+# ---------------------------------------------------------------------------
+link_claude_code() {
+  local hooks="${CLAUDE_HOME}/hooks" styles="${CLAUDE_HOME}/output-styles" skills="${CLAUDE_HOME}/skills"
+  mkdir -p "${hooks}" "${styles}" "${skills}"
+  ln -sfn "${REPO_DIR}/hooks/cursor-session-start.py" "${hooks}/agent-spec-session-start.py"
+  ln -sfn "${REPO_DIR}/hooks/cursor-pre-tool-use.py"   "${hooks}/agent-spec-pre-tool-use.py"
+  ln -sfn "${REPO_DIR}/bin/agent-spec-digest.py"       "${hooks}/agent-spec-digest.py"
+  # The shell wrapper older setups registered; ours only (it names the agent-spec hook).
+  if [ -f "${hooks}/agent-spec-session-start.sh" ] && [ ! -L "${hooks}/agent-spec-session-start.sh" ] \
+     && grep -q "agent-spec SessionStart hook" "${hooks}/agent-spec-session-start.sh" 2>/dev/null; then
+    rm -f "${hooks}/agent-spec-session-start.sh"
+  fi
+  local style="${styles}/agent-spec.md"
+  if [ -f "${style}" ] && [ ! -L "${style}" ] && ! cmp -s "${style}" "${REPO_DIR}/templates/claude-output-style.md"; then
+    cp "${style}" "${style}.agent-spec.bak"
+  fi
+  ln -sfn "${REPO_DIR}/templates/claude-output-style.md" "${style}"
+  local linked=0 dropped=0 name
+  for dir in "${CURSOR_SKILLS}"/agent-spec*/; do
+    [ -f "${dir}SKILL.md" ] || continue
+    name="$(basename "${dir}")"
+    case " ${CLAUDE_SKIP_SKILLS} " in *" ${name} "*) continue ;; esac
+    # Never replace a real folder: only a link of ours, or nothing.
+    if [ ! -e "${skills}/${name}" ] || [ -L "${skills}/${name}" ]; then
+      ln -sfn "${CURSOR_SKILLS}/${name}" "${skills}/${name}"
+      linked=$((linked + 1))
+    fi
+  done
+  for link in "${skills}"/agent-spec*; do
+    [ -L "${link}" ] || continue
+    name="$(basename "${link}")"
+    case " ${CLAUDE_SKIP_SKILLS} " in *" ${name} "*) rm -f "${link}"; dropped=$((dropped + 1)); continue ;; esac
+    [ -e "${link}" ] || { rm -f "${link}"; dropped=$((dropped + 1)); }  # its skill is gone
+  done
+  if [ -n "${PYTHON}" ]; then
+    "${PYTHON}" "${REPO_DIR}/hooks/merge-claude-settings.py" "${CLAUDE_HOME}/settings.json" \
+      || echo -e "  ⚠️  ${CLAUDE_HOME}/settings.json not updated"
+  fi
+  echo -e "  ${GREEN}✓${NC} Claude Code: hooks and output style linked to ${REPO_DIR}; ${linked} skill link(s), ${dropped} removed"
+}
+
+if [ "${CLAUDE_CODE}" = "auto" ]; then
+  if [ -d "${CLAUDE_HOME}" ]; then CLAUDE_CODE="true"; else CLAUDE_CODE="false"; fi
+fi
+if [ "${CLAUDE_CODE}" = "true" ]; then
+  echo -e "${YELLOW}Claude Code → ${CLAUDE_HOME}${NC}"
+  link_claude_code
+  echo ""
 fi
 
 echo -e "${GREEN}Done.${NC} Skills are in ${CURSOR_SKILLS}"

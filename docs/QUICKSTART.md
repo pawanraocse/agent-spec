@@ -48,6 +48,16 @@ Harness on an app workspace (rules / hooks / `.agent-spec/`):
 
 Registering runs the doctor at the end and prints any fix commands.
 
+Claude Code (desktop or CLI) needs nothing more: when `~/.claude` exists, `./install.sh` links
+it to this clone as well (`--no-claude-code` skips this). It links, never copies, so an update to this clone reaches Claude Code at once:
+`~/.claude/hooks/agent-spec-session-start.py` and `agent-spec-pre-tool-use.py` point at this
+clone's hooks, `~/.claude/output-styles/agent-spec.md` at `templates/claude-output-style.md`,
+and each skill in `~/.cursor/skills` gets a link in `~/.claude/skills`, except the Cursor-only
+`agent-spec-compact` and `agent-spec-hook-probe`. A link whose skill is gone is removed; a real
+folder is never touched. Only our two entries in `~/.claude/settings.json` are replaced (the
+first change keeps `settings.json.agent-spec.bak`). Upkeep then reads this project's Claude Code
+transcripts at each session end, so those chats feed the memory loop too.
+
 ## Windows
 
 Full harness needs a POSIX shell. Supported paths:
@@ -184,7 +194,9 @@ The doctor warns when a workspace's stamped harness version differs from the pac
 ./uninstall.sh --full          # skills + all registered workspaces' our .cursor bits
 ```
 
-`.agent-spec/` project history is left intact.
+`.agent-spec/` project history is left intact. To take the Claude Code entries out, run
+`python3 hooks/merge-claude-settings.py ~/.claude/settings.json --remove` and delete the
+`agent-spec*` links in `~/.claude/hooks`, `~/.claude/skills` and `~/.claude/output-styles`.
 
 ## Adoption checklist (paste into Confluence)
 

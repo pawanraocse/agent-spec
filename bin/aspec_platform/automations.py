@@ -36,6 +36,8 @@ REGISTRY: list[dict] = [
      "kind": "script", "replaces": "graphify-mesh.py remove <id> && graphify-mesh.py build", "env": None},
     {"id": "snapshot-rotate", "title": "Rotate the session snapshot", "trigger": "sessionEnd",
      "kind": "script", "replaces": "agent-spec-memory.py rotate after each snapshot", "env": None},
+    {"id": "claude-ingest", "title": "Read Claude Code transcripts", "trigger": "sessionEnd; chat start when a day has passed",
+     "kind": "script", "replaces": "nothing: without it Claude Code chats feed no reinforcement, standing instructions or friction", "env": None},
     {"id": "memory-hygiene", "title": "Archive retired facts, roll up old snapshots", "trigger": "sessionEnd",
      "kind": "script", "replaces": "agent-spec-memory.py prune and filing old snapshot archives by hand", "env": None},
     {"id": "snapshot-retention", "title": "Distil old snapshot archives", "trigger": "sessionEnd, month files 30 days after the month ends",

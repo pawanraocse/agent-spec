@@ -17,4 +17,5 @@ with `./check-install.sh`; after an update, start a new chat.
    `./.agent-spec/bin/agent-spec-digest.py`.
 2. Follow `.cursor/rules/agent-spec.mdc` (always apply).
 3. Skills: `/agent-spec-*` from `~/.cursor/skills/` (on demand).
-4. Subagents: Task → `agent-spec-search` / `agent-spec-verify` under `.cursor/agents/`.
+4. Delegate: a sweep of 3 or more files → `agent-spec-search`; a test suite or build →
+   `agent-spec-verify` (Task in Cursor, Agent in Claude Code; defined in `.cursor/agents/`).

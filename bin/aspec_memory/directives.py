@@ -25,10 +25,12 @@ import re
 
 from .common import (
     CONFLICT_SIMILARITY,
+    METRICS,
     SPEC,
     _NO_AUTOSTART,
     _is_negative,
     _jaccard,
+    _jsonl,
     _now,
     _topic,
     _write_atomic,
@@ -129,6 +131,11 @@ def _asks(mod, root):
         rows += [(t["conversation_id"], h) for h in t.get("history") or []]
     out = [(str(h.get("ts")), chat, str((h.get("item") or {}).get("prompt") or ""))
            for chat, h in rows if h.get("kind") == "ask" and isinstance(h.get("item"), dict)]
+    # Claude Code chats have no prompt hook; agent-spec-claude-ingest.py logs their prompts to
+    # events.jsonl (review 2026-12-25: standing instructions had never run).
+    for row in _jsonl(os.path.join(METRICS, "events.jsonl")):
+        if row.get("event") == "beforeSubmitPrompt" and row.get("source") == "claude-transcript" and row.get("prompt"):
+            out.append((str(row.get("ts")), str(row.get("conversation_id") or ""), str(row["prompt"])))
     return sorted(out, key=lambda r: r[0])
 
 

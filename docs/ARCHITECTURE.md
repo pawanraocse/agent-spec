@@ -183,7 +183,11 @@ When the resumed chat is older than one that has finished since, the digest name
 ### 4.2 Background upkeep
 
 `agent-spec-upkeep.py` runs, in order: `update` (chat end only: re-registers when the clone's `VERSION`
-differs from the project's stamp), `rotate`, `hygiene`, `retain`, `ingest`. Each step is its own process
+differs from the project's stamp), `rotate`, `claude`, `hygiene`, `retain`, `ingest`. `claude`
+(`agent-spec-claude-ingest.py`) reads the new part of each Claude Code transcript of the project
+from the byte offset in `.agent-spec/metrics/claude-ingest.json`, and appends typed prompts and
+tool calls to `events.jsonl` and digest facts to `injections.jsonl`, in the Cursor hooks' shapes
+with `"source": "claude-transcript"`; a session quiet for 30 minutes gets friction staging. Each step is its own process
 with a time limit, so one failure does not stop the next. Three things start it, always detached: the
 sessionEnd hook, the digest when the last pass is over 24 h old, and `agent-spec-ensure.py` on setup.
 A lock prevents overlap and expires after 30 minutes. `AGENT_SPEC_UPKEEP=0` turns it off; every step

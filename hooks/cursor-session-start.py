@@ -5,6 +5,12 @@ MARKER: agent-spec:sessionStart
 
 Injects the project digest via {"additional_context": ...}. Fail-open: always
 prints valid JSON. Safe outside an agent-spec project (empty {}).
+
+Claude Code runs the same file (`./install.sh --claude-code` links it as
+~/.claude/hooks/agent-spec-session-start.py). Its payload names the event "SessionStart", and
+the answer goes in hookSpecificOutput.additionalContext. A resumed Claude Code session already
+holds the digest it was shown, so `source: "resume"` gets none: about 3.3 KB saved per resume
+(review 2026-12-25). A compaction (`source: "compact"`) gets a fresh one.
 """
 import json
 import os
@@ -70,6 +76,11 @@ def main():
     except Exception:
         payload = {}
 
+    claude = payload.get("hook_event_name") == "SessionStart"
+    if claude and payload.get("source") == "resume":
+        sys.stdout.write("{}")
+        return 0
+
     # Prefer project bin; fall back to sibling digest in this hooks dir.
     candidates = [
         os.path.join(os.getcwd(), ".agent-spec", "bin", "agent-spec-digest.py"),
@@ -91,7 +102,13 @@ def main():
         text = mod.build_digest()
         if text:
             record_injection(payload, text)
-        sys.stdout.write(json.dumps({"additional_context": text} if text else {}))
+        if not text:
+            sys.stdout.write("{}")
+        elif claude:
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                                                "additionalContext": text}}))
+        else:
+            sys.stdout.write(json.dumps({"additional_context": text}))
     except Exception:
         sys.stdout.write("{}")
     return 0

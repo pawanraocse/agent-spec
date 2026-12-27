@@ -624,6 +624,10 @@ def main():
         raw = sys.stdin.buffer.read(MAX_STDIN).decode("utf-8", "replace")
     except Exception:
         raw = ""
+    try:  # first: outside a project too, Claude Code must get its own answer shape (or none)
+        _GUARD_CTX["claude"] = json.loads(raw).get("hook_event_name") == "PreToolUse"
+    except Exception:
+        pass
     try:
         hit = quarantine_hit(raw)
     except Exception:

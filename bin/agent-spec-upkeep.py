@@ -24,6 +24,7 @@ always exits 0 from a hook.
 """
 import argparse
 import json
+import re
 import os
 import subprocess
 import sys
@@ -36,6 +37,8 @@ LOCK_STALE_S = 1800
 STEPS = {
     "update": ("register", "agent-spec-ensure.py", [], 300),
     "rotate": ("snapshot-rotate", "agent-spec-memory.py", ["rotate"], 60),
+    # Before hygiene, so reinforcement, standing instructions and friction see Claude Code chats.
+    "claude": ("claude-ingest", "agent-spec-claude-ingest.py", [], 300),
     "hygiene": ("memory-hygiene", "agent-spec-memory.py", ["hygiene", "--log"], 1500),
     "retain": ("log-retention", "agent-spec-platform.py", ["retain", "--apply", "--project", "."], 120),
     "ingest": ("db-ingest", "agent-spec-platform.py", ["ingest", "--project", "."], 900),
@@ -124,6 +127,8 @@ def _did(step, out):
     last = (out.strip().splitlines() or [""])[-1]
     if step == "ingest":
         return "database loaded"
+    if step == "claude":
+        return last if re.search(r"; [1-9]\d* prompt|[1-9]\d* event", last) else None
     if step == "rotate":
         return last if last.startswith(("archived ", "moved ")) else None
     if step == "retain":
