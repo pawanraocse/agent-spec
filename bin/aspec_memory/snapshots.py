@@ -25,6 +25,7 @@ from .common import (
     SNAPSHOT_KEEP,
     SPEC,
     STAGED,
+    with_staged_lock,
     TYPES,
     _automation_enabled,
     _jsonl,
@@ -762,6 +763,7 @@ def retain_snapshots(older_than_days=RETAIN_DAYS, dry_run=False, stage=True):
     return res
 
 
+@with_staged_lock
 def _stage_learnings(fresh):
     """Queue the strongest new bullets (corrections first, then gotchas, constraints, decisions;
     newest first within a kind) in staged-candidates.jsonl, where P2 reads them and proposes the

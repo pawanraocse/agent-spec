@@ -3,8 +3,9 @@
 
 Usage: merge-claude-settings.py <settings.json> [--remove]
 
-Our entries are found by the command naming `agent-spec-session-start` or
-`agent-spec-pre-tool-use`; they are replaced, and every other hook and setting is kept as it is.
+Our hooks are found by the command naming `agent-spec-session-start` or
+`agent-spec-pre-tool-use`; they are replaced, and every other hook (also one in the same entry
+as ours) and setting is kept as it is.
 `--remove` drops ours only. The file is written atomically, with the previous version kept as
 `settings.json.agent-spec.bak` the first time. Exit 0 when the file is as wanted.
 """
@@ -19,15 +20,24 @@ PRE_TOOL_MATCHER = "Read|Write|Edit|Bash"
 OURS = ("agent-spec-session-start", "agent-spec-pre-tool-use")
 
 
-def _ours(entry):
-    return any(isinstance(h, dict) and any(m in str(h.get("command") or "") for m in OURS)
-               for h in (entry.get("hooks") or []))
+def _is_ours(hook):
+    return isinstance(hook, dict) and any(m in str(hook.get("command") or "") for m in OURS)
+
+
+def _without_ours(entry):
+    """`entry` without our hooks, or None when nothing else was in it. A hook someone put in the
+    same entry as ours stays (review of 9a199f6: the whole entry used to go)."""
+    hooks = entry.get("hooks")
+    if not isinstance(hooks, list) or not any(_is_ours(h) for h in hooks):
+        return entry
+    rest = [h for h in hooks if not _is_ours(h)]
+    return dict(entry, hooks=rest) if rest else None
 
 
 def merge(settings, remove=False):
     hooks = settings.setdefault("hooks", {})
     for event in ("SessionStart", "PreToolUse"):
-        kept = [e for e in hooks.get(event) or [] if isinstance(e, dict) and not _ours(e)]
+        kept = [e for e in (_without_ours(e) for e in hooks.get(event) or [] if isinstance(e, dict)) if e]
         if not remove:
             if event == "SessionStart":
                 kept.append({"hooks": [{"type": "command", "command": SESSION_START, "timeout": 10}]})

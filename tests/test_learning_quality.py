@@ -62,6 +62,17 @@ def test_reshape_moves_the_negated_rule_first_and_keeps_every_word():
     assert not store.rule_line(out).endswith("…")
 
 
+def test_reshape_never_cuts_the_condition_a_rule_holds_under():
+    """Review of c068280: "When X: never Y" became the rule line "Never Y", which reads as always."""
+    for body in (
+        "When AGENT_SPEC_UPKEEP is set to 0 on a shared CI runner with several checkouts in parallel: never "
+        "start the background upkeep from the digest, because two passes would race on the lock file.",
+        "If the dashboard is open while a release build runs in another terminal on the same checkout; the "
+        "build must not touch ui/dist, since the live server serves straight from that folder to every tab.",
+    ):
+        assert store.crux_reshape(body) == body, body
+
+
 def test_reshape_leaves_short_or_ruleless_bodies_and_never_changes_case():
     short = "Never block the stop hook on the graph build."
     assert store.crux_reshape(short) == short
@@ -165,3 +176,30 @@ def test_background_run_marks_only_the_staged_rows_an_action_names():
                 "print(r['staged_reviewed'])")
         assert py(t, code).strip() == "1"
         assert [json.loads(line)["status"] for line in open(path)] == ["pending", "pending", "reviewed"]
+
+
+def test_every_staged_writer_waits_for_the_shared_lock():
+    """Review of c068280: five writers rewrote staged-candidates.jsonl without a lock, so the stop
+    hook's friction row could be lost to a hygiene or consolidation pass running at the same time."""
+    writers = {
+        "receipt": ("import importlib.util, os\n"
+                    "s = importlib.util.spec_from_file_location('r', %r)\n"
+                    "m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+                    "m.stage_candidates(os.getcwd(), 's1', 'task', ['Use ranged reads for large files.'])\n")
+                   % os.path.join(BIN, "agent-spec-receipt.py"),
+        "hygiene": "from aspec_memory import consolidate\nconsolidate.recheck_staged()\n",
+        "retention": "from aspec_memory import snapshots\nsnapshots._stage_learnings([('gotcha', 'x', 'n')])\n",
+    }
+    for name, code in writers.items():
+        with tempfile.TemporaryDirectory() as t:
+            lock = os.path.join(t, ".agent-spec", "memory", "staged-candidates.jsonl.lock")
+            os.makedirs(os.path.dirname(lock))
+            holder = subprocess.Popen([sys.executable, "-c", (
+                "import fcntl, time\nfh = open(%r, 'a+')\nfcntl.flock(fh, fcntl.LOCK_EX)\n"
+                "print('held', flush=True)\ntime.sleep(1.2)\n") % lock], stdout=subprocess.PIPE, text=True)
+            assert holder.stdout.readline().strip() == "held"
+            began = time.time()
+            py(t, code)
+            waited = time.time() - began
+            holder.wait()
+            assert waited >= 0.5, "%s did not wait for the lock (%.2fs)" % (name, waited)

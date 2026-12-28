@@ -1,6 +1,7 @@
 """Paths, fact files, team facts, shared helpers, and the duplicate/conflict lint.
 
 Split from bin/agent-spec-memory.py (H-083); the command line is unchanged."""
+import functools
 import hashlib
 import json
 import os
@@ -292,6 +293,33 @@ def _jsonl(path):
     except OSError:
         return
 STAGED = os.path.join(SPEC, "memory", "staged-candidates.jsonl")
+# Every writer of staged-candidates.jsonl reads, changes and rewrites the whole file: the stop
+# hook (receipt friction, each turn), hygiene (re-check), consolidation and snapshot retention.
+# Without one lock two of them racing lost a row (review of c068280). Same lock file in
+# agent-spec-receipt.py, which runs outside this package.
+_STAGED_HELD = [0]
+
+
+def with_staged_lock(fn):
+    """Run `fn` holding the staged-candidates lock (flock; best effort where fcntl is missing).
+    Re-entrant within one process, so a locked writer may call another."""
+    @functools.wraps(fn)
+    def locked(*args, **kwargs):
+        if _STAGED_HELD[0]:
+            return fn(*args, **kwargs)
+        os.makedirs(os.path.dirname(STAGED), exist_ok=True)
+        with open(STAGED + ".lock", "a+") as lock:
+            try:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            except (ImportError, OSError):
+                pass
+            _STAGED_HELD[0] += 1
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                _STAGED_HELD[0] -= 1
+    return locked
 # At this many active facts, whatever writes one (a Cursor chat, Claude Code, the CLI) starts a
 # detached consolidation run at once instead of waiting for Cursor's sessionEnd:
 # similar facts are merged, redundant ones retired, and the rest trimmed to FACT_CAP.

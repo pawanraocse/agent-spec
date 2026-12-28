@@ -29,6 +29,7 @@ transcript is skipped. No model is called.
   agent-spec-claude-ingest.py --dry-run  count what would be written, write nothing
 """
 import argparse
+import calendar
 import importlib.util
 import json
 import os
@@ -42,6 +43,9 @@ SOURCE = "claude-transcript"
 QUIET_S = 1800            # a session with no new line for this long is done: stage its friction
 FACT_LINE_MAX = 160       # the same cap the SessionStart hook puts on a recorded fact line
 MAX_NEW_BYTES = 64 << 20  # per run; the rest waits for the next one
+GONE_DAYS = 30            # a transcript missing this long loses its saved offset
+_COMMAND_NAME = re.compile(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>")
+_COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 _REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
 _INJECTED_START = ("<command-", "<local-command", "<task-notification", "<bash-", "Caveat:",
                    "[Request interrupted", "<user-memory-input", "<ide_",
@@ -101,6 +105,11 @@ def typed_prompt(entry):
     if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
         return None
     text = _REMINDER.sub("", _text(content)).strip()
+    name = _COMMAND_NAME.search(text)
+    if name:  # a slash command the person typed, stored as wrappers: give it back as typed
+        args = _COMMAND_ARGS.search(text)
+        cmd = "/" + name.group(1).lstrip("/")
+        return (cmd + " " + args.group(1).strip()).strip() if args else cmd
     if not text or text.startswith(_INJECTED_START):
         return None
     return text
@@ -120,7 +129,7 @@ def remembered_lines(text):
 
 def _epoch(ts):
     try:
-        return time.mktime(time.strptime(str(ts)[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
+        return calendar.timegm(time.strptime(str(ts)[:19], "%Y-%m-%dT%H:%M:%S"))  # UTC; mktime shifts by DST
     except (ValueError, TypeError):
         return None
 
@@ -278,7 +287,19 @@ def run(root, dry_run=False, now=None):
     os.makedirs(metrics, exist_ok=True)
     tmp = state_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump({"offsets": {p: o for p, o in offsets.items() if os.path.exists(p)},
+        # A transcript that is missing now keeps its offset: the Windows profile is reached through
+        # a WSL mount that can be away for a run, and a dropped offset re-read it all (review of
+        # 9a199f6). It is forgotten after GONE_DAYS.
+        gone = dict(state.get("gone") or {})
+        for path in list(offsets):
+            if os.path.exists(path):
+                gone.pop(path, None)
+            else:
+                gone.setdefault(path, now)
+                if now - gone[path] > GONE_DAYS * 86400:
+                    offsets.pop(path)
+                    gone.pop(path)
+        json.dump({"offsets": offsets, "gone": gone,
                    "pending": {k: list(v) for k, v in list(pending.items())[-500:]},
                    "staged": sorted(staged)[-2000:], "last_seen": last_seen}, fh)
     os.replace(tmp, state_path)

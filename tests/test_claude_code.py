@@ -88,11 +88,12 @@ def test_ingest_writes_prompts_tools_failures_and_the_digest_injection_once():
     home, proj, transcript = project_with_transcript(ENTRIES)
     res = subprocess.run([sys.executable, INGEST], cwd=proj, env=env_for(home), capture_output=True, text=True,
                          timeout=60)
-    assert res.returncode == 0 and "1 prompt(s)" in res.stdout and "2 failure(s)" in res.stdout, res.stdout + res.stderr
+    assert res.returncode == 0 and "2 prompt(s)" in res.stdout and "2 failure(s)" in res.stdout, res.stdout + res.stderr
     events = rows(proj, "events.jsonl")
     assert all(r["source"] == "claude-transcript" and r["conversation_id"] == "s1" for r in events)
     prompts = [r["prompt"] for r in events if r["event"] == "beforeSubmitPrompt"]
-    assert prompts == ["From now on, never push to main without running the tests first."], prompts
+    assert prompts == ["From now on, never push to main without running the tests first.",
+                       "/agent-spec-snapshot"], prompts
     assert [r["target"] for r in events if r["event"] == "postToolUse"] == ["file_path=/x/app.py"]
     fails = [r for r in events if r["event"] == "postToolUseFailure"]
     assert len(fails) == 2 and "ModuleNotFoundError" in fails[0]["error_message"]  # the hook nudge is not one
@@ -217,3 +218,50 @@ def test_install_leaves_claude_code_alone_without_its_folder_or_with_the_opt_out
             assert not os.path.exists(os.path.join(home, ".claude", "hooks"))
         finally:
             shutil.rmtree(home, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- review of 9a199f6
+
+def test_a_typed_slash_command_is_a_prompt():
+    home, proj, _ = project_with_transcript([
+        user("<command-message>agent-spec-snapshot</command-message>\n<command-name>/agent-spec-snapshot</command-name>"
+             "\n<command-args>handoff</command-args>", "2026-01-02T10:00:00.000Z")])
+    subprocess.run([sys.executable, INGEST], cwd=proj, env=env_for(home), capture_output=True, timeout=60)
+    prompts = [r["prompt"] for r in rows(proj, "events.jsonl") if r["event"] == "beforeSubmitPrompt"]
+    assert prompts == ["/agent-spec-snapshot handoff"], prompts
+
+
+def test_timestamps_stay_utc_in_summer_time():
+    home, proj, _ = project_with_transcript([user("Keep the changelog short.", "2026-07-01T12:00:00.000Z")])
+    env = dict(env_for(home), TZ="America/New_York")
+    subprocess.run([sys.executable, INGEST], cwd=proj, env=env, capture_output=True, timeout=60)
+    assert rows(proj, "events.jsonl")[0]["ts"].startswith("2026-07-01T12:00:00"), rows(proj, "events.jsonl")
+
+
+def test_a_transcript_missing_for_one_run_is_not_read_again():
+    home, proj, transcript = project_with_transcript(ENTRIES)
+    run_ = lambda: subprocess.run([sys.executable, INGEST], cwd=proj, env=env_for(home), capture_output=True,
+                                  text=True, timeout=60).stdout
+    run_()
+    before = len(rows(proj, "events.jsonl"))
+    away = transcript + ".away"
+    os.rename(transcript, away)  # the mount is gone for a run
+    run_()
+    os.rename(away, transcript)
+    out = run_()
+    assert len(rows(proj, "events.jsonl")) == before and "0 event(s)" in out, out
+
+
+def test_settings_merge_keeps_a_foreign_hook_that_shares_our_entry():
+    with tempfile.TemporaryDirectory() as t:
+        path = os.path.join(t, "settings.json")
+        mine = {"type": "command", "command": "~/bin/audit.sh"}
+        with open(path, "w") as fh:
+            json.dump({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+                {"type": "command", "command": "~/.claude/hooks/agent-spec-pre-tool-use.py"}, mine]}]}}, fh)
+        subprocess.run([sys.executable, MERGE, path], check=True)
+        entries = json.load(open(path))["hooks"]["PreToolUse"]
+        assert {"matcher": "Bash", "hooks": [mine]} in entries, entries
+        assert sum(1 for e in entries for h in e["hooks"] if "agent-spec-pre-tool-use" in h["command"]) == 1
+        subprocess.run([sys.executable, MERGE, path, "--remove"], check=True)
+        assert json.load(open(path))["hooks"]["PreToolUse"] == [{"matcher": "Bash", "hooks": [mine]}]

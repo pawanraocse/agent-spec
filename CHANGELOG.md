@@ -12,6 +12,17 @@ Fixes from a review of every automatic feature against a live run on this reposi
   Cursor hooks' row shapes. Harness text (system reminders, slash-command wrappers, compaction
   summaries) and our own hook's nudges are skipped. On this repository's 4 transcripts it found
   16 prompts, 602 tool events, 8 failures and 10 digest injections.
+- **Fixes from a review of waves A, C, D and E.**
+  - A fact that opens with a condition ("When X: never Y") keeps its body as written; the reshape
+    had made the rule line "Never Y", which reads as always.
+  - A slash command typed in Claude Code (`/agent-spec-snapshot handoff`) is ingested as the prompt;
+    it was dropped as harness text, so skill use went uncounted.
+  - A transcript that is missing for a run (the Windows profile behind a WSL mount) keeps its read
+    position for 30 days instead of being read again in full.
+  - Ingested times are UTC in summer time too; they were an hour off where clocks change.
+  - The Claude Code settings merge removes only our hooks, so a hook sharing our entry stays.
+  - All five writers of `staged-candidates.jsonl` take one lock, so a friction row is not lost to a
+    hygiene or consolidation pass running at the same time.
 - **`install.sh --force` no longer drops a written constitution silently.** It put the template
   back with no prompt to onboard again, so the project ran on template rules. The old file is kept
   as `.agent-spec/CONSTITUTION.md.pre-force-<date>` and onboarding is flagged.

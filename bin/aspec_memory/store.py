@@ -71,6 +71,9 @@ _RULE_WORD = re.compile(r"(?i)\b(?:never|must|should|always|only|do not|don't|ca
 _IMPERATIVE = re.compile(r"^(?:Use|Keep|Run|Call|Prefer|Put|Write|Check|Pass|Ask|Avoid|Insert|Rank|Query|"
                          r"Treat|Leave|Make|Give|Quote|Skip|Don't|Do not|Never|Only|Always)\b")
 _CONNECTIVE = re.compile(r"^(?:So|Because|Since|Which|Then|That|Thus|Hence|Otherwise|This|It|Here|Also|And|But)\b")
+# Text that limits where a rule holds. A rule after such an opening stays where it is.
+_CONDITION = re.compile(r"(?i)^(?:when|whenever|if|unless|while|before|after|once|until|only|in|on|for|"
+                        r"with|without|during|outside|inside|under|within|on top of|as long as)\b")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z`*\"(\[])")
 _CLAUSE_END = re.compile(r"(?:;|:| —)\s+")
 
@@ -125,6 +128,8 @@ def crux_reshape(body):
     if pick is None:
         return body
     at = first.find(pick)
+    if _CONDITION.match(first[:at].strip()):
+        return body  # "When X: never Y" moved to "Never Y" would drop the condition the rule holds under
     rest = (first[:at] + " " + first[at + len(pick):]).strip()
     rest = re.sub(r"\s+([.,;:])", r"\1", re.sub(r"\s{2,}", " ", rest)).strip(" ,;:—-")
     out = _as_sentence(pick)

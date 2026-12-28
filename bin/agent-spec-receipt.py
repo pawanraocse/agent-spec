@@ -348,6 +348,27 @@ def _read_staged(path):
     return rows
 
 
+def _staged_locked(fn):
+    """Run fn(project, ...) holding the staged-candidates lock that aspec_memory's writers take
+    (memory/staged-candidates.jsonl.lock, see with_staged_lock in aspec_memory/common.py)."""
+    def locked(project, *args, **kwargs):
+        path = os.path.join(project, ".agent-spec", "memory", "staged-candidates.jsonl.lock")
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            lock = open(path, "a+")
+        except OSError:
+            return fn(project, *args, **kwargs)
+        with lock:
+            try:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            except (ImportError, OSError):
+                pass
+            return fn(project, *args, **kwargs)
+    locked.__name__, locked.__doc__ = fn.__name__, fn.__doc__
+    return locked
+
+
 def _write_staged(path, rows):
     """At most STAGED_CAP pending rows (what the user said first, then friction seen in the most
     sessions, then the most recently seen: rows are in last-seen order) and the newest STAGED_CAP reviewed ones. Atomic."""
@@ -433,6 +454,7 @@ def friction(project, receipt):
     return out
 
 
+@_staged_locked
 def stage_friction(project, receipt):
     """LL-008: stage this session's friction in memory/staged-candidates.jsonl, one pending row
     per signature across sessions (`count` = sessions that hit it). Idempotent per session, since
@@ -465,6 +487,7 @@ def stage_friction(project, receipt):
     return len(found)
 
 
+@_staged_locked
 def stage_candidates(project, session_id, task, snippets):
     """Stage candidate learnings in .agent-spec/memory/staged-candidates.jsonl for zero-touch distillation."""
     if not snippets or not session_id:

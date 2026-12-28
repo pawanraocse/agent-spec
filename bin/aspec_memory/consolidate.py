@@ -18,6 +18,7 @@ from .common import (
     ROOT,
     SPEC,
     STAGED,
+    with_staged_lock,
     TYPES,
     _NO_AUTOSTART,
     _is_negative,
@@ -819,6 +820,7 @@ def apply_actions(actions, model="in-chat", staged=(), retire_budget=None, named
 STAGED_SINGLE_DAYS = 30   # a friction row seen in one session only expires after this many days
 
 
+@with_staged_lock
 def recheck_staged():
     """Retire pending staged rows the current guards would refuse, so the backlog is not stale
     forever. Found 2026-12-25: 14 of 20 rows came from one pass before the guard in
@@ -856,6 +858,7 @@ def recheck_staged():
     return changed
 
 
+@with_staged_lock
 def _mark_staged_reviewed(staged):
     """After the model has answered, the staged rows it was shown are `reviewed`, so the same
     candidate is not sent again. Rows past STAGED_SHOWN, or staged while the model was thinking, stay
