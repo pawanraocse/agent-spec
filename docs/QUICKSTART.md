@@ -184,6 +184,8 @@ cd /path/to/agent-spec
 ```
 
 Preserves constitution, SDLC artifacts, memory, graph (add `--force-reindex` to rebuild).
+`--force` puts the constitution template back: an onboarded one is kept as
+`.agent-spec/CONSTITUTION.md.pre-force-<date>` and onboarding is flagged again.
 The doctor warns when a workspace's stamped harness version differs from the package `VERSION`.
 
 ## Uninstall

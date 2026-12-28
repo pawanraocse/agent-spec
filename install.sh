@@ -355,6 +355,16 @@ install_project() {
   mkdir -p "${project_root}/.agent-spec/graph" "${project_root}/.agent-spec/sdlc" \
            "${project_root}/.agent-spec/memory/facts" "${project_root}/.agent-spec/memory/snapshots"
   # Preserve constitution / snapshot / debt unless --force
+  # --force puts the template back. A constitution onboarding wrote (fewer than 4 placeholders)
+  # is kept as CONSTITUTION.md.pre-force-<date> and onboarding is flagged again, so the project
+  # is not left running on the template without being told (review 2026-12-25, wave C).
+  if [ "$FORCE" = "true" ] && [ -f "${project_root}/.agent-spec/CONSTITUTION.md" ] \
+     && [ "$NEEDS_ONBOARDING" = "false" ] \
+     && ! cmp -s "${project_root}/.agent-spec/CONSTITUTION.md" "${REPO_DIR}/templates/project-constitution.md"; then
+    cp "${project_root}/.agent-spec/CONSTITUTION.md" "${project_root}/.agent-spec/CONSTITUTION.md.pre-force-${DATE}"
+    NEEDS_ONBOARDING="true"
+    echo -e "  ${YELLOW}!${NC} --force replaced CONSTITUTION.md with the template; the old one is .agent-spec/CONSTITUTION.md.pre-force-${DATE}"
+  fi
   if [ ! -f "${project_root}/.agent-spec/CONSTITUTION.md" ] || [ "$FORCE" = "true" ]; then
     cp "${REPO_DIR}/templates/project-constitution.md" "${project_root}/.agent-spec/CONSTITUTION.md"
   fi

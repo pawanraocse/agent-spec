@@ -163,3 +163,26 @@ def test_unregister_keeps_an_edited_template():
     finally:
         shutil.rmtree(home, ignore_errors=True)
         shutil.rmtree(proj, ignore_errors=True)
+
+
+def test_force_keeps_an_onboarded_constitution_and_flags_onboarding():
+    """Review 2026-12-25, wave C: --force put the template back silently, so a project ran on
+    template rules with no prompt to onboard again."""
+    home, proj = workspace()
+    try:
+        install(home, proj)
+        os.remove(spec(proj, ".onboarding-needed"))
+        with open(spec(proj, "CONSTITUTION.md"), "w") as fh:
+            fh.write("# Constitution\n\n1. Core works without the platform.\n")
+        out = install(home, proj, "--force")
+        backups = [n for n in os.listdir(spec(proj)) if n.startswith("CONSTITUTION.md.pre-force-")]
+        assert len(backups) == 1, os.listdir(spec(proj))
+        assert "Core works without the platform" in open(spec(proj, backups[0])).read()
+        assert open(spec(proj, "CONSTITUTION.md")).read() == open(os.path.join(REPO_DIR, "templates", "project-constitution.md")).read()
+        assert os.path.exists(spec(proj, ".onboarding-needed")) and "onboarding pending" in out, out
+        os.remove(spec(proj, backups[0]))
+        install(home, proj, "--force")  # the template itself is not backed up
+        assert not [n for n in os.listdir(spec(proj)) if n.startswith("CONSTITUTION.md.pre-force-")]
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+        shutil.rmtree(proj, ignore_errors=True)
