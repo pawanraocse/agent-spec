@@ -17,6 +17,7 @@
 #                                        #   instead of linking them to this clone
 #   ./install.sh --no-claude-code        # skip linking ~/.claude hooks, output style and skills
 #                                        #   to this clone (done by default when ~/.claude exists)
+#   ./install.sh --claude-code           # link them even before ~/.claude exists
 #
 # Upgrade vs preserve: docs/QUICKSTART.md.
 # Never modifies .env or secrets. No git init.
@@ -68,7 +69,7 @@ agent-spec-webapp-testing agent-spec-solid-check agent-spec-prompt-audit \
 agent-spec-ai-architect agent-spec-synthesize-routine agent-spec-curate-learning"
 
 usage() {
-  sed -n '3,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '3,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
