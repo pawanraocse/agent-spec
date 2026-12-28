@@ -125,15 +125,20 @@ def test_only_use_scores_a_hit_not_a_search_sweep_subagent_or_failure():
             {"tool_name": "Grep", "target": "file_path=%s" % os.path.join(t, "bin/b.py"), "status": "ok"},
             {"tool_name": "Shell", "target": "command=python3 bin/graphify-cli.py query --file bin/b.py", "status": "ok"},
             {"tool_name": "Shell", "target": "command=bash -c \"grep -n cache bin/b.py\"", "status": "ok"},
+            {"tool_name": "Shell", "target": "command=git -C %s grep -n cache bin/b.py" % t, "status": "ok"},
         ]
+        # A real use stays one when the same command stages more files than DIRECT_MAX.
+        used.append({"tool_name": "Shell", "status": "ok",
+                     "target": "command=python3 bin/b.py && git add bin/c.py docs/x.md hooks/a.py"})
         rows = [dict({"ts": ts, "event": "postToolUse", "conversation_id": "conv-%d" % n}, **r)
                 for n, r in [(0, noise[0]), (1, noise[1]), (2, noise[2]), (3, noise[3]), (4, used[0]), (5, used[1]),
-                             (1, noise[4]), (2, noise[5]), (3, noise[6])]]
+                             (1, noise[4]), (2, noise[5]), (3, noise[6]), (0, noise[7]), (3, used[2])]]
         with open(spec(t, "metrics", "events.jsonl"), "a", encoding="utf-8") as fh:
             fh.write("".join(json.dumps(r) + "\n" for r in rows))
         res = run(t, "reinforce")
         assert res.returncode == 0, res.stdout + res.stderr
-        assert sorted(stats(t)["fb"]["hits"]) == ["conv-4", "conv-5"], stats(t)["fb"]
+        # conv-3: its failed read does not score, its `python3 bin/b.py && git add ...` does.
+        assert sorted(stats(t)["fb"]["hits"]) == ["conv-3", "conv-4", "conv-5"], stats(t)["fb"]
         # conv-0 ran `python3 hooks/a.py` (the fixture): use. Its grep and conv-1's 4-file cat are not.
         assert stats(t)["fa"]["hits"] == ["conv-0"], stats(t)["fa"]
 

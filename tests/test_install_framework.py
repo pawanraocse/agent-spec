@@ -180,7 +180,15 @@ def test_force_keeps_an_onboarded_constitution_and_flags_onboarding():
         assert "Core works without the platform" in open(spec(proj, backups[0])).read()
         assert open(spec(proj, "CONSTITUTION.md")).read() == open(os.path.join(REPO_DIR, "templates", "project-constitution.md")).read()
         assert os.path.exists(spec(proj, ".onboarding-needed")) and "onboarding pending" in out, out
-        os.remove(spec(proj, backups[0]))
+        with open(spec(proj, "CONSTITUTION.md"), "w") as fh:  # written again, forced again the same day
+            fh.write("# Constitution\n\n1. Second version.\n")
+        os.remove(spec(proj, ".onboarding-needed"))
+        install(home, proj, "--force")
+        backups = sorted(n for n in os.listdir(spec(proj)) if n.startswith("CONSTITUTION.md.pre-force-"))
+        assert len(backups) == 2 and backups[1].endswith("-2"), backups
+        assert "Core works" in open(spec(proj, backups[0])).read() and "Second" in open(spec(proj, backups[1])).read()
+        for name in backups:
+            os.remove(spec(proj, name))
         install(home, proj, "--force")  # the template itself is not backed up
         assert not [n for n in os.listdir(spec(proj)) if n.startswith("CONSTITUTION.md.pre-force-")]
     finally:

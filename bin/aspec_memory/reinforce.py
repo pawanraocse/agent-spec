@@ -72,10 +72,7 @@ def _program(segment):
             words = " ".join(words[1:]).strip("'\"").split()
     if not words:
         return "", []
-    prog = os.path.basename(words[0])
-    if prog == "git" and len(words) > 1 and words[1] in ("grep", "ls-files", "log", "status", "diff", "show", "blame"):
-        prog = "git-" + words[1]
-    return prog, words[1:]
+    return os.path.basename(words[0]), words[1:]
 
 
 def used_by_command(command):
@@ -83,7 +80,10 @@ def used_by_command(command):
     found = set()
     for seg in _SEGMENT.split(command or ""):
         prog, _ = _program(seg)
-        if not prog or prog in SEARCH_COMMANDS or prog.startswith("git-") or prog == "cd":
+        # git looks files up (grep, log, diff) or records them (add, commit, stash); neither is
+        # use, whatever options come first (`git -C dir grep`), and staged files must not push a
+        # real use in the same command past DIRECT_MAX.
+        if not prog or prog in SEARCH_COMMANDS or prog in ("git", "cd"):
             continue
         found.update(resolve_paths(seg))
     return found if len(found) <= DIRECT_MAX else set()

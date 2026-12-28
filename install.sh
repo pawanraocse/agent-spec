@@ -361,9 +361,13 @@ install_project() {
   if [ "$FORCE" = "true" ] && [ -f "${project_root}/.agent-spec/CONSTITUTION.md" ] \
      && [ "$NEEDS_ONBOARDING" = "false" ] \
      && ! cmp -s "${project_root}/.agent-spec/CONSTITUTION.md" "${REPO_DIR}/templates/project-constitution.md"; then
-    cp "${project_root}/.agent-spec/CONSTITUTION.md" "${project_root}/.agent-spec/CONSTITUTION.md.pre-force-${DATE}"
+    local backup="CONSTITUTION.md.pre-force-${DATE}" n=2
+    while [ -e "${project_root}/.agent-spec/${backup}" ]; do  # a second --force that day keeps both
+      backup="CONSTITUTION.md.pre-force-${DATE}-${n}"; n=$((n + 1))
+    done
+    cp "${project_root}/.agent-spec/CONSTITUTION.md" "${project_root}/.agent-spec/${backup}"
     NEEDS_ONBOARDING="true"
-    echo -e "  ${YELLOW}!${NC} --force replaced CONSTITUTION.md with the template; the old one is .agent-spec/CONSTITUTION.md.pre-force-${DATE}"
+    echo -e "  ${YELLOW}!${NC} --force replaced CONSTITUTION.md with the template; the old one is .agent-spec/${backup}"
   fi
   if [ ! -f "${project_root}/.agent-spec/CONSTITUTION.md" ] || [ "$FORCE" = "true" ]; then
     cp "${REPO_DIR}/templates/project-constitution.md" "${project_root}/.agent-spec/CONSTITUTION.md"
