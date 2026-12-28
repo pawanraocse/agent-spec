@@ -50,6 +50,10 @@ CONFIDENCE_UP = {"LOW": "MEDIUM", "MEDIUM": "HIGH", None: "HIGH", "HIGH": "HIGH"
 DIRECT_MAX = 2      # a command naming more repository files than this is a sweep, not use
 SEARCH_COMMANDS = frozenset(("grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "fd", "ls", "tree",
                              "wc", "du", "stat", "file", "diff", "cmp", "graphify-cli.py"))
+# Tools that look files up rather than use them; Cursor's Grep often logs its target as file_path=.
+SEARCH_TOOLS = frozenset(("Grep", "Glob", "grep_search", "codebase_search", "SemanticSearch", "LS", "list_dir",
+                          "file_search", "glob_file_search", "ToolSearch", "WebSearch"))
+INTERPRETERS = frozenset(("python", "python3", "node", "bash", "sh", "zsh", "env"))
 _SEGMENT = re.compile(r"&&|\|\||[;|\n]")
 _ENV_WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
@@ -59,6 +63,13 @@ def _program(segment):
     words = [w for w in segment.strip().split() if not _ENV_WORD.match(w)]
     while words and words[0] in ("sudo", "time", "nice", "exec", "command", "xargs"):
         words = words[1:]
+    # An interpreter is judged by what it runs: `python3 graphify-cli.py query ...` is a lookup.
+    while words and os.path.basename(words[0]) in INTERPRETERS:
+        words = words[1:]
+        while words and words[0].startswith("-") and words[0] != "-c":
+            words = words[1:]
+        if words and words[0] == "-c":
+            words = " ".join(words[1:]).strip("'\"").split()
     if not words:
         return "", []
     prog = os.path.basename(words[0])
@@ -94,6 +105,8 @@ def chat_files(used_only=False):
             continue
         found = set()
         target = str(row.get("target") or "")
+        if used_only and row.get("tool_name") in SEARCH_TOOLS:
+            target = ""
         if target.startswith("file_path="):
             found.add(target[len("file_path="):])
         elif target.startswith("command="):

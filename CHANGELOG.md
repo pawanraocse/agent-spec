@@ -15,7 +15,8 @@ Fixes from a review of every automatic feature against a live run on this reposi
 - **A fact is credited only for real use.** Reinforcement counted any file a chat touched, so a
   grep or a subagent sweep that opened a file credited every fact naming it, and stale facts kept
   their standing. A hit is now an edit, a direct read, or a command naming at most 2 files;
-  searches, wider sweeps, subagent calls and failed calls do not score. Hits counted before this
+  search tools and commands (also run through `python3` or `bash -c`), wider sweeps, subagent
+  calls and failed calls do not score. Hits counted before this
   change stay in `fact-stats.json`.
 - **`./install.sh` links Claude Code to this clone** when `~/.claude` exists (`--no-claude-code` skips it). `~/.claude/hooks` held a
   hand-edited copy of a hook deleted in November, with no secret-path check, so `cat .env` reached

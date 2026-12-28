@@ -316,7 +316,8 @@ A fact earns standing from measured use, not from age.
   - The digest injected the fact.
   - The session used a file the fact names (from `links.json`).
   - The use is the chat's own: an edit, a direct read, or a command naming at most 2 repository
-    files. A search (`grep`, `find`, `ls`, `git log` and the like), a command naming more files, a
+    files. A search tool (`Grep`, `Glob`, semantic search), a search command (`grep`, `find`, `ls`,
+    `git log`, `graphify-cli.py`, also when run through `python3` or `bash -c`), a command naming more files, a
     subagent's own call and a failed call do not count, so a fact gets no credit for a file a
     sweep happened to open. Claude Code chats count through `agent-spec-claude-ingest.py`.
 - **Ranking.** Hits raise confidence. The digest ranks facts by:

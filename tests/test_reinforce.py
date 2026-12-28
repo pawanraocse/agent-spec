@@ -121,8 +121,14 @@ def test_only_use_scores_a_hit_not_a_search_sweep_subagent_or_failure():
             {"event": "afterFileEdit", "file_path": os.path.join(t, "bin/b.py")},
             {"tool_name": "Shell", "target": "command=cd %s && sed -n 1,20p bin/b.py | head" % t, "status": "ok"},
         ]
+        noise += [  # review of aecf8fb: a Grep logged with file_path=, and a lookup run through python3
+            {"tool_name": "Grep", "target": "file_path=%s" % os.path.join(t, "bin/b.py"), "status": "ok"},
+            {"tool_name": "Shell", "target": "command=python3 bin/graphify-cli.py query --file bin/b.py", "status": "ok"},
+            {"tool_name": "Shell", "target": "command=bash -c \"grep -n cache bin/b.py\"", "status": "ok"},
+        ]
         rows = [dict({"ts": ts, "event": "postToolUse", "conversation_id": "conv-%d" % n}, **r)
-                for n, r in [(0, noise[0]), (1, noise[1]), (2, noise[2]), (3, noise[3]), (4, used[0]), (5, used[1])]]
+                for n, r in [(0, noise[0]), (1, noise[1]), (2, noise[2]), (3, noise[3]), (4, used[0]), (5, used[1]),
+                             (1, noise[4]), (2, noise[5]), (3, noise[6])]]
         with open(spec(t, "metrics", "events.jsonl"), "a", encoding="utf-8") as fh:
             fh.write("".join(json.dumps(r) + "\n" for r in rows))
         res = run(t, "reinforce")
