@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Tests for reinforcement and decay (LL-007). A hit is measured, never guessed: the fact was
-injected into a chat (metrics/injections.jsonl) and that chat then read or edited a file the fact
-links to (metrics/events.jsonl x memory/links.json). Code only counts; the counts drive confidence,
-expiry and digest order.
+injected into a chat (metrics/injections.jsonl) and that chat then used a file the fact links to
+(an edit, a direct read, a command naming at most 2 files; not a search or sweep), from
+metrics/events.jsonl x memory/links.json. Code only counts; the counts drive confidence, expiry
+and digest order.
 
 Run: python3 tests/test_reinforce.py
 """
@@ -100,6 +101,35 @@ def test_hits_reward_and_decay_are_measured_and_idempotent():
         assert len(stats(t)["fa"]["hits"]) == 3
         assert frontmatter(t, "fa")["expires"] == day(90)
 
+
+
+def test_only_use_scores_a_hit_not_a_search_sweep_subagent_or_failure():
+    """Goal 3, finding 4 of the 2026-12-25 review: a hit is an edit, a direct read or a command
+    naming at most 2 files; a fact is not credited for a file a search happened to open."""
+    with tempfile.TemporaryDirectory() as t:
+        project(t, chats_touching_a=0, other_chats=6)
+        ts = (TODAY - timedelta(days=5)).strftime("%Y-%m-%dT10:00:00+0000")
+        noise = [
+            {"tool_name": "Shell", "target": "command=grep -rn cache bin/b.py hooks/a.py", "status": "ok"},
+            {"tool_name": "Shell", "target": "command=cat bin/b.py bin/c.py hooks/a.py docs/x.md", "status": "ok"},
+            {"tool_name": "Read", "target": "file_path=%s" % os.path.join(t, "bin/b.py"), "status": "ok",
+             "parent_tool_call_id": "task-1"},
+            {"event": "postToolUseFailure", "tool_name": "Read", "target": "file_path=%s" % os.path.join(t, "bin/b.py"),
+             "status": "error"},
+        ]
+        used = [
+            {"event": "afterFileEdit", "file_path": os.path.join(t, "bin/b.py")},
+            {"tool_name": "Shell", "target": "command=cd %s && sed -n 1,20p bin/b.py | head" % t, "status": "ok"},
+        ]
+        rows = [dict({"ts": ts, "event": "postToolUse", "conversation_id": "conv-%d" % n}, **r)
+                for n, r in [(0, noise[0]), (1, noise[1]), (2, noise[2]), (3, noise[3]), (4, used[0]), (5, used[1])]]
+        with open(spec(t, "metrics", "events.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write("".join(json.dumps(r) + "\n" for r in rows))
+        res = run(t, "reinforce")
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert sorted(stats(t)["fb"]["hits"]) == ["conv-4", "conv-5"], stats(t)["fb"]
+        # conv-0 ran `python3 hooks/a.py` (the fixture): use. Its grep and conv-1's 4-file cat are not.
+        assert stats(t)["fa"]["hits"] == ["conv-0"], stats(t)["fa"]
 
 def test_no_decay_without_enough_recent_activity():
     with tempfile.TemporaryDirectory() as t:

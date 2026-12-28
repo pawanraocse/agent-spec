@@ -12,6 +12,11 @@ Fixes from a review of every automatic feature against a live run on this reposi
   Cursor hooks' row shapes. Harness text (system reminders, slash-command wrappers, compaction
   summaries) and our own hook's nudges are skipped. On this repository's 4 transcripts it found
   16 prompts, 602 tool events, 8 failures and 10 digest injections.
+- **A fact is credited only for real use.** Reinforcement counted any file a chat touched, so a
+  grep or a subagent sweep that opened a file credited every fact naming it, and stale facts kept
+  their standing. A hit is now an edit, a direct read, or a command naming at most 2 files;
+  searches, wider sweeps, subagent calls and failed calls do not score. Hits counted before this
+  change stay in `fact-stats.json`.
 - **`./install.sh` links Claude Code to this clone** when `~/.claude` exists (`--no-claude-code` skips it). `~/.claude/hooks` held a
   hand-edited copy of a hook deleted in November, with no secret-path check, so `cat .env` reached
   the model. Install now links the hooks, the output style and the skills instead of copying them,

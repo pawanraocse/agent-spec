@@ -314,8 +314,11 @@ A fact earns standing from measured use, not from age.
 
 - **Hit.** A *hit* is a session where three things are all true:
   - The digest injected the fact.
-  - The session touched a file the fact names (from `links.json`).
-  - The chat's own files confirm the touch.
+  - The session used a file the fact names (from `links.json`).
+  - The use is the chat's own: an edit, a direct read, or a command naming at most 2 repository
+    files. A search (`grep`, `find`, `ls`, `git log` and the like), a command naming more files, a
+    subagent's own call and a failed call do not count, so a fact gets no credit for a file a
+    sweep happened to open. Claude Code chats count through `agent-spec-claude-ingest.py`.
 - **Ranking.** Hits raise confidence. The digest ranks facts by:
   1. Recurrence verdict: "fewer", meaning the problem recurred less after the fact.
   2. Confidence.

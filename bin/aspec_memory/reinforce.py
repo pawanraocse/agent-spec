@@ -29,7 +29,11 @@ from .links import FORGOTTEN, _move, _repo_files, load_links, resolve_paths
 
 # --- LL-007: reinforcement and decay --------------------------------------------------------
 # A hit is measured: the fact was injected into a chat (metrics/injections.jsonl) and that chat
-# then read, edited or ran a file the fact links to (metrics/events.jsonl x links.json). Counts
+# then used a file the fact links to (metrics/events.jsonl x links.json). Used means edited, read
+# directly, or run by a command that names at most DIRECT_MAX files; a search (grep, find, ...),
+# a sweep naming more files, a subagent's own call and a failed call are not use: before
+# 2026-12-28 any of them scored, so a fact got credit for a file a search happened to open
+# (review 2026-12-25, goal 3, finding 4). Counts
 # accumulate in memory/fact-stats.json, so log retention never lowers them. Every 3 new hits raise
 # `confidence` one level and push `expires` out 90 days. A linked, non-constraint fact older than
 # 60 days with no hit in 60 days, in a project that had at least 5 working chats in that time,
@@ -43,10 +47,41 @@ DECAY_TO_DAYS = 14
 DECAY_MIN_CHATS = 5
 STATS_KEEP = 200
 CONFIDENCE_UP = {"LOW": "MEDIUM", "MEDIUM": "HIGH", None: "HIGH", "HIGH": "HIGH"}
+DIRECT_MAX = 2      # a command naming more repository files than this is a sweep, not use
+SEARCH_COMMANDS = frozenset(("grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "fd", "ls", "tree",
+                             "wc", "du", "stat", "file", "diff", "cmp", "graphify-cli.py"))
+_SEGMENT = re.compile(r"&&|\|\||[;|\n]")
+_ENV_WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
-def chat_files():
-    """{conversation_id: (date, {repository paths it read, edited or ran})} from events.jsonl."""
+def _program(segment):
+    """The program a shell segment runs, without env assignments, sudo/time and a path prefix."""
+    words = [w for w in segment.strip().split() if not _ENV_WORD.match(w)]
+    while words and words[0] in ("sudo", "time", "nice", "exec", "command", "xargs"):
+        words = words[1:]
+    if not words:
+        return "", []
+    prog = os.path.basename(words[0])
+    if prog == "git" and len(words) > 1 and words[1] in ("grep", "ls-files", "log", "status", "diff", "show", "blame"):
+        prog = "git-" + words[1]
+    return prog, words[1:]
+
+
+def used_by_command(command):
+    """Repository files a command used directly: its non-search parts, when they name few files."""
+    found = set()
+    for seg in _SEGMENT.split(command or ""):
+        prog, _ = _program(seg)
+        if not prog or prog in SEARCH_COMMANDS or prog.startswith("git-") or prog == "cd":
+            continue
+        found.update(resolve_paths(seg))
+    return found if len(found) <= DIRECT_MAX else set()
+
+
+def chat_files(used_only=False):
+    """{conversation_id: (date, {repository paths it read, edited or ran})} from events.jsonl.
+    used_only: only the files each chat used itself (edits, direct reads, commands naming at most
+    DIRECT_MAX files), for reinforcement; the links graph keeps every file a chat touched."""
     root = os.path.realpath(ROOT)
     files, _ = _repo_files()
     out = {}
@@ -54,12 +89,16 @@ def chat_files():
         conv = row.get("conversation_id")
         if not conv:
             continue
+        if used_only and (row.get("status") == "error" or row.get("event") == "postToolUseFailure"
+                          or row.get("parent_tool_call_id")):
+            continue
         found = set()
         target = str(row.get("target") or "")
         if target.startswith("file_path="):
             found.add(target[len("file_path="):])
         elif target.startswith("command="):
-            found.update(resolve_paths(target[len("command="):]))
+            command = target[len("command="):]
+            found.update(used_by_command(command) if used_only else resolve_paths(command))
         if row.get("file_path"):
             found.add(str(row["file_path"]))
         for f in row.get("modified_files") or []:
@@ -124,7 +163,7 @@ def reinforce(dry_run=False):
     links = load_links()
     linked = {i["id"]: {e[1] for e in i["edges"] if e[0] in ("mentions", "source")}
               for i in links.get("items", []) if i.get("kind") == "fact"}
-    chats = chat_files()
+    chats = chat_files(used_only=True)
     data = _load_stats()
     stats = data["facts"]
     for conv, date, ids in _injected_facts(facts):
