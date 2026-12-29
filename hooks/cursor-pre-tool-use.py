@@ -704,7 +704,7 @@ def main():
     if payload.get("cursor_version") and (
             (tool in ("Read", "read_file") and not is_ranged(args))
             or (tool in ("Write", "write") and "old_string" not in args)):
-        # Cursor rewrites tool calls before preToolUse (docs/archive/PHASE1-VERIFICATION.md §F): it
+        # Cursor rewrites tool calls before preToolUse (recorded live 2026-11-13): it
         # strips offset/limit from a Read, and reports a StrReplace as Write with the whole
         # new file as content. A ranged and a whole read, or a targeted edit and a rewrite,
         # look the same here. Follow Cursor's harness: allow, and let the postToolUse and

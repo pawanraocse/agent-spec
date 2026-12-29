@@ -4,8 +4,8 @@
     python3 examples/mesh-demo/demo-dryrun.py [--runs 2] [--demo-dir DIR] [--allow-network]
 
 Each run builds the demo with demo-setup.sh in a fresh DEMO_DIR, under a temporary HOME (the
-real registry is never touched), then drives every beat of demo.md the way the presenter
-does: the same shell commands, and the same dashboard calls the buttons make, against a real
+real registry is never touched), then drives every beat of the 5-minute demo the way the
+presenter does: the same shell commands, and the same dashboard calls the buttons make, against a real
 server on loopback. Every beat is timed and checked; a failed check stops the run and names
 the beat.
 

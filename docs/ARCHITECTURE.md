@@ -472,7 +472,7 @@ start/stop events; anything inferred is labelled as estimated.
   join through reciprocal-rank fusion.
 - **Citations.** Every hit cites `path:line`.
 - **What it skips.** Generated and archived material: snapshots, retired facts, framework copies,
-  `docs/archive`, `docs/evidence` and `docs/platform-design` (unless `AGENT_SPEC_INDEX_ARCHIVE=1`),
+  `docs/archive` and `docs/evidence` (unless `AGENT_SPEC_INDEX_ARCHIVE=1`),
   and minified lines.
 - **Re-indexing.** Bumping `INDEX_RULES` re-chunks only files whose chunk refs differ.
 
@@ -686,7 +686,7 @@ Environment variables. Settings that only the tests or one script's child proces
 
 | Variable | Default | Effect |
 |---|---|---|
-| `AGENT_SPEC_INDEX_ARCHIVE` | unset | `1` indexes `docs/archive`, `docs/evidence` and `docs/platform-design` too |
+| `AGENT_SPEC_INDEX_ARCHIVE` | unset | `1` indexes `docs/archive` and `docs/evidence` too |
 | `AGENT_SPEC_CURSOR_STORE` | `1` | `0` stops reading Cursor's local store |
 | `AGENT_SPEC_CURSOR_USER_DIR` | auto | Cursor user folder (WSL looks under `/mnt/c/Users/*`) |
 | `AGENT_SPEC_CURSOR_PROJECTS_DIRS` | auto | Replaces the list of Cursor `projects` folders searched for transcripts |

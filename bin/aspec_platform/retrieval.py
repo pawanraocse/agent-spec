@@ -72,7 +72,7 @@ AGENT_SPEC_SKIP = ("platform/", "metrics/", "bin/", "graph/knowledge-graph.json"
                    "personas/", "pipeline/", "rules/", "coding-standards/", "anti-hallucination/", "templates/")
 # LL-011: design history and evidence logs stay in git but out of the index, unless
 # AGENT_SPEC_INDEX_ARCHIVE=1 asks for them.
-ARCHIVE_DIRS = ("docs/evidence/", "docs/archive/", "docs/platform-design/")
+ARCHIVE_DIRS = ("docs/evidence/", "docs/archive/")
 # Secret-shaped paths are never read (mirrors the preToolUse quarantine; core and platform do
 # not import each other, so the list is restated here).
 SECRET_GLOBS = (".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*",

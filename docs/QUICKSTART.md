@@ -215,8 +215,6 @@ The doctor warns when a workspace's stamped harness version differs from the pac
 
 ## Manual QA checklist
 
-Full step-by-step series: [archive/PHASE1-VERIFICATION.md](archive/PHASE1-VERIFICATION.md).
-
 - [ ] `./check-install.sh <workspace>` exits 0
 - [ ] Customize → Rules → agent-spec = Always Apply
 - [ ] New chat includes digest (or manual digest works)

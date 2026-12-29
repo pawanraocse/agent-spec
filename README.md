@@ -264,9 +264,8 @@ Code, about 1.5 repeats per task) compared the cost with and without agent-spec:
 | All seven tasks together | 3.8% higher |
 
 So expect savings from structural questions, long chats and work that spans several days, and a small
-overhead on quick edits. Not measured yet: whole tasks in Cursor itself, and a whole team. Method and
-raw numbers: [the November test](docs/evidence/REVIEW-2026-11-21.md) and
-[docs/archive/token-efficiency.md](docs/archive/token-efficiency.md).
+overhead on quick edits. Not measured yet: whole tasks in Cursor itself, and a whole team. Method:
+[docs/ARCHITECTURE.md §10](docs/ARCHITECTURE.md#10-token-efficiency).
 To measure your own chats:
 
 ```bash

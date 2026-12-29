@@ -1,8 +1,18 @@
 # Changelog — agent-spec
 
-## 2.2.1 (unreleased)
+## 2.2.1 (2026-12-29)
 
-Fixes from a review of every automatic feature against a live run on this repository.
+Fixes from a review of every automatic feature against a live run on this repository, and a
+pre-release cleanup.
+
+- **Smaller tree.** 211 files that no live code, skill or document needed were removed (all of
+  them are still in git history): the 190 per-row evidence notes in `docs/evidence/` (the
+  folder now holds only a README, and `agent-spec-backlog.py` keeps writing new notes there),
+  the Agent Hub design folder, five superseded files in `docs/archive/` (only
+  `IMPLEMENTATION-GUIDE.md` stays, because the backlog tool parses its tables), the demo pitch
+  script, the 751 KB fallback video and its recorder. Links that pointed at them were repointed
+  or dropped. `examples/mesh-demo` stays: the live test, four test files and the dashboard's
+  first-run hint build it.
 
 - **Claude Code chats feed the memory loop.** Only Cursor hooks wrote the rows that reinforcement,
   standing instructions and friction read, so no Claude Code chat taught the project anything:

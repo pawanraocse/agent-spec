@@ -48,7 +48,7 @@ Running it again on the same day adds to the same folder and keeps your `RESULT.
 
 ## 1. H-042 — first CI run of the install matrix
 
-Windows Git Bash and WSL were already checked by hand ([evidence](docs/evidence/H-042.md)).
+Windows Git Bash and WSL were already checked by hand.
 What is still owed is the first run of `.github/workflows/ci.yml` after a push.
 
 **Done 2026-12-13:** run 49083515296 (`185e4f9`) passed on all 8 jobs. Nothing is owed.
@@ -104,7 +104,7 @@ fact subject (for example "routes are a public contract"), and its digest byte c
 
 This is billed to the Cursor account. One repeat is 24 agent requests (3 tasks × 4 turns × 2
 arms). The run stops with exit 3 at the first usage-limit or login error, so it never records
-zeros. Full background is in [docs/archive/LIVE-TESTING.md](docs/archive/LIVE-TESTING.md).
+zeros. The method is in the docstring of `bin/agent-spec-cursor-bench.py`.
 
 From the `agent-spec` clone:
 
@@ -136,8 +136,8 @@ python3 examples/mesh-demo/demo-dryrun.py --runs 1 2>&1 | tee dryrun1.log
 
 This checks that every beat works, offline. On Linux the script cuts the network itself. On
 macOS turn Wi-Fi off first. Either way, the run line must say `network off`. A run that prints
-`NETWORK ON` does not count. Then the presenter gives the talk in
-[demo.md](demo.md) against a timer, with nobody helping, and you note any beat that stalls.
+`NETWORK ON` does not count. Then the presenter gives the 5-minute talk, the same beats the
+script runs, against a timer, with nobody helping, and you note any beat that stalls.
 Fix what broke and repeat both steps as run 2 (`dryrun2.log`).
 
 ```bash

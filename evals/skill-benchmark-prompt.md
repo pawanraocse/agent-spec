@@ -12,7 +12,7 @@ front of others, so the measurement must be honest: a negative or inconclusive r
 valid outcome, and must be reported as such.
 
 The tool already exists: `bin/agent-spec-cursor-bench.py --agent claude`. Read its docstring
-and `docs/archive/LIVE-TESTING.md` ("The same tasks in Claude Code, with edits") before starting. It
+before starting. It
 runs each task twice, plain and with the skill typed on turn 1. Each chat gets a fresh copy of
 the repository. Both arms get the same `CLAUDE.md` and installed skill, with
 `--setting-sources project`. The report gives Claude Code's own cost and token counts per
@@ -70,7 +70,7 @@ Steps:
    2 new edit tasks in the same format as `evals/cursor-bench.jsonl`.
 
 8. Write a dated section with the verdict, the summary table, the paired table and the
-   diagnosis at the end of `docs/evidence/H-050.md`. Label it "Claude Code on
+   diagnosis in a file `H-050.md` under `docs/evidence/`, created if missing. Label it "Claude Code on
    claude-haiku-5-5, not Cursor". Then give me a short summary:
    - one verdict sentence;
    - the exact claim we can make in a presentation, or "no claim" if the data does not

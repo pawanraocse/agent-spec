@@ -90,7 +90,7 @@ class IndexTest(Project):
                     ".agent-spec/memory/forgotten/a.md", ".agent-spec/memory/proposed/x.json",
                     ".agent-spec/memory/INDEX.md", ".agent-spec/personas/architect.md",
                     ".agent-spec/coding-standards/SIMPLICITY-FIRST.md", ".agent-spec/templates/x.md",
-                    "docs/evidence/CP-000.md", "docs/archive/old.md", "docs/platform-design/HLD.md"):
+                    "docs/evidence/CP-000.md", "docs/archive/old.md"):
             self.assertIsNone(retrieval.classify(rel), rel)
         for rel, kind in ((".agent-spec/SESSION-SNAPSHOT.md", "doc"), (".agent-spec/PROJECT-INDEX.md", "doc"),
                           (".agent-spec/CONSTITUTION.md", "doc"), (".agent-spec/graph/CONVENTIONS.md", "doc"),
