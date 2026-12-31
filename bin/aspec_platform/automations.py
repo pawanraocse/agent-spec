@@ -57,6 +57,8 @@ REGISTRY: list[dict] = [
      "kind": "skill", "replaces": "remembering /agent-spec-snapshot before a chat ends", "env": None},
     {"id": "context-nudge", "title": "Suggest a fresh chat", "trigger": "stop when context passes break-even",
      "kind": "skill", "replaces": "guessing when a reset pays for itself", "env": "AGENT_SPEC_CONTEXT_NUDGE"},
+    {"id": "research-nudge", "title": "Say when outside research is due", "trigger": "chat start, every_days after the last research report",
+     "kind": "script", "replaces": "remembering to look outside the repo for ideas (`/agent-spec-hub-runner research`)", "env": None},
 ]
 IDS = frozenset(a["id"] for a in REGISTRY)
 RECENT = 40

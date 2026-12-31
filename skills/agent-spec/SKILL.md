@@ -33,7 +33,7 @@ Use `<agent-spec-digest>` (never re-read index/snapshot). Direct questions need 
 | Save durable fact | `/agent-spec-remember` |
 | Session end / >70% / reset | `/agent-spec-snapshot` / `/agent-spec-compact` |
 | Expert lens | `/agent-spec-persona <role>` |
-| Workflow (`rca`, `pr-review`, `fix-plan`, `eval`) | `/agent-spec-hub-runner <wf>` |
+| Workflow (`rca`, `pr-review`, `fix-plan`, `eval`, `research`) | `/agent-spec-hub-runner <wf>` |
 | Recall fix / curate memory & briefs | `/agent-spec-learn` / `/agent-spec-learn health` |
 | Traces / hooks / cost | `/agent-spec-session-review` / `/agent-spec-hook-probe` / `./.agent-spec/bin/agent-spec-tokens.py session` |
 

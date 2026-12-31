@@ -451,6 +451,43 @@ def style_line():
         return ""
 
 
+RESEARCH_DEFAULT_DAYS = 14
+
+
+def research_line(today=None):
+    """`research due` once the newest .agent-spec/research/<YYYY-MM-DD>.md is `every_days` old.
+
+    Opt-in: silent until the first `/agent-spec-hub-runner research` run creates the folder, and
+    silent when the dashboard lists `research-nudge` as disabled. Fail-open: any error is silence."""
+    import datetime
+    folder = os.path.join(SPEC, "research")
+    try:
+        with open(os.path.join(SPEC, "automation.json"), encoding="utf-8") as fh:
+            if "research-nudge" in (json.load(fh).get("disabled") or []):
+                return ""
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    try:
+        dates = sorted(n[:10] for n in os.listdir(folder) if re.match(r"^\d{4}-\d{2}-\d{2}\.md$", n))
+    except OSError:
+        return ""
+    if not dates:
+        return ""
+    every = RESEARCH_DEFAULT_DAYS
+    try:
+        with open(os.path.join(folder, "config.json"), encoding="utf-8") as fh:
+            every = int(json.load(fh).get("every_days") or every)
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    try:
+        last = datetime.date.fromisoformat(dates[-1])
+    except ValueError:
+        return ""
+    if ((today or datetime.date.today()) - last).days < every:
+        return ""
+    return "research due (last %s): `/agent-spec-hub-runner research`" % dates[-1]
+
+
 def staged_learning_line():
     """Surfaces the first pending correction from zero-touch distillation. Friction rows (LL-008,
     they carry a `key`) and bullets from archived snapshots are left to background consolidation:
@@ -551,6 +588,10 @@ def build_digest():
     staged = staged_learning_line()
     if staged:
         out.append(staged)
+    research = research_line()
+    if research:  # its bytes are added to the cap, so it never pushes a fact out
+        out.append(research)
+        cap += len(research) + 1
 
     # Concrete commands, not "use the graph": a measured Claude Code run (H-050) saw a model given only
     # the generic hint grep and re-read whole files instead, never calling the graph once.

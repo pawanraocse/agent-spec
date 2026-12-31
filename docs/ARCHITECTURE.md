@@ -587,7 +587,9 @@ with this checkout's `ui-src` tree, else builds it, else downloads the release a
 ## 9. Workflows and the SDLC pipeline
 
 **Workflows (DEC-12).** A workflow is an `agent-spec-wf-*` skill, for example `wf-rca`,
-`wf-fix-plan`, `wf-pr-review` or `wf-eval`. `/agent-spec-hub-runner` runs it step by step through
+`wf-fix-plan`, `wf-pr-review`, `wf-eval` or `wf-research` (a periodic web and GitHub scan scored
+against the graph; the digest says `research due` once the last report in `.agent-spec/research/`
+is `every_days` old). `/agent-spec-hub-runner` runs it step by step through
 Cursor Task subagents. Code exists only for the run-directory plumbing in `agent-spec-run.py`:
 
 ```text

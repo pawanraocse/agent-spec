@@ -361,6 +361,35 @@ def test_this_repos_open_and_remembered_lines_never_end_mid_word():
     assert checked, "the repo had a snapshot and facts but no line was checked"
 
 
+def test_research_nudge_is_opt_in_and_follows_every_days():
+    import datetime
+    t = make_project()
+    try:
+        assert "research due" not in digest(t)  # never run: the folder does not exist
+        folder = os.path.join(t, ".agent-spec", "research")
+        os.makedirs(folder)
+        assert "research due" not in digest(t)  # folder but no dated report
+        day = lambda n: (datetime.date.today() - datetime.timedelta(days=n)).isoformat()
+        open(os.path.join(folder, day(3) + ".md"), "w").close()
+        assert "research due" not in digest(t)
+        os.remove(os.path.join(folder, day(3) + ".md"))
+        open(os.path.join(folder, day(15) + ".md"), "w").close()
+        open(os.path.join(folder, "notes.md"), "w").close()  # not a dated report: ignored
+        out = digest(t)
+        assert "research due (last %s): `/agent-spec-hub-runner research`" % day(15) in out, out
+        with open(os.path.join(folder, "config.json"), "w") as fh:
+            json.dump({"every_days": 30}, fh)
+        assert "research due" not in digest(t)
+        with open(os.path.join(folder, "config.json"), "w") as fh:
+            fh.write("{not json")  # a broken config falls back to 14 days
+        assert "research due" in digest(t)
+        with open(os.path.join(t, ".agent-spec", "automation.json"), "w") as fh:
+            json.dump({"disabled": ["research-nudge"]}, fh)
+        assert "research due" not in digest(t)
+    finally:
+        shutil.rmtree(t)
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in tests:

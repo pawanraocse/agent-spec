@@ -1,5 +1,18 @@
 # Changelog — agent-spec
 
+## 2.3.0 (unreleased)
+
+- **Periodic outside research (`/agent-spec-wf-research`).** A workflow run by
+  `/agent-spec-hub-runner research`: it profiles the project from the graph and the plan, runs at
+  most 8 web searches plus GitHub release and repository searches, keeps only items the graph can
+  tie to a file, scores each one (relevance, effort, adopt / watch / skip), and writes a dated
+  report to `.agent-spec/research/`. Proposals reach `todo-plan.md` only after a human gate, and
+  the workflow never edits code. A `seen.jsonl` ledger keeps items from coming back.
+- **`research due` in the digest.** After the first run, the session-start digest says so once
+  the newest report is `every_days` old (14 by default, set in
+  `.agent-spec/research/config.json`). The dashboard can switch it off as the `research-nudge`
+  automation. It costs nothing until it is due, and its bytes never push a fact out of the digest.
+
 ## 2.2.1 (2026-12-29)
 
 Fixes from a review of every automatic feature against a live run on this repository, and a

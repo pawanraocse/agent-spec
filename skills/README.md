@@ -42,6 +42,7 @@ Gate skills: `/agent-spec-requirements` `/agent-spec-tech-spec` `/agent-spec-prd
 - `/agent-spec-wf-pr-review <branch|PR>` — diff → review → validate each finding
 - `/agent-spec-wf-fix-plan <rca run id>` — RCA follow-on: test-first fix plan behind a human gate
 - `/agent-spec-wf-eval` — golden-ticket score of the RCA workflow vs the BugBot baseline (`evals/`)
+- `/agent-spec-wf-research` — periodic web and GitHub scan scored against this repo through the graph; dated report in `.agent-spec/research/`, proposals enter `todo-plan.md` only on approval; the digest says `research due` after `every_days` (default 14)
 - `/agent-spec-learn distill|recall|propose` — experience store to facts, recall, and `agent-spec-wf-*` workflow proposals (Rule of 3)
 - New workflows: `skills/agent-spec-wf-<name>/SKILL.md` with a ```steps block; check with `agent-spec-run.py validate`
 
