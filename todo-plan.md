@@ -261,6 +261,7 @@ Not required for done. Re-plan from the archive when picked up.
 | Cursor CLI spike | CP-001 (R3) | Resume an IDE composer id headless |
 | Always-on bots | P4-001…P4-010, T-043 | Daemon, cloud sandbox, routine synthesis, checkpoints (P4-009 digest half done in CB-004), scheduling |
 | Marketplace and federation | P5-001…P5-014, T-044 | Templates, connectors, federation, metering |
+| Research 2026-12-31 | H-085, H-086 | H-085: spike shipping the Cursor side as a Cursor plugin (skills, subagents, hooks, rules in one bundle) and what `install.sh` keeps. H-086: make every SKILL.md conform to the Agent Skills standard (5 skills carry a top-level `dashboard:` key) and update its reader. From `.agent-spec/research/2026-12-31.md` |
 
 ---
 

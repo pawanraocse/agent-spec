@@ -7,7 +7,9 @@
   most 8 web searches plus GitHub release and repository searches, keeps only items the graph can
   tie to a file, scores each one (relevance, effort, adopt / watch / skip), and writes a dated
   report to `.agent-spec/research/`. Proposals reach `todo-plan.md` only after a human gate, and
-  the workflow never edits code. A `seen.jsonl` ledger keeps items from coming back.
+  the workflow never edits code. A `seen.jsonl` ledger keeps items from coming back. When `gh` is not
+  logged in, the GitHub half falls back to the public GitHub API with `curl`; the first live run
+  found that gap.
 - **`research due` in the digest.** After the first run, the session-start digest says so once
   the newest report is `every_days` old (14 by default, set in
   `.agent-spec/research/config.json`). The dashboard can switch it off as the `research-nudge`
